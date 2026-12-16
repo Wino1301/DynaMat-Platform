@@ -405,7 +405,7 @@ def test_wizard_export_equals_the_writer_elastic(om, service_data_tree, qtbot, m
 
     test = URIRef(DYN + headless.test_id)
     assert (test, URIRef(DYN + "hasCalibrationCertificate"), None) in io_graph
-    assert (test, URIRef(DYN + "hasMeasuredWaveSpeed"), None) in io_graph
+    assert (test, URIRef(DYN + "hasMeasuredWaveSpeed"), None) not in io_graph   # only on a dyn:isEchoUnusable bar
     _assert_isomorphic(gui_graph, io_graph)
     assert gui_files == io_files
 

@@ -411,16 +411,72 @@ dyn:hasMeasuredWaveSpeed rdf:type owl:ObjectProperty ,
                          rdfs:domain dyn:SHPBCompression ;
                          rdfs:range qudt:QuantityValue ;
                          qudt:hasQuantityKind qkdv:Velocity ;
-                         rdfs:comment "Experimentally measured bar wave speed from raw signal 10% threshold timing and strain gauge distances. Only computed for elastic bar-to-bar tests."@en ;
+                         rdfs:comment "Bar wave speed from the 10% front arrivals at the two gauges and their distances, (d_inc + d_trs) / lag, of an elastic bar-on-bar test. Since 2026-12-10 written only when the test's transmission bar has no usable echo (dyn:isEchoUnusable true): every other bar's wave speed is its echo speed (dyn:hasEchoSpeed), which no gauge distance, bar joint or front fraction enters. On such a bar it informs the material's dyn:hasWaveSpeed consensus when the bar joint was greased (dyn:hasLubricationCondition Both or BetweenBars): the front crosses the joint, and a dry one delays it; and when both gauge distances were measured: one worked out from pulse timing would return the speed it assumed. The front lag is also acceptance check 2."@en ;
                          rdfs:label "Measured Wave Speed"@en ;
                          dyn:hasUnit "unit:M-PER-SEC" ;
-                         gui:hasDisplayName "Measured Wave Speed" ;
+                         gui:hasDisplayName "Measured Wave Speed (10% front)" ;
                          gui:hasFormGroup "PulseCharacteristics" ;
                          gui:hasGroupOrder 6 ;
                          gui:hasDisplayOrder 7 ;
                          gui:isReadOnly true ;
                          dyn:hasValueRole dyn:DeterminedValue .
 
+
+
+###  https://dynamat.utep.edu/ontology#hasEchoSpeed
+dyn:hasEchoSpeed rdf:type owl:ObjectProperty ;
+                 rdfs:domain dyn:Bar ;
+                 rdfs:range qudt:QuantityValue ;
+                 qudt:hasQuantityKind qkdv:Velocity ;
+                 rdfs:comment "Wave speed of the bar from its free-end echo: c = 2 L / lag, where L is the bar's dyn:hasOriginalLength and lag the delay between a pulse passing the bar's gauge and its return after reflecting at the free end and again at the bar joint (normalised cross-correlation, sub-sample peak). Measured on the transmission bar by every SHPB test, elastic or specimen, unless the bar is dyn:isEchoUnusable (the momentum trap keeps the incident bar's far end from being a free end). Each test states its value in its own record, with dc:source \"Computed\" and prov:wasGeneratedBy the test; the bar's catalog entry holds the Consensus of those values (median and scaled MAD), which also feeds its material's dyn:hasWaveSpeed. Independent of the gauge distances, the joint, the specimen and the pulse front; the bar length's uncertainty is a systematic on every value (1 mm on 1828.8 mm is 2.7 m/s). Not functional: one value per test plus the consensus."@en ;
+                 rdfs:label "Echo Speed"@en ;
+                 dyn:hasUnit "unit:M-PER-SEC" ;
+                 gui:hasDisplayName "Echo Speed" ;
+                 gui:hasFormGroup "WavePropagation" ;
+                 gui:hasGroupOrder 5 ;
+                 gui:hasDisplayOrder 1 ;
+                 gui:requiresProvenance true ;
+                 dyn:hasValueRole dyn:DeterminedValue .
+
+
+###  https://dynamat.utep.edu/ontology#isEchoUnusable
+dyn:isEchoUnusable rdf:type owl:DatatypeProperty ,
+                            owl:FunctionalProperty ;
+                   rdfs:domain dyn:Bar ;
+                   rdfs:range xsd:boolean ;
+                   rdfs:comment "The bar's free-end echo does not measure its wave speed. Set on a transmission bar: its tests then state no dyn:hasEchoSpeed on it, its elastic tests keep the 10% front speed (dyn:hasMeasuredWaveSpeed), and its material's dyn:hasWaveSpeed consensus reads that front speed from the tests with a greased joint. First case, 2026-12-15: the DCS ST4140 3 ft / 0.25 in bar, where the pulse stretches as it travels (the upper part of the front arrives later, the more so the larger the strain) and the passes overlap, so the echo reads 4879-5049 m/s with the shot's amplitude. No property of a single trace tells such a test from a good C350 one, so it is stated once on the bar."@en ;
+                   rdfs:label "Echo Unusable"@en ;
+                   gui:hasDisplayName "Echo Unusable" ;
+                   gui:hasFormGroup "WavePropagation" ;
+                   gui:hasGroupOrder 5 ;
+                   gui:hasDisplayOrder 2 .
+
+
+###  https://dynamat.utep.edu/ontology#isExcludedFromEchoSpeedConsensus
+dyn:isExcludedFromEchoSpeedConsensus rdf:type owl:DatatypeProperty ,
+                                              owl:FunctionalProperty ;
+                                     rdfs:domain dyn:SHPBCompression ;
+                                     rdfs:range xsd:boolean ;
+                                     rdfs:comment "The operator keeps this test's bar speed (dyn:hasEchoSpeed on its transmission bar, or its dyn:hasMeasuredWaveSpeed when the bar is dyn:isEchoUnusable) out of the consensus: the bar's echo-speed Consensus and its material's dyn:hasWaveSpeed. The value stays in the record. Set on the SHPB export page."@en ;
+                                     rdfs:label "Excluded from Echo Speed Consensus"@en .
+
+
+###  https://dynamat.utep.edu/ontology#isExcludedFromRiseTimeConsensus
+dyn:isExcludedFromRiseTimeConsensus rdf:type owl:DatatypeProperty ,
+                                             owl:FunctionalProperty ;
+                                    rdfs:domain dyn:SHPBCompression ;
+                                    rdfs:range xsd:boolean ;
+                                    rdfs:comment "The operator keeps this test's pulse rise time (dyn:hasPulseRiseTime) out of its pulse shaper's dyn:hasRiseTime consensus. The value stays in the record. Set on the SHPB export page."@en ;
+                                    rdfs:label "Excluded from Rise Time Consensus"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasConsensusExclusionReason
+dyn:hasConsensusExclusionReason rdf:type owl:DatatypeProperty ,
+                                         owl:FunctionalProperty ;
+                                rdfs:domain dyn:SHPBCompression ;
+                                rdfs:range xsd:string ;
+                                rdfs:comment "Free-text reason the operator keeps this test out of a consensus (dyn:isExcludedFromEchoSpeedConsensus, dyn:isExcludedFromRiseTimeConsensus)."@en ;
+                                rdfs:label "Consensus Exclusion Reason"@en .
 
 # NOTE: dyn:hasSamplingInterval is defined in data_series_class.ttl
 # with domain dyn:DataSeries (more general). Not redeclared here.

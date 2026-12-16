@@ -26,6 +26,9 @@ Validates that:
   is not a subject in the original data graph; ``scope_to_data=False``
   keeps them.
 - ``validate_graph`` does not mutate the caller's ``data_graph``.
+- ``record_subjects`` is a record's blank nodes and the IRIs it types: a
+  catalog entry it only states a value on is not among them, and
+  ``augment_with_external_types`` still types that entry.
 - ``_add_subclass_closure`` adds ``rdf:type`` for every ancestor in
   the ``rdfs:subClassOf`` chain.
 - ``_extract_violations`` parses each ``sh:ValidationResult`` into
@@ -57,7 +60,9 @@ from dynamat.ontology.input_contract import (
     InputContract,
     ValidationReport,
     ValidationViolation,
+    augment_with_external_types,
     get_cached_contract,
+    record_subjects,
 )
 
 
@@ -401,6 +406,35 @@ class TestValidateGraph:
 # ============================================================================
 # InputContract._add_subclass_closure (static helper)
 # ============================================================================
+
+class TestRecordSubjects:
+    """A record that states a value on a catalog entry (a test's ``dyn:hasEchoSpeed`` on its bar)."""
+
+    EX = Namespace("http://example.org/")
+
+    @pytest.fixture
+    def record(self):
+        g, node = Graph(), BNode()
+        g.add((self.EX.test, RDF.type, self.EX.Test))
+        g.add((self.EX.test, self.EX.usesBar, self.EX.bar))
+        g.add((self.EX.bar, self.EX.hasEchoSpeed, node))
+        g.add((node, self.EX.value, Literal(4921.0)))
+        return g, node
+
+    def test_the_entry_is_not_the_records_its_value_is(self, record):
+        g, node = record
+        assert record_subjects(g) == {str(self.EX.test), str(node)}
+
+    def test_the_entry_is_still_typed_for_the_gate(self, record):
+        """``sh:class`` on the test's bar link needs it, though the bar is a subject of the record."""
+        g, _node = record
+        catalog = Graph()
+        catalog.add((self.EX.bar, RDF.type, self.EX.Bar))
+        catalog.add((self.EX.bar, RDFS.label, Literal("a bar")))
+        catalog.add((self.EX.test, RDF.type, self.EX.Other))
+        augmented = augment_with_external_types(g, catalog)
+        assert set(augmented) - set(g) == {(self.EX.bar, RDF.type, self.EX.Bar)}
+
 
 class TestAddSubclassClosure:
     """Selective subclass inference — adds ancestor ``rdf:type`` triples."""

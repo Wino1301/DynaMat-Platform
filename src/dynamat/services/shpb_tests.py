@@ -81,8 +81,8 @@ the equipment page's allocator), an edit names the record by
 ``dyn:hasTestID``.  The analysis detects, segments and aligns the
 incident and transmitted pulses only (one shift, the transmitted one,
 searched around the bar geometry's prediction), evaluates the reduced
-trust card, and the writer adds the measured bar wave speed
-(``dyn:hasMeasuredWaveSpeed``), the rise time and the
+trust card, and the writer adds the transmission bar's echo speed
+(``dyn:hasEchoSpeed``, as every analysed test), the rise time and the
 ``dyn:GaugeCalibrationCertificate`` and, on an applied analysis write,
 runs the consensus trigger (never on a dry run).
 
@@ -113,8 +113,15 @@ Ontology Terms
   derived from it (``<specimen>_SHPBTest``); an elastic test has no
   specimen and an allocated ID
 - ``dyn:hasTestDate`` -- dates an elastic test's ID
-- ``dyn:GaugeCalibrationCertificate`` / ``dyn:hasMeasuredWaveSpeed`` --
-  what the writer adds to an analysed elastic test
+- ``dyn:GaugeCalibrationCertificate`` -- what the writer adds to an
+  analysed elastic test
+- ``dyn:hasEchoSpeed`` -- what the writer states on the transmission bar
+  of every analysed test; on a ``dyn:isEchoUnusable`` bar an elastic test
+  gets its front speed (``dyn:hasMeasuredWaveSpeed``) instead
+- ``dyn:isExcludedFromEchoSpeedConsensus`` /
+  ``dyn:isExcludedFromRiseTimeConsensus`` /
+  ``dyn:hasConsensusExclusionReason`` -- export choices; an edit keeps the
+  stored ones
 - ``dyn:hasPulseDuration`` / ``dyn:hasPulseLength`` / ``dyn:hasPulseSpeed``
   / ``dyn:hasPulseStrainAmplitude`` / ``dyn:hasPulseStressAmplitude`` --
   derived by ``gui:shpb_calc_001``-``005``
@@ -286,6 +293,11 @@ _PAIR_SETTINGS = frozenset(DYN + p for p in ("hasPulsePoints", "hasKTrials", "ha
 _LEGACY_BOX_KEYS = frozenset(DYN + p for p in (
     "hasTransmittedSearchMin", "hasTransmittedSearchMax", "hasReflectedSearchMin", "hasReflectedSearchMax",
 ))
+#: The export choices, booleans and reasons: the assessment override and the
+#: consensus exclusions (io.ttl_loader.CONSENSUS_EXCLUSION_FIELDS).
+_EXPORT_FLAGS = (DYN + "isAssessmentOverridden", DYN + "isExcludedFromEchoSpeedConsensus",
+                 DYN + "isExcludedFromRiseTimeConsensus")
+_EXPORT_REASONS = (DYN + "hasOverrideReason", DYN + "hasConsensusExclusionReason")
 #: The detection parameters taken from the session's records (their modal values).
 _SESSION_DETECTION = frozenset(DYN + p for p in ("hasKTrials", "hasMinSeparation", "hasSelectionMetric"))
 
@@ -547,7 +559,11 @@ def save_shpb_test(
         ``"reflected"`` (one pulse), ``"segmentation"``,
         ``"alignment"`` (weights, k-linear, front threshold, search
         bounds), ``"export"`` (``isAssessmentOverridden``,
-        ``hasOverrideReason``); each a mapping of that class's fields.
+        ``hasOverrideReason``, and the consensus exclusions
+        ``isExcludedFromEchoSpeedConsensus``,
+        ``isExcludedFromRiseTimeConsensus``,
+        ``hasConsensusExclusionReason``: an edit keeps the stored ones
+        unless given); each a mapping of that class's fields.
     windows : mapping or None, optional
         ``pulse -> (start, end)`` raw indices for every pulse of the
         test (three; ``incident`` and ``transmitted`` on an elastic
@@ -866,7 +882,7 @@ class _SHPBSave:
             self.errors.append(f"dyn:hasTestID is {origin} ({self.test_id}), not {given_id}")
 
     def _not_entered(self) -> set[str]:
-        """Read-only form fields no rule derives (``dyn:hasMeasuredWaveSpeed``)."""
+        """Read-only form fields no rule derives (``dyn:hasMeasuredWaveSpeed``, the analysis writes it)."""
         rules = self.evaluator.constraints_for_class(SHPB_CLASS)
         targets = {r.calculation_target for r in rules if r.calculation_target}
         return {p for p, meta in self.form.fields.items() if meta.is_read_only and p not in targets}
@@ -1117,15 +1133,23 @@ class _SHPBSave:
         out["alignment_stored"] = set(stored)
         out["alignment_caller"] = set(given)
         out["export"] = {}
+        if self._stored is not None:   # the consensus exclusions are the test's, not the analysis's
+            from dynamat.mechanical.shpb.io.ttl_loader import CONSENSUS_EXCLUSION_FIELDS
+
+            graph, test = self._stored
+            for prop in CONSENSUS_EXCLUSION_FIELDS:
+                value = graph.value(test, URIRef(prop))
+                if value is not None:
+                    out["export"][prop] = value.toPython() if prop in _EXPORT_FLAGS else str(value)
         for key, value in (analysis.get("export") or {}).items():
             prop = self.form.uri(str(key).strip())
-            if prop == DYN + "isAssessmentOverridden":
+            if prop in _EXPORT_FLAGS:
                 out["export"][prop] = as_bool(value)
-            elif prop == DYN + "hasOverrideReason":
+            elif prop in _EXPORT_REASONS:
                 out["export"][prop] = str(value).strip()
             else:
                 self.errors.append(f"{curie(prop)} is not an export choice "
-                                   f"(dyn:isAssessmentOverridden, dyn:hasOverrideReason)")
+                                   f"({', '.join(curie(p) for p in (*_EXPORT_FLAGS, *_EXPORT_REASONS))})")
         return out
 
     def _session_records(self, state: AnalysisState) -> list[tuple[Graph, URIRef]]:

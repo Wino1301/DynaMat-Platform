@@ -52,8 +52,16 @@ Ontology Terms
   / ``dyn:hasReflectedDetectionParams`` -- per-pulse links
 - ``dyn:RawSignal`` / ``dyn:DataSeries`` / ``dyn:AnalysisFile`` --
   series and files (``dyn:hasFilePath`` relative to the bundle)
-- ``dyn:hasPulseRiseTime`` / ``dyn:hasMeasuredWaveSpeed`` --
-  ``dc:source "Computed"`` + ``prov:wasGeneratedBy`` the test
+- ``dyn:hasPulseRiseTime`` (on the test) / ``dyn:hasEchoSpeed`` (on its
+  transmission bar) -- ``dc:source "Computed"`` + ``prov:wasGeneratedBy``
+  the test
+- ``dyn:isEchoUnusable`` (the transmission bar's catalog entry) -- its tests
+  state no echo speed, its elastic tests a ``dyn:hasMeasuredWaveSpeed`` (the
+  10 % front speed); any other re-exported record drops a stored one
+- ``dyn:isExcludedFromEchoSpeedConsensus`` /
+  ``dyn:isExcludedFromRiseTimeConsensus`` /
+  ``dyn:hasConsensusExclusionReason`` -- the export page's consensus
+  exclusions (:func:`export_graph`), read by :func:`trigger_consensus`
 - ``dyn:hasPulseWindow`` / ``dyn:hasPulsePoints`` / ``dyn:hasKTrials`` / ``dyn:hasFrontThreshold``
   / ``dyn:hasSegmentPoints`` / the shifts -- operator value pairs
   (:mod:`~dynamat.mechanical.shpb.io.operator_values`: the computed value,
@@ -100,6 +108,7 @@ from .record_setup import TEST_PLACEHOLDER
 
 if TYPE_CHECKING:
     from dynamat.gui.parsers import InstanceWriter
+    from dynamat.mechanical.shpb.core.bar_echo import EchoSpeed
     from dynamat.ontology.input_contract import ValidationReport
     from dynamat.ontology.manager import OntologyManager
 
@@ -729,16 +738,20 @@ def add_measured_pulse_properties(
     final: Graph, test_node: URIRef, state: Any, *, ontology_manager: OntologyManager, ns_manager: Any,
 ) -> None:
     """
-    Attach ``dyn:hasPulseRiseTime`` (every test) and ``dyn:hasMeasuredWaveSpeed``
-    (elastic tests) to the test, replacing any value already there.
+    Attach ``dyn:hasPulseRiseTime`` to the test and its measurement of the
+    transmission bar's wave speed, replacing any value already there.
 
     The rise time is the DSI metric's ``rise_time_s`` (incident 10-85 %),
-    with the sampling interval as its uncertainty; the wave speed comes
-    from the incident / transmitted arrivals read on their segments
-    (``state.segmented_pulses`` / ``state.segment_raw_starts``; the
-    measurement acceptance check 2 shows) and the gauge distances.
-    Both QVs carry ``dc:source "Computed"`` and ``prov:wasGeneratedBy``
-    the test.  A wave-speed failure is logged and skipped.
+    with the sampling interval as its uncertainty; the bar's speed is its
+    echo speed (:func:`add_echo_speed`, every test).  Every QV carries
+    ``dc:source "Computed"`` and ``prov:wasGeneratedBy`` the test.
+
+    A front-based ``dyn:hasMeasuredWaveSpeed`` the page graphs carry from
+    the stored record is always dropped: it was computed on the windows
+    this export may have changed.  An elastic test on a bar whose echo is
+    unusable (``dyn:isEchoUnusable``) gets a new one
+    (:func:`add_front_wave_speed`); no other test does since 2026-12-10.
+    Acceptance check 2 shows the front lag of every elastic test.
     """
     from dynamat.gui.parsers import rdf_core
     from dynamat.ontology.types import COMPUTED_SOURCE
@@ -756,52 +769,185 @@ def add_measured_pulse_properties(
             node = rdf_core.create_quantity_value(
                 final, qv, property_uri=f"{DYN_NS}hasPulseRiseTime",
                 ontology_graph=ontology_manager.graph, ns_manager=ns_manager)
-            final.remove((test_node, _DYN.hasPulseRiseTime, None))
+            _remove_values(final, test_node, _DYN.hasPulseRiseTime)
             final.add((test_node, _DYN.hasPulseRiseTime, node))
 
-    if not state.is_elastic:
+    _remove_values(final, test_node, _DYN.hasMeasuredWaveSpeed)
+    add_echo_speed(final, test_node, state, ontology_manager=ontology_manager, ns_manager=ns_manager)
+    if state.is_elastic and _echo_unusable(state, ontology_manager):
+        add_front_wave_speed(final, test_node, state, ontology_manager=ontology_manager, ns_manager=ns_manager)
+
+
+def _echo_unusable(state: Any, ontology_manager: OntologyManager) -> bool:
+    """Whether the catalog says *state*'s transmission bar has no usable echo (``dyn:isEchoUnusable``)."""
+    from dynamat.ontology.consensus import is_echo_unusable
+
+    bar = (state.equipment_form_data or {}).get(f"{DYN_NS}hasTransmissionBar")
+    return bool(bar) and is_echo_unusable(ontology_manager.graph, URIRef(str(bar)))
+
+
+def add_front_wave_speed(
+    final: Graph, test_node: URIRef, state: Any, *, ontology_manager: OntologyManager, ns_manager: Any,
+) -> None:
+    """
+    Attach an elastic test's ``dyn:hasMeasuredWaveSpeed``: the 10 % front speed.
+
+    ``(d_inc + d_trs) / lag``, from the incident / transmitted arrivals
+    read on their segments (``state.segmented_pulses`` /
+    ``state.segment_raw_starts``; the measurement acceptance check 2
+    shows) and the gauge distances.  The uncertainty is stored only when
+    both gauges' distances have one.  A missing distance or segment, or a
+    transmitted front that does not follow the incident one, is logged
+    and leaves the test without a value: it never blocks the export.
+    """
+    from dynamat.gui.parsers import rdf_core
+    from dynamat.mechanical.shpb.core.pulse_characteristics import calculate_measured_wave_speed
+    from dynamat.ontology.types import COMPUTED_SOURCE
+
+    equipment = state.equipment_properties or {}
+    gauges = [equipment.get(name) or {} for name in ('incident_gauge', 'transmission_gauge')]
+    distances = [gauge.get('distance_from_specimen') for gauge in gauges]
+    uncertainties = [(gauge.get('uncertainties') or {}).get('distance_unc') for gauge in gauges]
+    segments, starts = state.segmented_pulses or {}, state.segment_raw_starts or {}
+    if not (all(distances) and state.sampling_interval
+            and all(segments.get(p) is not None and p in starts for p in ('incident', 'transmitted'))):
+        logger.info("Front wave speed not measured: a gauge distance, a segment or the sampling interval is missing")
         return
     try:
-        from dynamat.mechanical.shpb.core.pulse_characteristics import calculate_measured_wave_speed
+        speed, speed_unc = calculate_measured_wave_speed(
+            segments['incident'], starts['incident'], segments['transmitted'], starts['transmitted'],
+            d_incident=distances[0] * 1e-3, d_transmitted=distances[1] * 1e-3,
+            sampling_interval=state.sampling_interval * 1e-6,
+            d_incident_unc=(uncertainties[0] or 0.0) * 1e-3, d_transmitted_unc=(uncertainties[1] or 0.0) * 1e-3,
+        )
+    except ValueError as exc:
+        logger.warning("Front wave speed not measured: %s", exc)
+        return
+    qv = {'value': speed, 'unit': 'unit:M-PER-SEC', 'quantity_kind': 'qkdv:Velocity',
+          'source': COMPUTED_SOURCE, 'activity': str(test_node)}
+    if all(uncertainties):
+        qv['uncertainty'] = speed_unc
+    else:
+        logger.info("Front wave speed stored without an uncertainty: a gauge has no distance uncertainty")
+    node = rdf_core.create_quantity_value(
+        final, qv, property_uri=f"{DYN_NS}hasMeasuredWaveSpeed",
+        ontology_graph=ontology_manager.graph, ns_manager=ns_manager)
+    final.add((test_node, _DYN.hasMeasuredWaveSpeed, node))
 
-        equipment = state.equipment_properties or {}
-        inc_props = equipment.get('incident_gauge', {})
-        trs_props = equipment.get('transmission_gauge', {})
-        d_inc_mm, d_trs_mm = inc_props.get('distance_from_specimen'), trs_props.get('distance_from_specimen')
-        # The arrivals are read on the segments (ruled 2026-10-23): the same
-        # measurement acceptance check 2 shows.
-        segments, starts = state.segmented_pulses or {}, state.segment_raw_starts or {}
-        seg_inc, seg_trs = segments.get('incident'), segments.get('transmitted')
-        dt_us = state.sampling_interval
-        if (d_inc_mm and d_trs_mm and seg_inc is not None and seg_trs is not None and dt_us
-                and 'incident' in starts and 'transmitted' in starts):
-            dt_s = dt_us * 1e-6
-            # Each gauge's catalog distance uncertainty (mm, the resolver's
-            # `distance_unc`).  No fallback (ruled 2026-10-28): a gauge whose
-            # entry has none leaves the speed without an uncertainty, which
-            # keeps the test out of the wave-speed consensus.
-            u_inc_mm = inc_props.get('uncertainties', {}).get('distance_unc')
-            u_trs_mm = trs_props.get('uncertainties', {}).get('distance_unc')
-            c, c_unc = calculate_measured_wave_speed(
-                seg_inc, starts['incident'], seg_trs, starts['transmitted'],
-                d_incident=d_inc_mm * 1e-3, d_transmitted=d_trs_mm * 1e-3, sampling_interval=dt_s,
-                d_incident_unc=(u_inc_mm or 0.0) * 1e-3, d_transmitted_unc=(u_trs_mm or 0.0) * 1e-3,
-            )
-            qv = {'value': c, 'unit': 'unit:M-PER-SEC', 'quantity_kind': 'qkdv:Velocity',
-                  'source': COMPUTED_SOURCE, 'activity': activity}
-            if u_inc_mm and u_trs_mm:
-                qv['uncertainty'] = c_unc
-            else:
-                logger.info("Measured wave speed stored without an uncertainty: a gauge has no "
-                            "distance uncertainty, so the test stays out of the consensus")
-            node = rdf_core.create_quantity_value(
-                final, qv,
-                property_uri=f"{DYN_NS}hasMeasuredWaveSpeed",
-                ontology_graph=ontology_manager.graph, ns_manager=ns_manager)
-            final.remove((test_node, _DYN.hasMeasuredWaveSpeed, None))
-            final.add((test_node, _DYN.hasMeasuredWaveSpeed, node))
-    except Exception as exc:  # a missing distance or signal never blocks the export
-        logger.warning("Wave speed measurement skipped: %s", exc)
+
+def measure_test_echo(state: Any) -> "EchoSpeed":
+    """
+    The transmission bar's echo speed on *state*'s raw transmitted trace.
+
+    The pulse's first pass is the transmitted analysis window (the
+    operator's, else the computed one: :func:`~dynamat.mechanical.shpb.
+    pipeline.effective_windows`); the bar's length and its material's
+    wave speed (the search band's centre) come from the resolved
+    equipment (``state.equipment_properties['transmission_bar']``, mm and
+    m/s), and so does the length's uncertainty (0 when the bar's entry
+    has none).
+
+    Returns
+    -------
+    EchoSpeed
+
+    Raises
+    ------
+    EchoNotFound
+        No echo the measurement accepts (see
+        :func:`~dynamat.mechanical.shpb.core.bar_echo.measure_echo_speed`).
+    ValueError
+        A missing input: trace, window, sampling interval, bar length or
+        wave speed.
+    """
+    from dynamat.mechanical.shpb.core.bar_echo import measure_echo_speed
+    from dynamat.mechanical.shpb.pipeline import effective_windows
+
+    bar = (state.equipment_properties or {}).get('transmission_bar') or {}
+    trace = state.get_raw_signal('transmitted')
+    window = effective_windows(state, ('transmitted',)).get('transmitted')
+    missing = [name for name, value in (
+        ("raw transmitted trace", trace), ("transmitted window", window),
+        ("sampling interval", state.sampling_interval), ("bar length", bar.get('length')),
+        ("bar wave speed", bar.get('wave_speed')),
+    ) if value is None or (isinstance(value, (int, float)) and value <= 0)]
+    if missing:
+        raise ValueError(f"no echo speed: no {', '.join(missing)}")
+    return measure_echo_speed(
+        trace, window, bar_length=bar['length'] * 1e-3, bar_length_unc=(bar.get('length_unc') or 0.0) * 1e-3,
+        sampling_interval=state.sampling_interval * 1e-6, reference_speed=bar['wave_speed'],
+    )
+
+
+def add_echo_speed(
+    final: Graph, test_node: URIRef, state: Any, *, ontology_manager: OntologyManager, ns_manager: Any,
+) -> URIRef | None:
+    """
+    State the transmission bar's ``dyn:hasEchoSpeed``, as this test measured it.
+
+    The value (:func:`measure_test_echo`) is a statement the test's record
+    makes about the bar: ``<bar> dyn:hasEchoSpeed [ ... ]`` with
+    ``dc:source "Computed"`` (typed ``dyn:DeterminedValue``) and
+    ``prov:wasGeneratedBy`` the test.  The bar's catalog entry is not
+    touched: the consensus gathers the tests' values.  A value this
+    test stated before (one the page graphs carry) is replaced.  The
+    uncertainty (the bar length's and one sample of timing) is stored
+    only when the bar's length has one: a timing-only figure would
+    understate it (as the elastic gauge distances, 2026-10-28).  An echo
+    that cannot be measured (a record too short, a missing bar length,
+    a low correlation) is logged and leaves the test without one: it
+    never blocks the export.  A bar whose catalog entry says its echo is
+    unusable (``dyn:isEchoUnusable``) gets no value, whatever the trace.
+
+    Returns
+    -------
+    rdflib.URIRef or None
+        The bar the value was stated on; ``None`` when none was.
+    """
+    from dynamat.gui.parsers import rdf_core
+    from dynamat.mechanical.shpb.core.bar_echo import EchoNotFound
+    from dynamat.ontology.types import COMPUTED_SOURCE
+
+    bar_uri = (state.equipment_form_data or {}).get(f"{DYN_NS}hasTransmissionBar")
+    if not bar_uri:
+        return None
+    bar = URIRef(str(bar_uri))
+    for node in list(final.objects(bar, _DYN.hasEchoSpeed)):
+        if final.value(node, _PROV.wasGeneratedBy) == test_node:
+            final.remove((bar, _DYN.hasEchoSpeed, node))
+            if isinstance(node, BNode):
+                rdf_core.remove_bnode_tree(final, node)
+    if _echo_unusable(state, ontology_manager):
+        logger.info("No echo speed stated: the catalog says %s's echo is unusable", bar)
+        return None
+    try:
+        echo = measure_test_echo(state)
+    except (EchoNotFound, ValueError) as exc:
+        logger.info("Echo speed not measured: %s", exc)
+        return None
+    qv = {'value': echo.speed, 'unit': 'unit:M-PER-SEC', 'quantity_kind': 'qkdv:Velocity',
+          'source': COMPUTED_SOURCE, 'activity': str(test_node)}
+    if (state.equipment_properties or {}).get('transmission_bar', {}).get('length_unc'):
+        qv['uncertainty'] = echo.uncertainty
+    else:
+        logger.info("Echo speed stored without an uncertainty: %s's length has none", bar)
+    node = rdf_core.create_quantity_value(
+        final, qv, property_uri=f"{DYN_NS}hasEchoSpeed",
+        ontology_graph=ontology_manager.graph, ns_manager=ns_manager)
+    final.add((bar, _DYN.hasEchoSpeed, node))
+    logger.info("Echo speed %.1f +- %.1f m/s on %s (correlation %.3f)",
+                echo.speed, echo.uncertainty, bar, echo.correlation)
+    return bar
+
+
+def _remove_values(final: Graph, subject: URIRef, prop: URIRef) -> None:
+    """Remove every *prop* value of *subject*, with a blank node's own triples."""
+    from dynamat.gui.parsers import rdf_core
+
+    for node in list(final.objects(subject, prop)):
+        final.remove((subject, prop, node))
+        if isinstance(node, BNode):
+            rdf_core.remove_bnode_tree(final, node)
 
 
 def add_calibration_certificate(final: Graph, state: Any, test_id_clean: str) -> None:
@@ -878,14 +1024,43 @@ def apply_test_stamps(
 
 
 def validation_scope(graph: Graph) -> set[str]:
-    """Subjects the record owns: those with any non-``rdf:type`` triple.
+    """Subjects the record owns (:func:`~dynamat.ontology.input_contract.record_subjects`) with any non-``rdf:type`` triple.
 
     A subject whose only predicate is ``rdf:type`` is a type hint added
     for ``sh:class`` (gauges on a calibration certificate,
     ``dyn:Metric_TC``) and stripped before writing; in scope, a catalog
     ``dyn:StrainGauge`` would trip the creation-stamp rule (finding H8).
+    The transmission bar the record states its ``dyn:hasEchoSpeed`` on is
+    not the record's either (it does not type it): its value node is.
     """
-    return {str(s) for s in set(graph.subjects()) if set(graph.predicates(s)) - {RDF.type}}
+    from dynamat.ontology.input_contract import record_subjects
+
+    owned = record_subjects(graph)
+    return {str(s) for s in set(graph.subjects())
+            if str(s) in owned and set(graph.predicates(s)) - {RDF.type}}
+
+
+def drop_reference_types(final: Graph, ontology_graph: Graph) -> None:
+    """
+    Remove the ``rdf:type`` hints of a catalog entry the record states something about.
+
+    The page graphs type every individual an object property names with
+    the property's range (``form_graph``), for the gate's ``sh:class``;
+    a subject left with only those is stripped before writing.  The
+    transmission bar is no longer such a subject: the record states its
+    ``dyn:hasEchoSpeed``.  Its hint would make it the record's own node
+    (in the gate's scope, where the creation-stamp rule fails on it) and
+    be written into the test file.  An IRI the ontology graph types is
+    a catalog entry (the ontology graph holds no test or specimen
+    record), so its hints go; the gate types it from the catalog
+    (:func:`~dynamat.ontology.input_contract.augment_with_external_types`)
+    and leaves it out of scope
+    (:func:`~dynamat.ontology.input_contract.record_subjects`).
+    Hint-only subjects keep their hints for the gate, as before.
+    """
+    for subject in {s for s in final.subjects(RDF.type, None) if isinstance(s, URIRef)}:
+        if set(final.predicates(subject)) - {RDF.type} and (subject, RDF.type, None) in ontology_graph:
+            final.remove((subject, RDF.type, None))
 
 
 def _gate_type_source(final: Graph, state: Any, ontology_manager: OntologyManager, save_dir: Path) -> Any:
@@ -979,18 +1154,21 @@ def link_test_to_specimen(
 
 def trigger_consensus(state: Any, ontology_manager: OntologyManager) -> list[str]:
     """
-    The post-write consensus trigger (non-blocking), as the export always ran it.
+    The post-write consensus trigger (non-blocking).
 
-    Bar wave speed for an elastic test, pulse-shaper rise time when the
-    test names a shaper; each runs when the count of contributing tests
-    reaches ``MIN_CONSENSUS_TESTS`` and is a multiple of
-    ``CONSENSUS_TRIGGER_INTERVAL``.  The rise time is kept per bar
-    system: counted and updated for the test's incident bar only.
+    Every test: the transmission bar's echo speed (``hasEchoSpeed`` on the
+    bar) and its material's wave speed (``hasWaveSpeed``), and the pulse
+    shaper's rise time when the test names a shaper; each runs when the
+    count of contributing tests reaches ``MIN_CONSENSUS_TESTS`` and is a
+    multiple of ``CONSENSUS_TRIGGER_INTERVAL``.  The rise time is kept
+    per bar system: counted and updated for the test's incident bar
+    only.  (Until 2026-12-10 the wave speed ran for elastic tests only,
+    from the incident bar's material.)
 
     Returns
     -------
     list of str
-        What ran (``"hasWaveSpeed"``, ``"hasRiseTime"``).
+        What ran (``"hasEchoSpeed"``, ``"hasWaveSpeed"``, ``"hasRiseTime"``).
     """
     from dynamat.config import config
 
@@ -999,13 +1177,15 @@ def trigger_consensus(state: Any, ontology_manager: OntologyManager) -> list[str
         from dynamat.ontology.consensus import ConsensusRunner
 
         runner = ConsensusRunner(ontology_manager)
-        bar_material = (state.equipment_properties or {}).get('incident_bar', {}).get('material_uri')
-        shaper = (state.equipment_form_data or {}).get(f"{DYN_NS}hasPulseShaper")
-        incident_bar = (state.equipment_form_data or {}).get(f"{DYN_NS}hasIncidentBar")
-        for subject, prop, applies, bar_system in (
-                (bar_material, "hasWaveSpeed", state.is_elastic, None),
-                (shaper, "hasRiseTime", True, incident_bar)):
-            if not (subject and applies):
+        form = state.equipment_form_data or {}
+        trs_bar = form.get(f"{DYN_NS}hasTransmissionBar")
+        bar_material = (state.equipment_properties or {}).get('transmission_bar', {}).get('material_uri')
+        shaper = form.get(f"{DYN_NS}hasPulseShaper")
+        incident_bar = form.get(f"{DYN_NS}hasIncidentBar")
+        for subject, prop, bar_system in ((trs_bar, "hasEchoSpeed", None),
+                                          (bar_material, "hasWaveSpeed", None),
+                                          (shaper, "hasRiseTime", incident_bar)):
+            if not subject:
                 continue
             n = runner.count_tests(subject, prop, bar_system)
             if n >= config.MIN_CONSENSUS_TESTS and n % config.CONSENSUS_TRIGGER_INTERVAL == 0:
@@ -1193,6 +1373,7 @@ def write_test_bundle(
         for activity in list(final.subjects(RDF.type, _DYN.ShiftSearchActivity)):
             apply_test_stamps(final, activity, user, is_new=is_new, target_ttl=target_ttl, now=now)
         _log_duplicates(final)
+        drop_reference_types(final, ontology_manager.graph)
 
         contract = get_cached_contract(ontology_manager)
         report = contract.validate_graph(

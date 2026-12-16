@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from pathlib import Path
 
 import platformdirs
@@ -287,6 +288,14 @@ class Config:
     CONSENSUS_TRIGGER_INTERVAL : int
         Recompute consensus every Nth saved test (consumed by the
         SHPB wizard export page).
+    CONSENSUS_INDEX_CACHE : Path or None
+        The consensus's per-test facts, kept between sessions
+        (:class:`~dynamat.ontology.consensus.measured_tests.MeasuredTestIndex`)
+        so a fresh process reads only the test files that changed.
+        Under ``USER_DATA_ROOT/cache``: local, never in the synced tree
+        (it holds restricted tests' facts too).  ``None`` (a non-empty
+        ``DYNAMAT_NO_CONSENSUS_CACHE``, set by the test suite) keeps the
+        index in memory only.
     PREFER_CONSENSUS_VALUES : bool
         When a catalog property holds several provenanced values, the
         SHPB property reader takes the ``"Consensus"`` one first (else
@@ -378,6 +387,10 @@ class Config:
     # Consensus aggregator settings
     MIN_CONSENSUS_TESTS: int = 3
     CONSENSUS_TRIGGER_INTERVAL: int = 5
+    CONSENSUS_INDEX_CACHE: Path | None = (
+        None if os.environ.get("DYNAMAT_NO_CONSENSUS_CACHE")
+        else USER_DATA_ROOT / "cache" / "consensus_tests.json"
+    )
     PREFER_CONSENSUS_VALUES: bool = True
 
     # Plotting backend

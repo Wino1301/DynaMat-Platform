@@ -14,10 +14,17 @@ Validates that:
 - rdflib's own layout takes the short path: that is what makes it fast.
 - A file without a test (a specimen record, whose
   ``dyn:hasSHPBCompressionTest`` contains the class name) is not parsed.
+- The echo speed a test states on its transmission bar (2026-12-10) is
+  read on the short path in rdflib's layout, with the operator's
+  exclusion flags; another layout or a second statement about the bar
+  takes the whole file.
 - ``MeasuredTestIndex`` reads a file once, again when it changed, picks up
   a new file, forgets a deleted one, and survives an unreadable one.
 - A caller's own predicates replace the consensus's, and ``files`` says
   which file each graph came from (the shot planner needs both).
+- With a cache file a fresh index (a new process) reads only the files
+  that changed since; a cache for other facts, or an unreadable one, is
+  ignored; without a cache file nothing is written.
 - Through ``ConsensusRunner``: count then run reads each file once, and a
   re-analysed test's new value is the one aggregated.
 """
@@ -39,9 +46,11 @@ from dynamat.ontology.consensus.measured_tests import (
 
 DYN = Namespace("https://dynamat.utep.edu/ontology#")
 QUDT = Namespace("http://qudt.org/schema/qudt/")
+PROV = Namespace("http://www.w3.org/ns/prov#")
 
 _PREFIXES = """@prefix dc: <http://purl.org/dc/terms/> .
 @prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
 @prefix qudt: <http://qudt.org/schema/qudt/> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
 
@@ -66,6 +75,28 @@ def _test_ttl(value: float = 21.0, name: str = "T1", rise: str | None = None, ex
         f"{extra}"
         f"    dyn:hasTestID \"{name}\" .\n\n"
     )
+
+
+def _echo_ttl(value: float = 4921.0, test: str = "T1", bar: str = "TrsBar") -> str:
+    """The echo speed *test* states on its transmission bar, in rdflib's layout."""
+    return (
+        f"dyn:{bar} dyn:hasEchoSpeed [ a qudt:QuantityValue ;\n"
+        f"            dc:source \"Computed\"^^xsd:string ;\n"
+        f"            qudt:numericValue \"{value}\"^^xsd:double ;\n"
+        f"            prov:wasGeneratedBy dyn:{test} ] .\n\n"
+    )
+
+
+_ECHO_TEST = _test_ttl(extra="    dyn:hasTransmissionBar dyn:TrsBar ;\n"
+                             "    dyn:isExcludedFromRiseTimeConsensus true ;\n")
+
+
+#: An elastic test's front speed and grease, as rdflib lays them out in the test's statement.
+_FRONT = ("    dyn:hasLubricationCondition dyn:Lubrication_Both ;\n"
+          "    dyn:hasIncidentStrainGauge dyn:SG1 ;\n"
+          "    dyn:hasMeasuredWaveSpeed [ a qudt:QuantityValue ;\n"
+          "            qudt:numericValue \"5096.0\"^^xsd:double ;\n"
+          "            prov:wasGeneratedBy dyn:T1 ] ;\n")
 
 
 def _write(path: Path, text: str) -> Path:
@@ -106,6 +137,9 @@ _SHORT_PATH = {
     "two tests": _PREFIXES + _test_ttl() + _test_ttl(33.0, "T2"),
     "subject is a prefix of another": _PREFIXES + _SERIES + _test_ttl(),
     "literal rise time (pre-QuantityValue record)": _PREFIXES + _test_ttl(rise="1.5225e-02"),
+    "echo on the transmission bar": _PREFIXES + _SERIES + _ECHO_TEST + _echo_ttl(),
+    "front speed and joint grease": _PREFIXES + _SERIES + _test_ttl(extra=_FRONT),
+    "echo statement last in the file": _PREFIXES + _ECHO_TEST + _echo_ttl().rstrip("\n") + "\n",
 }
 
 _WHOLE_FILE = {
@@ -116,6 +150,9 @@ _WHOLE_FILE = {
     "launch pressure in a labelled node": (
         _PREFIXES + "_:b1 a qudt:QuantityValue ;\n    qudt:numericValue 30.0 .\n\n"
         + _test_ttl(extra="    dyn:hasStrikerLaunchPressure _:b1 ;\n")),
+    "front speed in a labelled node": (
+        _PREFIXES + "_:b0 a qudt:QuantityValue ;\n    qudt:numericValue 5096.0 .\n\n"
+        + _test_ttl(extra="    dyn:hasMeasuredWaveSpeed _:b0 ;\n")),
     "value in a named node": (
         _PREFIXES + "dyn:Rise qudt:numericValue 21.0 .\n\n" + _test_ttl(rise="dyn:Rise")),
     "second statement about the test": (
@@ -126,6 +163,11 @@ _WHOLE_FILE = {
     "type not first": (
         _PREFIXES + "dyn:T1 dyn:hasPulseShaper dyn:Shaper ;\n    a dyn:SHPBCompression ;\n"
         f"    dyn:hasPulseRiseTime {_RISE.format(value=21.0)} .\n"),
+    "echo not in rdflib's layout": (
+        _PREFIXES + _ECHO_TEST + "dyn:TrsBar a dyn:TransmissionBar ;\n    dyn:hasEchoSpeed "
+        + _echo_ttl().split("dyn:hasEchoSpeed ", 1)[1]),
+    "two statements about the bar": (
+        _PREFIXES + _ECHO_TEST + _echo_ttl() + _echo_ttl(4930.0, "T9")),
     "statement end inside a literal": (
         _PREFIXES + _test_ttl(extra="").replace(
             "    dyn:hasIncidentBar", '    dyn:hasDescription """first .\n\nsecond""" ;\n    dyn:hasIncidentBar')),
@@ -167,6 +209,14 @@ class TestReadTests:
         assert (DYN.T1, DYN.hasIncidentBar, DYN.Bar) in facts
         assert (DYN.T1, DYN.hasTestID, None) not in facts
         assert (DYN.T1_incident, None, None) not in facts
+
+    def test_keeps_the_echo_and_the_exclusions(self, tmp_path):
+        facts = read_tests(_write(tmp_path / "t.ttl", _SHORT_PATH["echo on the transmission bar"]))
+        node = facts.value(DYN.TrsBar, DYN.hasEchoSpeed)
+        assert float(facts.value(node, QUDT.numericValue)) == 4921.0
+        assert facts.value(node, PROV.wasGeneratedBy) == DYN.T1
+        assert (DYN.T1, DYN.hasTransmissionBar, DYN.TrsBar) in facts
+        assert (DYN.T1, DYN.isExcludedFromRiseTimeConsensus, None) in facts
 
     def test_specimen_record_is_not_parsed(self, tmp_path, monkeypatch):
         path = _write(tmp_path / "s.ttl", _PREFIXES + "dyn:S1 a dyn:Specimen ;\n"
@@ -263,6 +313,68 @@ class TestMeasuredTestIndex:
 # Through the runner
 # ============================================================================
 
+class TestCacheFile:
+    """The index kept between sessions (config.CONSENSUS_INDEX_CACHE)."""
+
+    @pytest.fixture
+    def root(self, tmp_path):
+        root = tmp_path / "elastic"
+        for i, value in enumerate((20.0, 21.0, 22.0)):
+            _write(root / f"E{i}" / f"e{i}.ttl", _PREFIXES + _test_ttl(value, f"E{i}"))
+        return root
+
+    def test_a_fresh_index_reads_only_what_changed(self, root, tmp_path, reads):
+        cache = tmp_path / "cache" / "consensus_tests.json"
+        first = _rise_times(MeasuredTestIndex(cache_file=cache).tests([root]))
+        assert cache.exists() and len(reads) == 3
+        path = root / "E1" / "e1.ttl"
+        path.write_text(_PREFIXES + _test_ttl(31.0, "E1"), encoding="utf-8")
+        os.utime(path, ns=(path.stat().st_atime_ns, path.stat().st_mtime_ns + 10**9))
+        again = MeasuredTestIndex(cache_file=cache).tests([root])     # a new process
+        assert reads[3:] == ["e1.ttl"]
+        assert first == [20.0, 21.0, 22.0] and _rise_times(again) == [20.0, 22.0, 31.0]
+
+    def test_the_cached_facts_are_the_read_facts(self, root, tmp_path):
+        cache = tmp_path / "c.json"
+        read = MeasuredTestIndex(cache_file=cache).tests([root])
+        cached = MeasuredTestIndex(cache_file=cache).tests([root])
+        assert all(isomorphic(a, b) for a, b in zip(read, cached)) and len(cached) == 3
+
+    def test_a_deleted_file_leaves_the_cache(self, root, tmp_path):
+        cache = tmp_path / "c.json"
+        MeasuredTestIndex(cache_file=cache).tests([root])
+        (root / "E2" / "e2.ttl").unlink()
+        assert len(MeasuredTestIndex(cache_file=cache).tests([root])) == 2
+        assert "e2.ttl" not in cache.read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("content", ['{"version": "other", "files": {}}', "not json"])
+    def test_another_or_unreadable_cache_is_ignored(self, root, tmp_path, reads, content):
+        cache = tmp_path / "c.json"
+        cache.write_text(content, encoding="utf-8")
+        assert len(MeasuredTestIndex(cache_file=cache).tests([root])) == 3
+        assert len(reads) == 3
+        assert measured_tests._cache_version(CONSENSUS_PREDICATES) in cache.read_text(encoding="utf-8")
+
+    def test_a_cache_of_other_predicates_is_ignored(self, root, tmp_path, reads):
+        """The consensus's facts must not answer a caller that reads others."""
+        cache = tmp_path / "c.json"
+        MeasuredTestIndex(cache_file=cache).tests([root])
+        reads.clear()
+        graph = MeasuredTestIndex(frozenset({DYN.hasTestID}), cache_file=cache).tests([root])[0]
+        assert len(reads) == 3
+        assert (DYN.E0, DYN.hasTestID, None) in graph
+
+    def test_without_a_cache_file_nothing_is_written(self, root, tmp_path):
+        before = set(tmp_path.rglob("*"))
+        MeasuredTestIndex().tests([root])
+        assert set(tmp_path.rglob("*")) == before
+
+    def test_the_suite_keeps_the_process_index_in_memory(self):
+        """conftest sets DYNAMAT_NO_CONSENSUS_CACHE: the real USER_DATA_ROOT is never written."""
+        assert config.CONSENSUS_INDEX_CACHE is None
+        assert consensus_runner._TESTS._cache_file is None
+
+
 class TestRunnerReadsEachFileOnce:
 
     @pytest.fixture
@@ -295,6 +407,7 @@ class TestRunnerReadsEachFileOnce:
         assert trigger() == pytest.approx(21.0)
         assert reads == ["s0.ttl", "s1.ttl", "s2.ttl"]
 
-        _write(tree["SPECIMENS_DIR"] / "S2" / "s2.ttl", _PREFIXES + _test_ttl(250.0, "S2"))
-        assert trigger() == pytest.approx((20.0 + 21.0 + 250.0) / 3)
+        # The re-analysis must move the median (an outlier would not): 20, 21, 19 -> 20
+        _write(tree["SPECIMENS_DIR"] / "S2" / "s2.ttl", _PREFIXES + _test_ttl(19.0, "S2"))
+        assert trigger() == pytest.approx(20.0)
         assert reads[3:] == ["s2.ttl"]

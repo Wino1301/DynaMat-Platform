@@ -6,16 +6,19 @@ Role
 Read side of the consensus pipeline.  :class:`MeasuredTestIndex` hands
 :class:`~dynamat.ontology.consensus.consensus_runner.ConsensusRunner` the
 tests of the elastic and specimen trees as small graphs: each
-``dyn:SHPBCompression`` with its bar, shaper, gauges and measured values,
-nothing else.  It reads a file once and again only when the file changed,
-because the consensus runs after every saved test and every test ever
-saved stays in the trees.
+``dyn:SHPBCompression`` with its bars, shaper, exclusion flags and
+measured values (the rise time and the 10 % front speed on the test, the
+echo speed the test states on its transmission bar), nothing else.  It
+reads a file once and again only when the file changed, because the
+consensus runs after every saved test and every test ever saved stays in
+the trees.
 
 The shot planner reads the same tests for other facts (launch pressure,
 striker), so the predicates kept are the caller's choice; the consensus's
 are the default.
 
-Two costs are avoided (measured 2026-12-08 on 650 files, 387 of them tests):
+Three costs are avoided (measured 2026-12-08 on 650 files, 387 of them
+tests; the third 2026-12-10 on 704 files, 422 tests):
 
 - **Parsing whole records.**  A test file is ~1400 triples, of which the
   consensus needs about ten, all in the test's own statement.
@@ -24,17 +27,29 @@ Two costs are avoided (measured 2026-12-08 on 650 files, 387 of them tests):
   guarantee the same answer.
 - **Reading unchanged files again.**  A repeated pass only stats the files
   (~0.1 s) and reads the ones whose ``(st_mtime_ns, st_size)`` changed.
+- **Reading them again in every process.**  ``dynamat shpb analyze`` is
+  a fresh process per test, and its first pass read every file (5.5 s
+  with the disk cache warm; 26 s measured cold).  With a cache file
+  (``config.CONSENSUS_INDEX_CACHE``) the index keeps each file's facts
+  and stamp between sessions, so a fresh process reads only the files
+  that changed since.
 
 Ontology Terms
 --------------
 - ``dyn:SHPBCompression`` — the tests kept
-- ``dyn:hasMeasuredWaveSpeed`` / ``dyn:hasPulseRiseTime`` — measured values,
+- ``dyn:hasPulseRiseTime`` (on the test) / ``dyn:hasEchoSpeed`` (on its
+  transmission bar, ``prov:wasGeneratedBy`` the test) — measured values,
   with ``qudt:numericValue`` and ``qudt:standardUncertainty``
-- ``dyn:hasIncidentBar``, ``dyn:hasPulseShaper``,
-  ``dyn:hasIncidentStrainGauge`` / ``dyn:hasTransmissionStrainGauge`` — links
-  kept for matching a test to a catalog entry
-- ``dyn:hasMaterial``, ``dyn:hasDistanceFromSpecimen`` (``dc:source``) — kept
-  when a test file states them itself (normally catalog facts)
+- ``dyn:hasMeasuredWaveSpeed`` / ``dyn:hasLubricationCondition`` /
+  ``dyn:hasIncidentStrainGauge`` / ``dyn:hasTransmissionStrainGauge`` — an
+  elastic test's front speed, whether its joint was greased and its gauges,
+  for a bar whose echo is unusable
+- ``dyn:hasIncidentBar``, ``dyn:hasTransmissionBar``, ``dyn:hasPulseShaper``
+  — links kept for matching a test to a catalog entry
+- ``dyn:isExcludedFromEchoSpeedConsensus`` /
+  ``dyn:isExcludedFromRiseTimeConsensus`` — the operator's exclusions
+- ``dyn:hasMaterial`` — kept when a test file states it itself (normally a
+  catalog fact)
 
 Related Modules
 ---------------
@@ -48,8 +63,12 @@ Related Modules
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import os
 import re
+import tempfile
 import threading
 import time
 from collections.abc import Iterable
@@ -65,15 +84,20 @@ logger = logging.getLogger(__name__)
 DYN = Namespace("https://dynamat.utep.edu/ontology#")
 QUDT = Namespace("http://qudt.org/schema/qudt/")
 DC = Namespace("http://purl.org/dc/terms/")
+PROV = Namespace("http://www.w3.org/ns/prov#")
 
 #: The predicates the consensus reads, followed from each test.
 CONSENSUS_PREDICATES = frozenset({
-    DYN.hasIncidentBar, DYN.hasPulseShaper,
+    DYN.hasIncidentBar, DYN.hasTransmissionBar, DYN.hasPulseShaper,
+    DYN.hasPulseRiseTime, DYN.hasEchoSpeed, DYN.hasMaterial,
+    DYN.hasMeasuredWaveSpeed, DYN.hasLubricationCondition,
     DYN.hasIncidentStrainGauge, DYN.hasTransmissionStrainGauge,
-    DYN.hasMeasuredWaveSpeed, DYN.hasPulseRiseTime,
-    DYN.hasMaterial, DYN.hasDistanceFromSpecimen,
-    QUDT.numericValue, QUDT.standardUncertainty, DC.source,
+    DYN.isExcludedFromEchoSpeedConsensus, DYN.isExcludedFromRiseTimeConsensus,
+    QUDT.numericValue, QUDT.standardUncertainty, DC.source, PROV.wasGeneratedBy,
 })
+
+# The cache file's layout; part of its version (_cache_version).
+_CACHE_LAYOUT = "1"
 
 # The class name as a word: not dyn:hasSHPBCompressionTest (specimen files).
 _TEST_CLASS_RE = re.compile(r"\bSHPBCompression\b")
@@ -85,15 +109,23 @@ _TEST_STATEMENT_RE = re.compile(
     re.MULTILINE | re.DOTALL,
 )
 
+# A test's echo speed, stated on its transmission bar in rdflib's layout:
+# the bar at line start with dyn:hasEchoSpeed as its first predicate.
+_ECHO_STATEMENT_RE = re.compile(
+    r"^(?P<subject>[^\s#@]\S*) \S*\bhasEchoSpeed\b.*?\s\.\n(?=\n|\Z)",
+    re.MULTILINE | re.DOTALL,
+)
+_ECHO_WORD_RE = re.compile(r"\bhasEchoSpeed\b")
+
 # Catalog facts the consensus also reads from a test file that states them:
-# they sit in the bar's or gauge's statement, not the test's.
-_CATALOG_FACTS = ("hasMaterial", "hasDistanceFromSpecimen")
+# they sit in the bar's statement, not the test's.
+_CATALOG_FACTS = ("hasMaterial",)
 
 # A read value that is a node described elsewhere (``_:b0``, ``dyn:x``):
 # neither an inline [ ... ] nor a literal (records from before the
 # QuantityValue pattern, which the consensus does not count).
 _VALUE_ELSEWHERE_RE = re.compile(
-    r"(?:hasMeasuredWaveSpeed|hasPulseRiseTime|hasStrikerLaunchPressure)\b"
+    r"(?:hasEchoSpeed|hasMeasuredWaveSpeed|hasPulseRiseTime|hasStrikerLaunchPressure)\b"
     r"(?!\s*[\[\"'\d.+-])"
 )
 
@@ -106,20 +138,31 @@ def _graph() -> Graph:
     return Graph(bind_namespaces="none")
 
 
+def _cache_version(predicates: frozenset) -> str:
+    """What a cache file holds: its layout and the predicates kept.  A change to either discards it."""
+    key = "|".join([_CACHE_LAYOUT, *sorted(map(str, predicates))])
+    return hashlib.sha1(key.encode()).hexdigest()[:12]
+
+
 def _test_statements(text: str) -> str | None:
     """
-    The tests' own statements of *text* under its prefixes, as Turtle.
+    The tests' own statements of *text* and their echo-speed statements, under its prefixes, as Turtle.
 
     ``None`` when they might not hold every fact the consensus reads (one
     of :data:`_CATALOG_FACTS` in the file, a measured value described
-    elsewhere, a test described by several statements, a base IRI, or a
-    test not laid out as rdflib does): the caller then parses the file.
+    elsewhere, a test or a bar described by several statements, a base
+    IRI, or a statement not laid out as rdflib does): the caller then
+    parses the file.
     """
     if any(name in text for name in _CATALOG_FACTS) or _BASE_RE.search(text):
         return None
     found = list(_TEST_STATEMENT_RE.finditer(text))
     if len(found) != len(_TEST_CLASS_RE.findall(text)):
         return None
+    echoes = list(_ECHO_STATEMENT_RE.finditer(text))
+    if len(echoes) != len(_ECHO_WORD_RE.findall(text)):
+        return None
+    found += echoes
     lines = "\n" + text
     for match in found:
         n_statements = sum(lines.count("\n" + match["subject"] + space) for space in " \t\n")
@@ -191,6 +234,9 @@ class MeasuredTestIndex:
     ----------
     predicates : frozenset of rdflib.URIRef, optional
         The predicates kept of each test.  Default: the consensus's.
+    cache_file : pathlib.Path or None, optional
+        Where the facts are kept between sessions; ``None`` (default)
+        keeps them in memory only.
 
     Notes
     -----
@@ -206,12 +252,25 @@ class MeasuredTestIndex:
 
     A file that cannot be read is logged at DEBUG and kept as empty until
     its stamp changes.
+
+    **Across sessions**: with a *cache_file* the index starts from the
+    facts and stamps it holds and writes them back after a pass that read
+    or forgot a file, so a fresh process reads only the files that
+    changed since (``dynamat shpb analyze`` is one process per test).  The
+    file is JSON, one entry per test file: its stamp and its facts as
+    N-Triples.  A file written for other *predicates* or that cannot be
+    read is ignored (DEBUG) and replaced at the next write; the write goes
+    through a temporary file, so a concurrent reader never sees half of one.
     """
 
-    def __init__(self, predicates: frozenset = CONSENSUS_PREDICATES) -> None:
+    def __init__(
+        self, predicates: frozenset = CONSENSUS_PREDICATES, cache_file: Path | None = None,
+    ) -> None:
         self._predicates = predicates
         self._files: dict[Path, tuple[tuple[int, int], Graph]] = {}
         self._lock = threading.Lock()
+        self._cache_file = Path(cache_file) if cache_file is not None else None
+        self._cache_loaded = False
 
     def tests(self, roots: Iterable[Path]) -> list[Graph]:
         """
@@ -242,6 +301,8 @@ class MeasuredTestIndex:
         seen: dict[Path, Graph] = {}
         n_read = 0
         with self._lock:
+            self._load_cache()
+            n_known = len(self._files)
             for root in roots:
                 if not root.exists():
                     continue
@@ -255,6 +316,8 @@ class MeasuredTestIndex:
                             seen[path] = graph
             for path in [p for p in self._files if p not in seen and p.parent.parent in roots]:
                 del self._files[path]
+            if n_read or len(self._files) != n_known:
+                self._save_cache()
         logger.debug(
             f"MeasuredTestIndex: {len(seen)} files, {n_read} read "
             f"in {time.perf_counter() - start:.3f}s"
@@ -280,3 +343,43 @@ class MeasuredTestIndex:
             graph = _graph()
         self._files[path] = (stamp, graph)
         return graph, True
+
+    def _load_cache(self) -> None:
+        """Start from the cache file's facts, once (no file, or another version: nothing)."""
+        if self._cache_loaded or self._cache_file is None:
+            return
+        self._cache_loaded = True
+        try:
+            stored = json.loads(self._cache_file.read_text(encoding="utf-8"))
+            if stored.get("version") != _cache_version(self._predicates):
+                logger.debug(f"MeasuredTestIndex: {self._cache_file} is for other facts; not used")
+                return
+            for path, (mtime_ns, size, ntriples) in stored["files"].items():
+                graph = _graph()
+                if ntriples:
+                    graph.parse(data=ntriples, format="nt")
+                self._files.setdefault(Path(path), ((mtime_ns, size), graph))
+        except FileNotFoundError:
+            return
+        except Exception as exc:  # unreadable or malformed: the files are read instead
+            logger.debug(f"MeasuredTestIndex: cache {self._cache_file} not used: {exc}")
+
+    def _save_cache(self) -> None:
+        """Write every known file's stamp and facts to the cache file (atomically)."""
+        if self._cache_file is None:
+            return
+        files = {str(path): [stamp[0], stamp[1], graph.serialize(format="nt") if len(graph) else ""]
+                 for path, (stamp, graph) in self._files.items()}
+        tmp = None
+        try:
+            self._cache_file.parent.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=self._cache_file.parent, prefix=".consensus_tests.", suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump({"version": _cache_version(self._predicates), "files": files}, handle)
+            os.replace(tmp, self._cache_file)
+            tmp = None
+        except OSError as exc:  # the cache only saves time: never fail a consensus over it
+            logger.debug(f"MeasuredTestIndex: cache {self._cache_file} not written: {exc}")
+        finally:
+            if tmp is not None:
+                Path(tmp).unlink(missing_ok=True)
