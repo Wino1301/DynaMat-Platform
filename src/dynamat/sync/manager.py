@@ -92,6 +92,13 @@ _NO_GIT_RC = 127
 # back that any change of the folder's time shows at once.
 _PROBE_MTIME = 1_000_000_000
 
+# Report messages shared by the push and reconcile paths.
+_MSG_HUB_UNREACHABLE = "Could not reach the data hub; changes are saved locally."
+_MSG_REBASE_REFUSED = (
+    "Saved locally, not sent: the hub has newer changes and this data "
+    "folder has uncommitted ones. Restart the app to send them."
+)
+
 # Specimen bundles live at ``specimens/<ID>/<ID>_specimen.ttl``; a newly
 # added file matching this suffix marks a newly synced specimen.
 _SPECIMEN_SUFFIX = "_specimen.ttl"
@@ -667,7 +674,10 @@ class SyncManager:
             Commit message.
         paths : list[Path | str] | None, optional
             Specific paths to stage.  ``None`` stages every change in the
-            working tree (``git add -A``).
+            working tree (``git add -A``).  A path that was deleted
+            stages its removal; a deleted path git never tracked (an
+            ignored ``processed/`` file, a record saved and deleted
+            before any commit) is skipped.
 
         Returns
         -------
@@ -679,7 +689,10 @@ class SyncManager:
         if paths is None:
             add = self._run("add", "-A")
         else:
-            add = self._run("add", "--", *[str(p) for p in paths])
+            known = [str(p) for p in paths if self._stageable(p)]
+            if not known:
+                return SyncReport(action="commit", ok=True, message="Nothing to commit.")
+            add = self._run("add", "--", *known)
         if not add.ok:
             return SyncReport(
                 action="commit", ok=False, message="Could not stage changes.",
@@ -699,13 +712,75 @@ class SyncManager:
             action="commit", ok=True, committed=True, message="Saved locally.",
         )
 
+    def _stageable(self, path: Path | str) -> bool:
+        """
+        Whether ``git add -- path`` has something to match.
+
+        One pathspec that matches nothing makes git refuse the whole
+        ``add``, so a delete that lists an untracked file among the
+        tracked ones would stage none of them.
+        """
+        return (self.repo_dir / path).exists() or bool(
+            self._run("ls-files", "--", str(path)).stdout.strip()
+        )
+
+    def _rebase_onto_hub(self, action: str) -> SyncReport | None:
+        """
+        Replay the local commits on the hub tip, when the hub has moved.
+
+        Fetches first and rebases only if the hub holds commits this
+        clone lacks: ``git rebase`` refuses a working tree with
+        uncommitted changes, and those must not keep finished commits
+        from publishing when there is nothing to integrate.
+
+        Parameters
+        ----------
+        action : str
+            ``action`` of the report returned on failure.
+
+        Returns
+        -------
+        SyncReport or None
+            ``None`` when the branch is ready to push; otherwise the
+            failure: hub unreachable, overlapping edits
+            (``conflict=True``, rebase aborted), or a rebase refused
+            because of uncommitted changes.
+        """
+        fetch = self._run("fetch", self.remote, self.branch,
+                          timeout=self.network_timeout)
+        if not fetch.ok:
+            return SyncReport(
+                action=action, ok=False, message=_MSG_HUB_UNREACHABLE,
+                detail=fetch.stderr.strip()[:500],
+            )
+        behind = self._run("rev-list", "--count", "HEAD..FETCH_HEAD")
+        if behind.ok and behind.stdout.strip() == "0":
+            return None
+
+        rebase = self._run("rebase", "FETCH_HEAD", timeout=self.network_timeout)
+        if rebase.ok:
+            return None
+        if "conflict" in rebase.stderr.lower():
+            self._run("rebase", "--abort")
+            return SyncReport(
+                action=action, ok=False, conflict=True,
+                message="Hub and local edits overlap — reconciliation needed.",
+                detail=rebase.stderr.strip()[:500],
+            )
+        return SyncReport(
+            action=action, ok=False, message=_MSG_REBASE_REFUSED,
+            detail=rebase.stderr.strip()[:500],
+        )
+
     def push(self) -> SyncReport:
         """
         Integrate remote work and publish local commits.
 
-        Runs ``git pull --rebase`` then ``git push``.  A rebase that hits
-        a conflict, or a push rejected as non-fast-forward, returns
-        ``ok=False, conflict=True`` after aborting any partial rebase, so
+        Rebases onto the hub when it has moved (:meth:`_rebase_onto_hub`),
+        then runs ``git push``.  Uncommitted changes elsewhere in the tree
+        stay as they are, and hold the push back only when there is hub
+        work to integrate.  A rebase that hits a conflict returns
+        ``ok=False, conflict=True`` after aborting the partial rebase, so
         the working tree is left clean for the reconciliation path.
 
         Returns
@@ -713,28 +788,14 @@ class SyncManager:
         SyncReport
             ``action="push"``.
         """
-        rebase = self._run("pull", "--rebase", self.remote, self.branch,
-                           timeout=self.network_timeout)
-        if not rebase.ok:
-            conflict = "conflict" in rebase.stderr.lower()
-            if conflict:
-                self._run("rebase", "--abort")
-                return SyncReport(
-                    action="push", ok=False, conflict=True,
-                    message="Hub changes conflict with local edits — reconciliation needed.",
-                    detail=rebase.stderr.strip()[:500],
-                )
-            return SyncReport(
-                action="push", ok=False,
-                message="Could not reach the data hub; changes are saved locally.",
-                detail=rebase.stderr.strip()[:500],
-            )
+        failure = self._rebase_onto_hub("push")
+        if failure is not None:
+            return failure
 
         push = self._run("push", self.remote, self.branch, timeout=self.network_timeout)
         if not push.ok:
             return SyncReport(
-                action="push", ok=False,
-                message="Could not reach the data hub; changes are saved locally.",
+                action="push", ok=False, message=_MSG_HUB_UNREACHABLE,
                 detail=push.stderr.strip()[:500],
             )
         return SyncReport(action="push", ok=True, pushed=True, message="Synced to hub.")
@@ -745,10 +806,11 @@ class SyncManager:
         then publish them.
 
         The recovery path for the divergence :meth:`pull` reports when
-        both sides committed (local is ``ahead`` *and* ``behind``).  Runs
-        ``git pull --rebase`` to replay the local commits on top of the
-        hub tip — integrating remote work while keeping local commits as
-        a linear history — then ``git push`` to republish them.
+        both sides committed (local is ``ahead`` *and* ``behind``).
+        Replays the local commits on top of the hub tip
+        (:meth:`_rebase_onto_hub`) — integrating remote work while
+        keeping local commits as a linear history — then ``git push`` to
+        republish them.
 
         Divergence with **overlapping edits** (the same file changed on
         both sides) is *not* auto-merged: the rebase is aborted (working
@@ -769,21 +831,9 @@ class SyncManager:
             integrated work is retried by the launch push-if-ahead).
         """
         before = self._head()
-        rebase = self._run("pull", "--rebase", self.remote, self.branch,
-                           timeout=self.network_timeout)
-        if not rebase.ok:
-            if "conflict" in rebase.stderr.lower():
-                self._run("rebase", "--abort")
-                return SyncReport(
-                    action="reconcile", ok=False, conflict=True,
-                    message="Hub and local edits overlap — reconciliation needed.",
-                    detail=rebase.stderr.strip()[:500],
-                )
-            return SyncReport(
-                action="reconcile", ok=False,
-                message="Could not reach the data hub; changes are saved locally.",
-                detail=rebase.stderr.strip()[:500],
-            )
+        failure = self._rebase_onto_hub("reconcile")
+        if failure is not None:
+            return failure
 
         after = self._head()
         new_specimens: tuple[str, ...] = ()

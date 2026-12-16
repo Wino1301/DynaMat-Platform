@@ -408,6 +408,25 @@ class TestCommit:
         assert "other.txt" in porcelain
         assert "specimens/" not in porcelain
 
+    def test_deleted_path_is_committed_beside_an_untracked_one(self, clone_factory):
+        """An SHPB test delete lists ignored ``processed/`` files too; git
+        refuses a whole ``add`` over one pathspec that matches nothing."""
+        clone = clone_factory("alice", "Alice", "alice@example.com")
+        rel = _specimen(clone, "DYNML-TEST-0004")
+        mgr = SyncManager(clone)
+        assert mgr.commit("add").committed is True
+        (clone / rel).unlink()
+
+        report = mgr.commit("delete", paths=[clone / rel, clone / "processed" / "gone.csv"])
+        assert report.ok is True and report.committed is True
+        assert _git(clone, "show", "--name-status", "--format=", "HEAD").split() == ["D", rel]
+
+    def test_only_never_tracked_paths_is_nothing_to_commit(self, clone_factory):
+        clone = clone_factory("alice", "Alice", "alice@example.com")
+        report = SyncManager(clone).commit("delete", paths=[clone / "gone.ttl"])
+        assert report.ok is True
+        assert report.committed is False
+
 
 # -- push / sync_out --------------------------------------------------
 
@@ -475,6 +494,52 @@ class TestPushRoundTrip:
         # rebase was aborted: tree clean, Alice's commit intact
         assert _git(alice, "status", "--porcelain").strip() == ""
         assert (alice / "shared.txt").read_text() == "alice\n"
+
+    def test_delete_reaches_the_other_clone(self, clone_factory):
+        alice = clone_factory("alice", "Alice", "alice@example.com")
+        bob = clone_factory("bob", "Bob", "bob@example.com")
+        rel = _specimen(alice, "DYNML-TEST-0005")
+        assert SyncManager(alice).sync_out("add").pushed is True
+        assert SyncManager(bob).pull().ok is True
+
+        (alice / rel).unlink()
+        assert SyncManager(alice).sync_out("delete", paths=[alice / rel]).pushed is True
+        assert SyncManager(bob).pull().ok is True
+        assert not (bob / rel).exists()
+
+    def test_uncommitted_change_does_not_hold_a_push_back(self, clone_factory):
+        """Until 2026-12-15 a deleted test left uncommitted kept every
+        later save local, reported as an unreachable hub."""
+        alice = clone_factory("alice", "Alice", "alice@example.com")
+        old = _specimen(alice, "DYNML-TEST-0006")
+        assert SyncManager(alice).sync_out("add 6").pushed is True
+        (alice / old).unlink()  # deleted, not committed
+
+        new = _specimen(alice, "DYNML-TEST-0007")
+        report = SyncManager(alice).sync_out("add 7", paths=[new])
+        assert report.ok is True and report.pushed is True
+        assert _git(alice, "status", "--porcelain").split() == ["D", old]
+
+    def test_hub_work_plus_uncommitted_change_is_named_not_offline(self, clone_factory):
+        alice = clone_factory("alice", "Alice", "alice@example.com")
+        bob = clone_factory("bob", "Bob", "bob@example.com")
+        old = _specimen(alice, "DYNML-TEST-0008")
+        assert SyncManager(alice).sync_out("add 8").pushed is True
+        assert SyncManager(bob).pull().ok is True
+        _specimen(bob, "DYNML-TEST-0009")
+        assert SyncManager(bob).sync_out("bob adds 9").pushed is True
+
+        _write(alice, old, "# edited, not committed\n")
+        new = _specimen(alice, "DYNML-TEST-0010")
+        report = SyncManager(alice).sync_out("add 10", paths=[new])
+        assert report.ok is False and report.conflict is False
+        assert report.committed is True
+        assert "uncommitted" in report.message
+        assert (alice / old).read_text() == "# edited, not committed\n"
+
+        # What the exit commit and the next launch then do.
+        assert SyncManager(alice).commit("Save data changes").committed is True
+        assert SyncManager(alice).reconcile().pushed is True
 
 
 # -- divergence detection (pure, no git) ------------------------------

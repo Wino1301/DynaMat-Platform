@@ -312,7 +312,8 @@ On launch the app pulls (`git pull --ff-only`) and shows a toolbar indicator
 (`Hub: up to date` / `offline` / `reconcile needed`). It pushes on three
 triggers: **on launch**, if an earlier push failed against an unreachable hub;
 **on save**, as each data-tree write is validated and persisted; and **on
-exit**, a final flush.
+delete**, for anything deleted in the app. Closing the app commits whatever is
+left without pushing; the next launch publishes it.
 
 When local and hub history have **diverged**, launch auto-reconciles by
 *rebasing* local commits onto the hub and republishing. Divergence is never
