@@ -340,6 +340,24 @@ class TestColorBy:
         assert not widget.color_combo.isEnabled()
 
 
+class TestFileNotice:
+    """One line, only when a plotted file is not the one its record describes."""
+
+    def test_shown_and_hidden(self, qtbot, ontology_manager, monkeypatch):
+        monkeypatch.setattr(widget_module.ds, "discover_tests", lambda: [])
+        widget = VisualizationWidget(ontology_manager)
+        qtbot.addWidget(widget)
+        same, changed = _src("DYNML-SS316-0001", "processed"), _src("DYNML-SS316-0002", "processed")
+        widget._show_sources([same, changed])
+        assert widget.file_notice.isHidden()
+        changed.file_status = "differs"
+        widget._show_sources([same, changed])
+        assert not widget.file_notice.isHidden()
+        assert widget.file_notice.text().startswith("1 of 2 files changed after their record was written: ")
+        widget._show_placeholder("Select one or more specimens.")
+        assert widget.file_notice.isHidden()
+
+
 class TestControlledMaterials:
     """What the data export warns about."""
 

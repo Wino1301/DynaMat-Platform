@@ -86,6 +86,7 @@ from dynamat.gui.widgets.analysis.shpb.pages.export_page import (
 def fresh_state():
     return SimpleNamespace(
         is_elastic=False,
+        equipment_properties=None,
         specimen_id=None,
         specimen_uri=None,
         test_id=None,

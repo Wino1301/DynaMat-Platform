@@ -1,0 +1,379 @@
+"""Payload checksums: which bytes a record describes, and which ones a run read.
+
+Role
+----
+A data file (a raw or processed signal CSV, its Parquet twin) lives beside
+the record that describes it, and is replaced in place when its test is
+analysed again.  Two checksums make a replacement visible:
+
+- on the **file node** (``dyn:AnalysisFile``): the file as its record was
+  written.  A difference means the file changed without its record (an
+  outside edit, a line-ending conversion, a regeneration).
+- on the **run** (a ``prov:Usage`` of a calibration activity): the file as
+  the run read it.  A difference means the test was analysed again after
+  the run.  The file node cannot show this, because a new analysis
+  rewrites the file and its node together.
+
+A comparison only ever reports.  Nothing here raises on a mismatch, and a
+record without a checksum compares as :data:`NOT_RECORDED`.  Whoever
+opens a data file calls :func:`check_file` (its record is at hand) or
+:func:`check_saved_file` (it is not); both log one warning.  Qt-free.
+
+Ontology Terms
+--------------
+- ``dyn:hasChecksum`` -- SHA-256 of the file's bytes, lowercase hexadecimal
+- ``dyn:hasChecksumAlgorithm`` / ``dyn:SHA256_Checksum`` -- the algorithm
+- ``dyn:AnalysisFile`` -- the file node
+- ``prov:qualifiedUsage`` / ``prov:Usage`` / ``prov:entity`` -- activity ->
+  the file it read, with the checksum it had then
+
+Related Modules
+---------------
+- :mod:`dynamat.mechanical.shpb.io.record_writer` -- stamps the SHPB
+  test files
+- :mod:`dynamat.ontology.query.calibration_experiment_loader` -- hashes
+  each processed file it reads
+- :mod:`dynamat.models.calibration.io.ttl_writer` -- writes a run's usages
+- ``ontology/shapes/information_object_shapes.ttl`` -- ``dyn:ChecksumShape``
+  and ``dyn:FileUsageShape``
+
+Notes
+-----
+SHA-256 of the raw bytes, not of the parsed numbers: anyone can check it
+with ``sha256sum``, and for a Git LFS file it equals the LFS object id.
+The cost is that a byte-level change that keeps every number (converted
+line endings) also differs.  Parquet is the exception that needs handling:
+its footer names the pandas and pyarrow versions, so a file regenerated on
+another computer differs although its data do not.  :func:`check_file`
+accepts such a file when its CSV twin is the recorded one and holds the
+same numbers.
+
+Public API
+----------
+- :data:`SAME` / :data:`DIFFERS` / :data:`NOT_RECORDED` / :data:`MISSING`
+- :func:`digest_bytes` / :func:`digest_file`
+- :func:`write_checksum` / :func:`read_checksums` / :func:`compare`
+- :func:`check_file` / :func:`check_saved_file`
+- :func:`write_used_files` / :func:`read_used_files`
+- :class:`RunInputCheck` / :func:`compare_run_inputs`
+- :func:`shorten_names`
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal as TypingLiteral
+
+from rdflib import BNode, Graph, Literal, Namespace, URIRef
+from rdflib.namespace import PROV, RDF, XSD
+
+logger = logging.getLogger(__name__)
+
+DYN = Namespace("https://dynamat.utep.edu/ontology#")
+
+FileStatus = TypingLiteral["same", "differs", "not recorded", "missing"]
+
+#: The file has the bytes its checksum was taken from.
+SAME: FileStatus = "same"
+#: The file has other bytes.
+DIFFERS: FileStatus = "differs"
+#: There is no checksum to compare with (a record written before they existed).
+NOT_RECORDED: FileStatus = "not recorded"
+#: There is no file to compare.
+MISSING: FileStatus = "missing"
+
+# How many files a one-line summary names before it only counts them.
+_MAX_NAMED = 5
+
+# Files whose check is kept, so a file read again is neither hashed nor
+# reported again until it or its record changes.
+_CACHED_CHECKS = 1024
+
+# A CSV stores 7 significant digits ("%.6e"); its Parquet twin all of them.
+_CSV_PRECISION = 1e-6
+
+# What a file node's local name adds to its test's ID.
+_FILE_NODE_SUFFIXES = ("_processed_parquet", "_processed_csv", "_raw_csv")
+
+
+def digest_bytes(data: bytes) -> str:
+    """Return the SHA-256 of *data* as lowercase hexadecimal."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def digest_file(path: Path | str) -> str:
+    """Return the SHA-256 of a file's bytes as lowercase hexadecimal."""
+    with open(path, "rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def write_checksum(graph: Graph, node: URIRef | BNode, digest: str) -> None:
+    """Set *digest* as the one checksum of *node*, replacing any other."""
+    graph.remove((node, DYN.hasChecksum, None))
+    graph.remove((node, DYN.hasChecksumAlgorithm, None))
+    graph.add((node, DYN.hasChecksum, Literal(digest, datatype=XSD.string)))
+    graph.add((node, DYN.hasChecksumAlgorithm, DYN.SHA256_Checksum))
+
+
+def read_checksums(graph: Graph, node: URIRef | BNode) -> frozenset[str]:
+    """
+    Return the SHA-256 checksums *node* carries.
+
+    Returns
+    -------
+    frozenset of str
+        Empty when the node has none, or one of another algorithm (it
+        cannot be compared).  One in a record; a long-lived graph that
+        parsed the record again after an export can hold the old one too.
+    """
+    if (node, DYN.hasChecksumAlgorithm, DYN.SHA256_Checksum) not in graph:
+        return frozenset()
+    return frozenset(str(value) for value in graph.objects(node, DYN.hasChecksum))
+
+
+def compare(digest: str | None, recorded: Collection[str]) -> FileStatus:
+    """
+    Compare a file's digest with the recorded checksum.
+
+    Parameters
+    ----------
+    digest : str or None
+        The file's digest now; ``None`` when there is no file.
+    recorded : collection of str
+        What :func:`read_checksums` returned.
+
+    Returns
+    -------
+    {"same", "differs", "not recorded", "missing"}
+    """
+    if not recorded:
+        return NOT_RECORDED
+    if digest is None:
+        return MISSING
+    return SAME if digest in recorded else DIFFERS
+
+
+# ----------------------------------------------------------------------
+# A file against its own record
+# ----------------------------------------------------------------------
+
+def check_file(path: Path, record: Graph) -> FileStatus:
+    """
+    Compare a data file with the checksum its record holds.
+
+    A difference is logged as a warning; the caller goes on either way.
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        The file.
+    record : rdflib.Graph
+        The record that describes it, by ``dyn:hasFileName``.
+
+    Returns
+    -------
+    {"same", "differs", "not recorded", "missing"}
+    """
+    recorded = _recorded_for(path, record)
+    if not recorded:
+        return NOT_RECORDED
+    status = compare(digest_file(path) if path.is_file() else None, recorded)
+    if status == DIFFERS and _same_numbers_as_csv(path, record):
+        status = SAME
+    if status == DIFFERS:
+        logger.warning("%s is not the file its record describes: it changed after the record "
+                       "was written", path.name)
+    return status
+
+
+def check_saved_file(path: Path, record_path: Path) -> FileStatus:
+    """
+    :func:`check_file` against the record file at *record_path*.
+
+    Checked once per version of the two files, so a file read repeatedly
+    is reported once.
+
+    Returns
+    -------
+    {"same", "differs", "not recorded", "missing"}
+        "not recorded" also when there is no readable record.
+    """
+    return _check_version(path, record_path, _version(path), _version(record_path))
+
+
+@lru_cache(maxsize=_CACHED_CHECKS)
+def _check_version(path: Path, record_path: Path, _file: tuple, _record: tuple) -> FileStatus:
+    try:
+        record = Graph().parse(record_path, format="turtle")
+    except Exception as exc:  # a check never stops a load
+        logger.debug("No record to check %s against: %s", path.name, exc)
+        return NOT_RECORDED
+    return check_file(path, record)
+
+
+def _version(path: Path) -> tuple[int, int] | tuple[()]:
+    """A file's modification time and size; empty when there is no file."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return ()
+    return stat.st_mtime_ns, stat.st_size
+
+
+def _recorded_for(path: Path, record: Graph) -> frozenset[str]:
+    """The checksums *record* holds for the file named like *path*."""
+    for node, name in record.subject_objects(DYN.hasFileName):
+        if str(name) == path.name:
+            return read_checksums(record, node)
+    return frozenset()
+
+
+def _same_numbers_as_csv(path: Path, record: Graph) -> bool:
+    """Whether a Parquet file holds the numbers of its CSV twin, itself the recorded one."""
+    twin = path.with_suffix(".csv")
+    if path.suffix != ".parquet" or not twin.is_file():
+        return False
+    if compare(digest_file(twin), _recorded_for(twin, record)) != SAME:
+        return False
+    import numpy as np
+    import pandas as pd
+
+    try:
+        frame, csv = pd.read_parquet(path), pd.read_csv(twin)
+        return (list(frame.columns) == list(csv.columns) and len(frame) == len(csv)
+                and np.allclose(frame.to_numpy(float), csv.to_numpy(float),
+                                rtol=_CSV_PRECISION, atol=0.0, equal_nan=True))
+    except (OSError, ValueError) as exc:
+        logger.debug("Cannot compare %s with its CSV: %s", path.name, exc)
+        return False
+
+
+# ----------------------------------------------------------------------
+# A run's input files
+# ----------------------------------------------------------------------
+
+def write_used_files(
+    graph: Graph, activity: URIRef, used_files: Mapping[str, str],
+) -> None:
+    """
+    Record the files *activity* read, each with its checksum at that moment.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        The activity's graph; mutated.
+    activity : URIRef
+        The activity.
+    used_files : mapping of str to str
+        File node URI -> digest of the bytes that were read.
+    """
+    for file_uri, digest in used_files.items():
+        usage = BNode()
+        graph.add((activity, PROV.qualifiedUsage, usage))
+        graph.add((usage, RDF.type, PROV.Usage))
+        graph.add((usage, PROV.entity, URIRef(file_uri)))
+        write_checksum(graph, usage, digest)
+
+
+def read_used_files(graph: Graph, activity: URIRef) -> dict[str, str]:
+    """
+    Return the files *activity* recorded, as :func:`write_used_files` took them.
+
+    Returns
+    -------
+    dict of str to str
+        Empty for a run written before checksums were recorded.
+    """
+    used: dict[str, str] = {}
+    for usage in graph.objects(activity, PROV.qualifiedUsage):
+        file_uri = graph.value(usage, PROV.entity)
+        for digest in read_checksums(graph, usage):
+            if file_uri is not None:
+                used[str(file_uri)] = digest
+    return used
+
+
+def _test_name(file_uri: str) -> str:
+    """Name a file node after its test: ``DYNML_SS316_0040``."""
+    name = file_uri.rsplit("#", 1)[-1]
+    for suffix in _FILE_NODE_SUFFIXES:
+        name = name.removesuffix(suffix)
+    return name.removesuffix("_SHPBTest")
+
+
+def shorten_names(names: Collection[str]) -> str:
+    """List the first few of *names* on one line, then count the rest."""
+    names = sorted(names)
+    more = len(names) - _MAX_NAMED
+    return ", ".join(names[:_MAX_NAMED]) + (f" and {more} more" if more > 0 else "")
+
+
+@dataclass(frozen=True)
+class RunInputCheck:
+    """
+    A saved run's input files against the files on disk now.
+
+    Attributes
+    ----------
+    recorded : int
+        Input files the run recorded; 0 for a run written before that.
+    changed : tuple of str
+        File node URIs whose bytes differ from what the run read.
+    missing : tuple of str
+        File node URIs the run read that could not be loaded now.
+    """
+
+    recorded: int = 0
+    changed: tuple[str, ...] = ()
+    missing: tuple[str, ...] = ()
+
+    @property
+    def ok(self) -> bool:
+        """True when every file the run recorded is still the one on disk."""
+        return self.recorded > 0 and not self.changed and not self.missing
+
+    def summary(self) -> str:
+        """Say in one line what changed since the run."""
+        if not self.recorded:
+            return "The saved run did not record its input files, so changes to them cannot be detected"
+        if self.ok:
+            return f"All {self.recorded} input files are the ones the saved run read"
+        parts = []
+        if self.changed:
+            parts.append(f"{len(self.changed)} of {self.recorded} input files changed since the saved run: "
+                         f"{shorten_names([_test_name(uri) for uri in self.changed])}")
+        if self.missing:
+            parts.append(f"{len(self.missing)} of {self.recorded} input files not loaded now: "
+                         f"{shorten_names([_test_name(uri) for uri in self.missing])}")
+        return "; ".join(parts)
+
+
+def compare_run_inputs(
+    recorded: Mapping[str, str], current: Mapping[str, str],
+) -> RunInputCheck:
+    """
+    Compare the files a run recorded with the files loaded now.
+
+    Parameters
+    ----------
+    recorded : mapping of str to str
+        :func:`read_used_files` of the run's activity.
+    current : mapping of str to str
+        File node URI -> digest of the file as loaded now.  A file the run
+        did not record is ignored.
+
+    Returns
+    -------
+    RunInputCheck
+    """
+    return RunInputCheck(
+        recorded=len(recorded),
+        changed=tuple(sorted(uri for uri, digest in recorded.items()
+                             if uri in current and current[uri] != digest)),
+        missing=tuple(sorted(uri for uri in recorded if uri not in current)),
+    )

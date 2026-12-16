@@ -191,7 +191,7 @@ class TestInputsAndGeometry:
     def test_load_raw_csv_maps_columns_and_converts_units(self, ontology_manager, tmp_path):
         n = 4001
         frame = pd.DataFrame({"t_us": np.arange(n) * DT_US - 5.0,      # microseconds
-                              "ChA": np.full(n, -250.0),                # millivolts
+                              "ChA": np.full(n, -250.0004321),          # millivolts
                               "ChB": np.full(n, 120.0)})
         path = tmp_path / "shot.csv"
         frame.to_csv(path, index=False)
@@ -203,7 +203,7 @@ class TestInputsAndGeometry:
         assert state.column_mapping == {"time": "t_us", "incident": "ChA", "transmitted": "ChB"}
         assert state.sampling_interval == pytest.approx(DT_US)              # us, rounded as the page does
         assert state.raw_dt_ms == pytest.approx(DT_US * 1e-3)
-        assert state.raw_df["ChA"].iloc[0] == pytest.approx(-0.25)          # V
+        assert state.raw_df["ChA"].iloc[0] == -0.25                         # V, to the stored 6 decimals
         assert state.raw_df["t_us"].iloc[0] == pytest.approx(-0.005)        # ms
         assert state.unit_mapping["time"]["unit"].endswith("MilliSEC")
         assert state.total_samples == n

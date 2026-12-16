@@ -10,6 +10,7 @@
 @prefix unit: <http://qudt.org/vocab/unit/> .
 @prefix qkdv: <http://qudt.org/vocab/quantitykind/> .
 @prefix dc: <http://purl.org/dc/terms/> .
+@prefix prov: <http://www.w3.org/ns/prov#> .
 
 # =============================================================================
 # DynaMat Platform - Information Object Class SHACL Shapes
@@ -24,10 +25,9 @@ dyn:InformationObjectShape a sh:NodeShape ;
     sh:targetClass dyn:InformationObject ;
 
     # Basic information object properties.  (Stale property shapes
-    # removed: hasFormat / hasSize / hasChecksum were never declared or
-    # written — format and size are validated on DataFile via the
-    # declared hasFileFormat / hasFileSize; no checksum predicate is
-    # emitted by any writer.)
+    # removed: hasFormat / hasSize were never declared or written —
+    # format and size are validated on DataFile via the declared
+    # hasFileFormat / hasFileSize.  Checksums: dyn:ChecksumShape below.)
     sh:property [
         sh:path dyn:hasFilePath ;
         sh:datatype xsd:string ;
@@ -36,6 +36,64 @@ dyn:InformationObjectShape a sh:NodeShape ;
         sh:description "Path to the file on the file system" ;
         sh:group "FileMetadata" ;
         sh:order 4 ;
+    ] .
+
+#################################################################
+#    Checksum Shape (any node carrying a checksum)
+#################################################################
+
+# Targets whatever carries either property (a dyn:AnalysisFile or a
+# prov:Usage), so a digest without its algorithm, or the reverse, is
+# refused, and a record written before checksums existed is not touched.
+dyn:ChecksumShape a sh:NodeShape ;
+    sh:targetSubjectsOf dyn:hasChecksum, dyn:hasChecksumAlgorithm ;
+    rdfs:comment "A checksum is one SHA-256 digest with its algorithm" ;
+
+    sh:property [
+        sh:path dyn:hasChecksum ;
+        sh:datatype xsd:string ;
+        sh:pattern "^[0-9a-f]{64}$" ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "Checksum" ;
+        sh:message "A checksum must be one SHA-256 digest: 64 lowercase hexadecimal characters" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasChecksumAlgorithm ;
+        sh:in ( dyn:SHA256_Checksum ) ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "Checksum Algorithm" ;
+        sh:message "A checksum must name its algorithm, dyn:SHA256_Checksum" ;
+        sh:severity sh:Violation ;
+    ] .
+
+#################################################################
+#    File Usage Shape (a file an activity read)
+#################################################################
+
+dyn:FileUsageShape a sh:NodeShape ;
+    sh:targetObjectsOf prov:qualifiedUsage ;
+    rdfs:comment "An input file of an activity: which file, and its checksum when it was read" ;
+
+    sh:property [
+        sh:path prov:entity ;
+        sh:nodeKind sh:IRI ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "File" ;
+        sh:message "A prov:Usage must name the one file the activity read (prov:entity)" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasChecksum ;
+        sh:minCount 1 ;
+        sh:name "Checksum When Read" ;
+        sh:message "A prov:Usage must record the checksum of the file as it was read" ;
+        sh:severity sh:Violation ;
     ] .
 
 #################################################################
