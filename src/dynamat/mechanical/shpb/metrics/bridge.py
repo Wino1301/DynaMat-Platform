@@ -634,7 +634,11 @@ def extract_elastic_metrics_inputs(state, ontology_manager) -> dict:
 def _extract_striker_velocity_pair(
     state, dyn_ns: str
 ) -> tuple[float | None, float | None]:
-    """Extract striker velocity + its uncertainty from equipment form data.
+    """Extract the gate's striker velocity + its uncertainty from equipment form data.
+
+    The form data holds the reading alone (the loaders leave out the
+    velocity the analysis took from the incident pulse), so ``VCI_vel``
+    compares the pulse with the gate and not with itself.
 
     Both fields live on the same ``dyn:hasStrikerVelocity`` slot — the
     value is either a bare numeric or a QuantityValue dict carrying

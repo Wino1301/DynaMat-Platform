@@ -10,8 +10,10 @@ that forgets it fails at the export gate.
 
 - The node shape has no target: it applies only through ``sh:node`` on
   the seven property shapes, so a test that lacks a pulse value is not
-  touched and a typed value elsewhere (``dyn:hasStrikerVelocity``) carries
-  no obligation.
+  touched and a typed value elsewhere (the gate's
+  ``dyn:hasStrikerVelocity``) carries no obligation.
+- ``dyn:hasStrikerVelocity`` takes one reading and one determined value,
+  and the determined one is stamped (:class:`TestStrikerVelocityPair`).
 - Each unstamped value gives one ``Violation`` on the test, path = the
   pulse property, message naming the value, even on the four pulse paths
   whose presence rule is only a ``Warning`` (the stamp lives in its own
@@ -212,7 +214,7 @@ class TestScope:
         assert _stamp_issues(ontology_manager, _test_graph(skip=(prop,))) == []
 
     def test_typed_input_value_untouched(self, ontology_manager):
-        """dyn:hasStrikerVelocity is operator input: no stamp, no result."""
+        """The gate's dyn:hasStrikerVelocity is operator input: no stamp, no result."""
         g = _test_graph()
         _qv(g, _TEST, "hasStrikerVelocity", source=None, activity=None)
         assert _stamp_issues(ontology_manager, g) == []
@@ -223,3 +225,41 @@ class TestScope:
         g.add((DYN.Spec_1, RDF.type, DYN.Specimen))
         _qv(g, DYN.Spec_1, "hasOriginalLength", source=None, activity=None)
         assert _stamp_issues(ontology_manager, g) == []
+
+
+class TestStrikerVelocityPair:
+    """The gate's reading, and the velocity the incident pulse gives."""
+
+    _READING, _RESULT = "At most one striker velocity reading", "At most one striker velocity from the incident pulse"
+    _UNSTAMPED = "A determined striker velocity is the analysis's"
+
+    def _messages(self, ontology_manager, *values) -> set[str]:
+        """Messages on a test's striker velocities, each a (role, stamped) pair."""
+        from dynamat.gui.parsers import rdf_core
+
+        g = _test_graph()
+        for role, stamped in values:
+            node = _qv(g, _TEST, "hasStrikerVelocity", source=_COMPUTED if stamped else None,
+                       activity=_TEST if stamped else None)
+            if role is not None:
+                g.add((node, RDF.type, DYN[role]))
+        issues = rdf_core.validate_graph(g, ontology_manager).get_all_issues()
+        return {i.message for i in issues if "triker velocity" in i.message}
+
+    @pytest.mark.parametrize("values", [
+        [("MeasuredValue", False)],
+        [(None, False)],                                                # written before roles
+        [("DeterminedValue", True)],
+        [("MeasuredValue", False), ("DeterminedValue", True)],
+    ])
+    def test_accepted(self, ontology_manager, values):
+        found = self._messages(ontology_manager, *values)
+        assert not any(m.startswith((self._READING, self._RESULT, self._UNSTAMPED)) for m in found), found
+
+    @pytest.mark.parametrize("values, message", [
+        ([("MeasuredValue", False)] * 2, _READING),
+        ([("DeterminedValue", True)] * 2, _RESULT),
+        ([("MeasuredValue", False), ("DeterminedValue", False)], _UNSTAMPED),
+    ])
+    def test_refused(self, ontology_manager, values, message):
+        assert any(m.startswith(message) for m in self._messages(ontology_manager, *values))

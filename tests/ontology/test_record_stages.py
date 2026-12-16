@@ -17,13 +17,14 @@ Ontology Terms
   specimen
 - ``dyn:StrikerVelocityRequiredConstraint`` /
   ``dyn:ElasticStrikerVelocityConstraint`` -- the striker velocity is
-  required of a specimen test, a warning on an elastic one
+  required of a specimen test, a warning on an elastic one; the one the
+  analysis determines from the incident pulse does not stand in for it
 """
 
 from __future__ import annotations
 
 import pytest
-from rdflib import Graph, Literal, Namespace, URIRef
+from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, SH, XSD
 
 from dynamat.ontology.input_contract import InputContract, augment_with_external_types
@@ -42,7 +43,7 @@ _INCIDENT_MSG = "Incident pulse detection parameters required"
 _REFLECTED_MSG = "Reflected pulse detection parameters required for non-elastic SHPB tests"
 _SETUP_OUTPUT_MSG = "A setup record carries no analysis output (alignment); the analysis stage writes it"
 _SETUP_SPECIMEN_MSG = "A setup record names the specimen the test is performed on"
-_VELOCITY_MSG = "Striker velocity is required (needed for strain rate characterization)"
+_VELOCITY_MSG = "Striker velocity is required: enter the gate reading (needed for strain rate characterization)"
 _ELASTIC_VELOCITY_MSG = ("Striker velocity not recorded: the elastic test's wave speed does not need it, "
                          "but its pulse amplitudes are not derived")
 
@@ -153,6 +154,20 @@ class TestGate:
         assert _VELOCITY_MSG not in {v.message for v in report.violations}
         assert _ELASTIC_VELOCITY_MSG in {v.message for v in report.warnings}
         assert _ELASTIC_VELOCITY_MSG not in {v.message for v in report.errors}
+
+    @pytest.mark.parametrize("elastic", [False, True])
+    def test_the_pulses_velocity_is_not_the_reading(self, contract, ontology_manager, elastic):
+        record = _setup_record(specimen=not elastic, elastic=elastic)
+        node = BNode()
+        record.add((DYN.TST_0001_SHPBTest, DYN.hasStrikerVelocity, node))
+        record.add((node, RDF.type, DYN.DeterminedValue))
+        report = _report(contract, ontology_manager, record, stage_shapes=[str(SHPB_SETUP_SHAPE)])
+        missing = _ELASTIC_VELOCITY_MSG if elastic else _VELOCITY_MSG
+        assert missing in {v.message for v in (report.warnings if elastic else report.violations)}
+        record.remove((node, RDF.type, DYN.DeterminedValue))
+        record.add((node, RDF.type, DYN.MeasuredValue))
+        report = _report(contract, ontology_manager, record, stage_shapes=[str(SHPB_SETUP_SHAPE)])
+        assert missing not in {v.message for v in (*report.warnings, *report.violations)}
 
     def test_variant_is_cached_per_stage_set(self, contract):
         first = contract._get_shapes_graph([str(SHPB_SETUP_SHAPE)])

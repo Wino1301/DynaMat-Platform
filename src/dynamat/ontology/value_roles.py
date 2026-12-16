@@ -36,6 +36,8 @@ Ontology Terms
   ``"Literature"``, where it is not the entry role
 - ``dc:source`` -- the word that fixes a role (``"Computed"`` /
   ``"Consensus"``: determined) or picks the Literature role of a new value
+- ``prov:wasGeneratedBy`` -- the record whose analysis determined a value
+  (:func:`is_own_determination`)
 
 Related Modules
 ---------------
@@ -74,6 +76,7 @@ from rdflib.namespace import RDF
 
 _DYN = Namespace("https://dynamat.utep.edu/ontology#")
 _DC = Namespace("http://purl.org/dc/terms/")
+_PROV = Namespace("http://www.w3.org/ns/prov#")
 
 #: Role words, the form a role takes in a value dict (``'role'`` key),
 #: a CSV / JSON column and a widget.
@@ -264,6 +267,40 @@ def role_order(ontology_graph: Graph, prop: Any) -> tuple[str, ...]:
     return (entry,) if entry else ()
 
 
+def is_own_determination(
+    graph: Graph, subject: Any, node: Any, prop: Any, ontology_graph: Graph,
+) -> bool:
+    """
+    Whether a value is a record's own result for something it also reads.
+
+    A property whose entry role is Measured holds an instrument's reading
+    (the striker velocity at the laser gate).  The record's analysis may
+    state the same quantity from its data (the velocity the incident pulse
+    gives): a ``dyn:DeterminedValue`` with ``prov:wasGeneratedBy`` the
+    record itself.  A form field, a form rule and a check of the reading
+    take the reading, so their loaders leave the result out; every other
+    reader takes it first (``dyn:hasValueRoleOrder``).
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        The record.
+    subject : rdflib.URIRef or rdflib.BNode
+        The record node.
+    node : rdflib.term.Node
+        One of its *prop* values.
+    prop : rdflib.URIRef or str
+        The property.
+    ontology_graph : rdflib.Graph
+        Graph holding the property definitions.
+    """
+    return (
+        role_of_node(graph, node) == DETERMINED
+        and (node, _PROV.wasGeneratedBy, subject) in graph
+        and entry_role(ontology_graph, prop) == MEASURED
+    )
+
+
 def stored_role(graph: Graph, node: Any, entry: str | None) -> str | None:
     """
     Return the role of a stored value, reading values written before roles too.
@@ -383,7 +420,8 @@ def _prop_ref(graph: Graph, prop: Any) -> URIRef:
 
 
 __all__ = [
-    "DETERMINED", "MEASURED", "ROLES", "ROLE_CLASSES", "SOURCE_ROLES", "SPECIFIED",
-    "entry_role", "role_class", "role_from", "role_of_class", "role_of_node", "role_order",
-    "role_rank", "stored_role", "write_role",
+    "DETERMINED", "LITERATURE_SOURCE", "MEASURED", "ROLES", "ROLE_CLASSES", "SOURCE_ROLES",
+    "SPECIFIED", "entry_role", "is_own_determination", "literature_role", "role_class",
+    "role_from", "role_of_class", "role_of_node", "role_order", "role_rank", "stored_role",
+    "write_role",
 ]

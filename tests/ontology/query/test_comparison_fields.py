@@ -9,6 +9,8 @@ Validates that:
   are not.
 - A measurement is converted to its property's unit, and left out when it
   cannot be.
+- Of a gate reading and a pulse-determined striker velocity, the
+  determined one is the test's (the property's read order).
 - A specimen's inherited values come from its batch.
 - Curve values are taken inside the window only.
 - Only values that differ as shown are listed, named by the ontology, in
@@ -62,6 +64,14 @@ class TestRecordValues:
         values = _values(
             ontology_manager, test=f"dyn:hasStrikerVelocity {_quantity(21.7, 'unit:M-PER-SEC')}")
         assert values == {_test_key("hasStrikerVelocity"): pytest.approx(21.7)}
+
+    @pytest.mark.parametrize("gate, pulse", [(21.7, 20.9), (20.9, 21.7)])
+    def test_the_determined_striker_velocity_first(self, ontology_manager, gate, pulse):
+        reading, determined = (
+            _quantity(value, "unit:M-PER-SEC").replace("QuantityValue ;", f"QuantityValue, dyn:{role} ;")
+            for value, role in ((gate, "MeasuredValue"), (pulse, "DeterminedValue")))
+        values = _values(ontology_manager, test=f"dyn:hasStrikerVelocity {reading}, {determined}")
+        assert values == {_test_key("hasStrikerVelocity"): pytest.approx(pulse)}
 
     def test_converted_to_the_property_unit(self, ontology_manager):
         values = _values(

@@ -34,7 +34,7 @@ From `dynamat.ontology.rules`:
 - `GenerationEngine` — `generate_with_material_code(template, material_uri)` for specimen-ID flows and its checking counterpart `template_pattern(template, material_uri)`
 - `RuleEvaluator` — `evaluate(class_uri, values) -> RuleOutcome`
 - `RuleOutcome`, `CalculationOutcome`, `PopulationOutcome`, `GenerationOutcome` — what the pass leaves in each field
-- `record_values(graph, subject)` — read one stored record the way the form loads it
+- `record_values(graph, subject, ontology_graph=None)` — read one stored record the way the form loads it; with the ontology graph, without what the record's own analysis determined beside a reading (the striker velocity from the incident pulse)
 
 Module-level helpers shared with the Qt executor: `condition_evaluator.evaluate_condition` / `is_placeholder` / `masked_trigger_values`, `rule_evaluator.rule_trigger_values` / `calculation_rules_by_target` / `generation_rules_by_target` / `MAX_RETRIGGER_DEPTH`.
 

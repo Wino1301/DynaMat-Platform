@@ -83,7 +83,7 @@ def replayed_state(om):
     from dynamat.mechanical.shpb.pipeline import load_specimen_data
 
     state = P.AnalysisState()
-    TestTTLLoader(qudt_manager=om.qudt_manager).load(FIXTURE_DIR / f"{TEST_ID}.ttl", state)
+    TestTTLLoader(qudt_manager=om.qudt_manager, ontology_graph=om.graph).load(FIXTURE_DIR / f"{TEST_ID}.ttl", state)
     state.loaded_test_ttl = None
     state._loaded_from_previous = False
     state.csv_file_path = FIXTURE_DIR / "raw" / f"{TEST_ID}_raw.csv"

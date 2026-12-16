@@ -98,6 +98,7 @@ from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF, XSD
 
 DYN = "https://dynamat.utep.edu/ontology#"
+QUDT = "http://qudt.org/schema/qudt/"
 USER = DYN + "User_SvcTester"
 SPECIMEN = "DYNML-SS316-0040"
 TEST_ID = "DYNML_SS316_0040_SHPBTest"
@@ -198,6 +199,15 @@ def _pair(graph, node, prop):
     else:
         pair = OV.read_setting(graph, node, DYN + prop)
     return pair.computed, pair.user
+
+
+def _velocities(graph) -> dict[str, list[float]]:
+    """The test's striker velocities, by value role."""
+    found: dict[str, list[float]] = {}
+    for node in graph.objects(URIRef(DYN + TEST_ID), URIRef(DYN + "hasStrikerVelocity")):
+        (role,) = [str(cls).split("#")[-1] for cls in graph.objects(node, RDF.type) if str(cls).startswith(DYN)]
+        found.setdefault(role, []).append(graph.value(node, URIRef(QUDT + "numericValue")).toPython())
+    return found
 
 
 def _shift_pair(graph, prop):
@@ -478,6 +488,18 @@ class TestAnalysis:
         graph = Graph().parse(result.ttl_path, format="turtle")
         assert graph.value(test, URIRef(DYN + "hasCreatedDate")) == created
         assert graph.value(test, URIRef(DYN + "hasModifiedBy")) == URIRef(USER)
+        assert _velocities(graph) == {"MeasuredValue": [21.69], "DeterminedValue": [pytest.approx(31.8, abs=0.3)]}
+
+        # A re-analysis starts from the stored record: the gate's reading is its
+        # condition (the amplitudes follow it), the pulse's is determined again.
+        again = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                      run_search_checks=False)
+        assert again.ok, _messages(again)
+        assert _velocities(again.record.graph) == {
+            role: [pytest.approx(value)] for role, (value,) in _velocities(graph).items()}
+        amplitude, numeric = URIRef(DYN + "hasPulseStrainAmplitude"), URIRef(QUDT + "numericValue")
+        assert again.record.graph.value(again.record.graph.value(test, amplitude), numeric) == graph.value(
+            graph.value(test, amplitude), numeric)
 
         refused = _save(om, mode="edit")
         assert any("is analysed" in e for e in refused.errors)
@@ -1238,7 +1260,7 @@ class TestNewConditionsAndLaserChannel:
             pass
 
         state = _State()
-        TestTTLLoader(om.qudt_manager).load(result.ttl_path, state)
+        TestTTLLoader(om.qudt_manager, ontology_graph=om.graph).load(result.ttl_path, state)
         assert state.column_mapping.get("laser") == "laser_pd"
 
     def test_a_three_column_file_stores_no_laser_signal(self, om, elastic_setup, elastic_csv, monkeypatch):

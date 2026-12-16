@@ -46,6 +46,7 @@ For SHPB tests the service composes the wizard's own Qt-free halves: `dynamat.me
 - `dyn:SHPBCompressionSetupShape` — the setup-stage gate (names the specimen unless the test is a `dyn:ElasticTest`)
 - `dyn:ElasticTest` / `dyn:hasTestDate` — an elastic bar-on-bar test, its ID (`ELASTIC_SHPB_<YYYYMMDD>_<NNNN>`) dated by the test date
 - `dyn:GaugeCalibrationCertificate` — added by the writer to an analysed elastic test
+- `dyn:hasStrikerVelocity` — the input is the gate's reading; an analysed test also holds the one its incident pulse gives (`dc:source "Computed"`), which an edit leaves out of the stored conditions and the writer determines again
 - `dyn:hasPulseRiseTime` (on the test) / `dyn:hasEchoSpeed` (on its transmission bar) — measured by the writer on every analysed test; an elastic test on a `dyn:isEchoUnusable` bar gets `dyn:hasMeasuredWaveSpeed` instead of the echo
 - `dyn:isExcludedFromEchoSpeedConsensus` / `dyn:isExcludedFromRiseTimeConsensus` / `dyn:hasConsensusExclusionReason` — `analysis={"export": {...}}` choices; an edit keeps the stored ones, `False` clears one
 

@@ -77,6 +77,7 @@ from .quantity_helpers import (
     BOUNDS_PATTERN,
     QUANTITY_VALUE_PATTERN,
     extract_measurement_dict,
+    preferred_measurement,
 )
 
 if TYPE_CHECKING:
@@ -285,9 +286,15 @@ class InstanceQueryBuilder:
                 'type': class_uri,
             }
 
-            # Extract all properties for this instance
+            # Extract all properties for this instance; of several point
+            # values (a striker velocity from the gate and from the
+            # pulse), the one every reader takes.
+            ontology_graph = None if self.ontology_manager is None else self.ontology_manager.graph
             for pred, obj in graph.predicate_objects(instance_uri):
                 pred_str = str(pred)
+                if pred_str in metadata and (preferred := preferred_measurement(
+                        graph, list(graph.objects(instance_uri, pred)), pred, ontology_graph)) is not None:
+                    obj = preferred
 
                 # Convert RDF value to Python value
                 if isinstance(obj, Literal):

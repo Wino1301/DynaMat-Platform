@@ -82,6 +82,7 @@ DYN = Namespace("https://dynamat.utep.edu/ontology#")
 GUI = Namespace("https://dynamat.utep.edu/ontology/gui#")
 QUDT = Namespace("http://qudt.org/schema/qudt/")
 UNIT = Namespace("http://qudt.org/vocab/unit/")
+PROV = Namespace("http://www.w3.org/ns/prov#")
 
 SPECIMEN = str(DYN.Specimen)
 
@@ -187,6 +188,22 @@ class TestRecordValues:
         assert values[str(DYN.hasOriginalDiameter)]["value"] == 6.35
         assert sorted(values[str(DYN.hasManufacturingMethod)]) == sorted(
             [str(DYN.Casting), str(DYN.Machining)])
+
+    def test_the_records_own_determination_is_no_rule_input(self, ontology_manager):
+        """The amplitude rules read the gate's striker velocity, not the pulse's."""
+        g, test = Graph(), DYN.T1
+        for value, role, activity in ((20.0, DYN.MeasuredValue, None), (19.0, DYN.DeterminedValue, test)):
+            qv = BNode()
+            g.add((test, DYN.hasStrikerVelocity, qv))
+            g.add((qv, RDF.type, QUDT.QuantityValue))
+            g.add((qv, RDF.type, role))
+            g.add((qv, QUDT.numericValue, Literal(value, datatype=XSD.double)))
+            g.add((qv, QUDT.unit, UNIT["M-PER-SEC"]))
+            if activity is not None:
+                g.add((qv, PROV.wasGeneratedBy, activity))
+        key = str(DYN.hasStrikerVelocity)
+        assert record_values(g, test, ontology_manager.graph)[key]["value"] == 20.0
+        assert len(record_values(g, test)[key]) == 2
 
 
 class TestWidgetValues:

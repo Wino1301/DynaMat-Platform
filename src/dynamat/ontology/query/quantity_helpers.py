@@ -621,6 +621,7 @@ def preferred_measurement(
     graph: Graph,
     objects: list[Any],
     prop: Any = None,
+    ontology_graph: Graph | None = None,
 ) -> Any | None:
     """
     The point value a reader takes from a property holding several.
@@ -635,8 +636,7 @@ def preferred_measurement(
     Parameters
     ----------
     graph : rdflib.Graph
-        Graph holding the objects' triples, and the property's
-        definition when *prop* is given.
+        Graph holding the objects' triples.
     objects : list of Any
         The objects of one (subject, property) pair.
     prop : rdflib.URIRef, optional
@@ -644,6 +644,10 @@ def preferred_measurement(
         its ``dyn:hasValueRole`` is the role of a value written before
         roles that its ``dc:source`` does not fix; without it, every role
         ranks alike.
+    ontology_graph : rdflib.Graph, optional
+        Graph holding the property's definition; *graph* when omitted
+        (a catalog entry lives in the ontology graph, a test record in
+        its own).
 
     Returns
     -------
@@ -654,8 +658,9 @@ def preferred_measurement(
     """
     if not objects or not all(is_quantity_value_bnode(graph, o) for o in objects):
         return None
-    order = role_order(graph, prop) if prop is not None else ()
-    entry = _entry_role(graph, prop) if prop is not None else None
+    ontology_graph = graph if ontology_graph is None else ontology_graph
+    order = role_order(ontology_graph, prop) if prop is not None else ()
+    entry = _entry_role(ontology_graph, prop) if prop is not None else None
     return min(objects, key=lambda o: measurement_rank(
         stored_role(graph, o, entry), graph.value(o, _DC.source),
         graph.value(o, _QUDT.numericValue), order))

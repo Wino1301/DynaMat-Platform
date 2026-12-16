@@ -514,7 +514,8 @@ def regenerate_specimen(
 
     try:
         state = RegenState()
-        loader = TestTTLLoader(qudt_manager=getattr(ontology_manager, "qudt_manager", None))
+        loader = TestTTLLoader(qudt_manager=getattr(ontology_manager, "qudt_manager", None),
+                               ontology_graph=ontology_manager.graph)
         if not loader.load(test_ttl, state):
             result.skipped = "test TTL failed to parse"
             return result
