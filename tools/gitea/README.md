@@ -261,6 +261,13 @@ analysis change).
 > `--regenerate` honours this by construction: it calls
 > `PulseAligner.apply_shifts(...)`, never `align(...)`, and refuses a test
 > whose TTL carries no stored shift rather than re-deriving one.
+>
+> The bar wave speed is the record's too (`dyn:hasPulseSpeed`, 2026-12-15),
+> not the catalog's, which moves as the consensus gathers tests. A record
+> without one uses the catalog value, and the run says so. Where the record
+> holds the files' checksums, the run also says whether the raw CSV is the one
+> that was analysed and whether the regenerated CSV is the exported one; on a
+> fresh clone, with no archive to compare against, that is the only check.
 
 > **Validation status.** Verified against the 35 specimens re-exported
 > 2026-07-29..31 (SS316 x24, A356 x11): **35/35 reproduce their archives**,
