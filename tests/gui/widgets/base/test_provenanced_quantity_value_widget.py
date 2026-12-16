@@ -418,6 +418,48 @@ class TestRoleCombo:
         assert w.role_combo.currentData() == "Determined"
         assert not w.role_combo.isEnabled()
 
+    def _bar_diameter(self, qtbot):
+        w = _make_widget(qtbot)
+        w.setRoleChoices(("Measured", "Specified"), "Measured", "Specified")
+        return w
+
+    def _pick(self, w, combo, text):
+        """The user's own choice in a combo (``activated`` fires, unlike setCurrentIndex)."""
+        index = combo.findText(text)
+        combo.setCurrentIndex(index)
+        combo.activated.emit(index)
+
+    def test_unpicked_role_follows_a_literature_source(self, qtbot):
+        """A bar size from a catalogue is nominal; one the lab enters is a reading."""
+        w = self._bar_diameter(qtbot)
+        assert w.role() == "Measured"
+        self._pick(w, w.source_combo, "Literature")
+        assert w.role() == "Specified"
+        self._pick(w, w.source_combo, "User")
+        assert w.role() == "Measured"
+
+    def test_picked_role_stays_when_the_source_changes(self, qtbot):
+        w = self._bar_diameter(qtbot)
+        self._pick(w, w.role_combo, "Measured")
+        self._pick(w, w.source_combo, "Literature")
+        assert w.role() == "Measured"
+        w.clear()
+        self._pick(w, w.source_combo, "Literature")
+        assert w.role() == "Specified"
+
+    def test_stored_role_is_not_changed_by_its_source(self, qtbot):
+        w = self._bar_diameter(qtbot)
+        unit = "http://qudt.org/vocab/unit/MilliM"
+        w.setData({"value": 9.53, "unit": unit, "role": "Measured", "source": "Literature"})
+        assert w.role() == "Measured"
+        w.setData({"value": 9.525, "unit": unit, "source": "Literature"})
+        assert w.role() == "Specified"
+
+    def test_handbook_property_stays_measured(self, qtbot):
+        w = self._material_modulus(qtbot)
+        self._pick(w, w.source_combo, "Literature")
+        assert w.role() == "Measured"
+
     def test_stored_role_outside_the_property_stays_visible(self, qtbot):
         w = _make_widget(qtbot)
         w.setRoleChoices(("Specified",), "Specified")

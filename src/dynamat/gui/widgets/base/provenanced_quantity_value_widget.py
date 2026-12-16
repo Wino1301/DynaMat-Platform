@@ -31,8 +31,12 @@ Ontology Terms
   — the value role, picked in the role combo among the property's roles
   (``dyn:hasValueRoleOrder``, set by the widget factory through
   :meth:`setRoleChoices`); it opens on the property's
-  ``dyn:hasValueRole``.  A spec-sheet rating is Specified, a handbook's
-  measured property Measured, a value computed from others Determined.
+  ``dyn:hasValueRole``.  Until the user picks a role, it follows the
+  source: "Literature" shows the property's
+  ``dyn:hasLiteratureValueRole`` where it has one (a bar's size from a
+  catalogue is nominal: Specified).  A spec-sheet rating is Specified, a
+  handbook's measured property Measured, a value computed from others
+  Determined.
   A ``"Consensus"`` or ``"Computed"`` value is Determined whatever the
   combo shows (the combo follows and locks).
 - ``dc:source`` — value category.  User-selectable values are
@@ -105,7 +109,7 @@ from collections.abc import Sequence
 
 from ....ontology.catalog import SOURCE_CATEGORIES as _CATALOG_SOURCE_CATEGORIES
 from ....ontology.types import COMPUTED_SOURCE
-from ....ontology.value_roles import ROLES, SOURCE_ROLES, role_class
+from ....ontology.value_roles import LITERATURE_SOURCE, ROLES, SOURCE_ROLES, role_class
 from .quantity_value_widget import QuantityValueWidget
 from .uncertainty_spinbox import UncertaintySpinBox
 
@@ -236,6 +240,9 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
         )
         prov_row.addWidget(self.role_combo, 0)
         self._entry_role: str | None = None
+        self._literature_role: str | None = None
+        # The role is the user's pick (or a loaded value's), not a default.
+        self._role_picked = False
 
         src_label = QLabel("Source:")
         src_label.setToolTip("dc:source — value category")
@@ -289,16 +296,30 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
         self.source_combo.currentTextChanged.connect(self._on_source_changed)
         self.source_combo.currentTextChanged.connect(self.dataChanged.emit)
         self.role_combo.currentIndexChanged.connect(self.dataChanged.emit)
+        # activated: the user's own choice only, never a programmatic one.
+        self.role_combo.activated.connect(self._on_role_activated)
         self.citation_edit.textChanged.connect(self.citationChanged.emit)
         self.citation_edit.textChanged.connect(self.dataChanged.emit)
 
+    def _on_role_activated(self, _index: int) -> None:
+        """Keep the role the user picked when the source changes later."""
+        self._role_picked = True
+
+    def _default_role(self) -> str | None:
+        """The role of a value whose role nobody picked, for the current source."""
+        if self.source() == LITERATURE_SOURCE and self._literature_role:
+            return self._literature_role
+        return self._entry_role
+
     def _on_source_changed(self, text: str) -> None:
-        """Emit sourceChanged, apply the Consensus lock, follow a source that fixes the role."""
+        """Emit sourceChanged, apply the Consensus lock, let an unpicked role follow the source."""
         self.sourceChanged.emit(text)
         self._apply_consensus_lock(text == "Consensus")
         fixed = SOURCE_ROLES.get(self.source() or "")
         if fixed is not None:
             self._select_role(fixed)
+        elif not self._role_picked:
+            self._select_role(self._default_role() or "")
         self._refresh_role_combo_enabled()
 
     def _select_role(self, role: str) -> None:
@@ -410,7 +431,11 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
         return self.role_combo.currentData() or None
 
     def setRole(self, role: str | None) -> None:
-        """Select *role* in the combo; ``None`` selects the property's entry role.
+        """Select *role* in the combo; ``None`` returns it to the default.
+
+        The default is the property's entry role, or its Literature role
+        while the source reads "Literature"; it follows the source until
+        a role is set or picked.
 
         See Also
         --------
@@ -419,9 +444,12 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
         role = role or None
         if role is not None:
             role_class(role)  # validates the word
-        self._select_role(role or self._entry_role or "")
+        self._role_picked = role is not None
+        self._select_role(role or self._default_role() or "")
 
-    def setRoleChoices(self, roles: Sequence[str], entry: str | None) -> None:
+    def setRoleChoices(
+        self, roles: Sequence[str], entry: str | None, literature: str | None = None,
+    ) -> None:
         """
         Offer the property's roles in the combo and open on its entry role.
 
@@ -433,12 +461,15 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
         entry : str or None
             The property's ``dyn:hasValueRole``.  ``None`` keeps a blank
             item (the writer derives the role).
+        literature : str or None, optional
+            The property's ``dyn:hasLiteratureValueRole``: the role shown
+            while the source reads "Literature" and no role was picked.
 
         Notes
         -----
-        A role selected before the call is kept when still offered.
+        A role set or picked before the call is kept when still offered.
         """
-        current = self.role_combo.currentData() or None
+        current = (self.role_combo.currentData() or None) if self._role_picked else None
         self.role_combo.blockSignals(True)
         try:
             self.role_combo.clear()
@@ -447,6 +478,7 @@ class ProvenancedQuantityValueWidget(QuantityValueWidget):
             for role in (tuple(roles) or ROLES):
                 self.role_combo.addItem(role, role)
             self._entry_role = entry
+            self._literature_role = literature
         finally:
             self.role_combo.blockSignals(False)
         self.setRole(current if current in (tuple(roles) or ROLES) else None)
