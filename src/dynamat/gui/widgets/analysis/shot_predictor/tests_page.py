@@ -39,6 +39,7 @@ from PyQt6.QtWidgets import (
 )
 
 from dynamat.config import config
+from dynamat.gui.widgets.base.tasks import TaskRunner
 from dynamat.gui.widgets.plotting import TraceSpec
 from dynamat.mechanical.shpb.planning import (
     METHODS, Comparison, LaunchHistory, Method, RecordedTest, compare_test,
@@ -51,7 +52,6 @@ from dynamat.ontology.query.export_control import (
 from .display import Units, describe_error, instance_items, number_item
 from .material_bar import FlowChoice
 from .plots import MEASURED, PALETTE, TABLE_AND_PLOTS, PlotTabs
-from .tasks import TaskRunner
 
 
 class _MethodText(NamedTuple):

@@ -19,8 +19,7 @@ Submodules
 - :mod:`.material_bar` — material and flow stress.
 - :mod:`.plan_page` — one known quantity in, the whole shot out.
 - :mod:`.tests_page` — recorded tests against their predictions.
-- :mod:`.plots`, :mod:`.display`, :mod:`.tasks` — plots, units and names,
-  worker threads.
+- :mod:`.plots`, :mod:`.display` — plots, units and names.
 
 Public API
 ----------

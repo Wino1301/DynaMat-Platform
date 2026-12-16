@@ -14,12 +14,16 @@ Validates that:
   subfolders and attaches them to the specimen's TestFiles.
 - ``load_sim_source`` reads a SimRun CSV, tags it ``simulation`` with the run
   name, and resolves base columns to their ontology series types.
+- Each entry carries the specimen's material and batch, and compares unequal
+  once one of its files changed; only a changed specimen record is parsed
+  again.
 - ``test_values`` takes a test's values from its records and from its
   curve up to the response end, whatever is missing or unreadable.
 """
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -114,6 +118,7 @@ class _StubOM:
 _SPECIMEN_TTL = """\
 @prefix dyn: <https://dynamat.utep.edu/ontology#> .
 dyn:DYNML_SS316_0009 a dyn:Specimen ;
+    dyn:hasMaterial dyn:SS316 ;
     dyn:hasSpecimenBatchID dyn:BATCH_SS316_2025_02 .
 """
 
@@ -153,6 +158,31 @@ class TestSimDiscovery:
     def test_batch_id_read_from_specimen_ttl(self, specimen_tree):
         ss = [t for t in discover_tests() if t.specimen_id == "DYNML-SS316-0009"][0]
         assert ss.batch_id == "BATCH_SS316_2025_02"
+
+    def test_material_read_from_specimen_ttl(self, specimen_tree):
+        assert discover_tests()[0].material == "SS316"
+
+    @pytest.mark.parametrize("name", [
+        "processed/DYNML_SS316_0009_SHPBTest_processed.csv",
+        "DYNML_SS316_0009_SHPBTest.ttl",
+        "DYNML-SS316-0009_SimRun_001/processed/DYNML-SS316-0009_Sim_001_stress_strain.csv",
+    ])
+    def test_a_changed_file_makes_another_entry(self, specimen_tree, name):
+        first = discover_tests()
+        assert discover_tests() == first
+        path = specimen_tree / "DYNML-SS316-0009" / name
+        path.touch()
+        os.utime(path, (1_000_000_000, 1_000_000_000))
+        assert discover_tests() != first
+
+    def test_an_unchanged_specimen_record_is_parsed_once(self, specimen_tree):
+        discover_tests()
+        parsed = ds._parse_specimen_facts.cache_info().misses
+        discover_tests()
+        assert ds._parse_specimen_facts.cache_info().misses == parsed
+        ttl = specimen_tree / "DYNML-SS316-0009" / "DYNML-SS316-0009_specimen.ttl"
+        ttl.write_text(_SPECIMEN_TTL.replace("dyn:SS316 ", "dyn:SS316_A356 "), encoding="utf-8")
+        assert discover_tests()[0].material == "SS316_A356"
 
 
 class TestLoadSimSource:

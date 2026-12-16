@@ -1,10 +1,10 @@
 """
-Top-level "Visualize" activity widget: browse a saved experiment and plot it.
+Top-level "Visualize" activity widget: browse saved experiments and plot them.
 
 Role
 ----
-Fills the previously-empty Visualize activity.  The user picks one *or more*
-specimens from the saved data tree, checks any combination of data kinds
+The Visualize activity.  The user checks tests of the saved data tree in a
+table (:class:`~.experiment_table.ExperimentTable`), any combination of data kinds
 (**Raw**, **Processed**, **Simulation** — independent checkboxes, so processed
 + simulation overlay experiment vs sim), then selects an X column and one *or
 more* Y columns; the plot redraws with ontology-resolved axis labels and
@@ -17,13 +17,20 @@ relative standard uncertainty (read from the saved test TTL) as a
 rendering and the settings dialog, so this widget is mostly orchestration:
 discovery, file load, the X/Y selectors, and a redraw callback.
 
-"Color by" colors the curves by a value that differs between the selected
+Looking for tests and reading their files run on a worker thread
+(:class:`~dynamat.gui.widgets.base.tasks.TaskRunner`).  Checking a test
+reads only that test; what is loaded stays loaded while it is checked, and
+a file that changed on disk is read again when the tab is next opened
+(:meth:`VisualizationWidget.refresh`).
+
+"Color by" colors the curves by a value that differs between the checked
 tests (strain rate, striker velocity, material, ...; see
 :mod:`dynamat.ontology.query.comparison_fields`) instead of one color per
 curve.  The value belongs to the test, so its raw, processed and simulated
 curves share a color, and several Y columns are told apart by line style.
+One selected table row highlights that test's curves and dims the others.
 
-The internal state is a ``list[PlotDataSource]`` (one per selected test x
+The internal state is a ``list[PlotDataSource]`` (one per checked test x
 checked kind x chosen sim run).  Simulation curves use the ontology's *base*
 series-type column names (``true_stress``, not ``true_stress_1w``), so they
 carry the same ``series_type`` URIs as the experiment columns; the redraw loop
@@ -34,14 +41,14 @@ columns across loaded sources and preserve the current X/Y choice across
 reloads.
 
 The "Aggregate..." action (enabled with 2+ sources, one X, one Y) pops the
-settings dialog, groups the selected sources by ``(material, experiment /
+settings dialog, groups the loaded sources by ``(material, experiment /
 simulation)``, reduces each group with
 :func:`dynamat.analysis.aggregate.aggregate_by_interp`, and renders one
 median +/-1 sigma band per group via
 :func:`dynamat.gui.widgets.plotting.plot_aggregate_band` — so an experiment
 band and a simulation band are drawn side by side per material (each resolved
-to its own columns, so the two schemas never mix).  Changing the selection or
-axes reverts to the normal per-trace overlay.
+to its own columns, so the two schemas never mix).  Changing the checked
+tests, the highlight or the axes reverts to the normal per-trace overlay.
 
 Ontology Terms
 --------------
@@ -51,10 +58,12 @@ Ontology Terms
 Related Modules
 ---------------
 - :mod:`dynamat.gui.widgets.visualization.data_source` — discovery + load
+- :mod:`dynamat.gui.widgets.visualization.experiment_table` — the test selector
+- :mod:`dynamat.gui.widgets.base.tasks` — the worker thread
 - :mod:`dynamat.gui.widgets.plotting` — :func:`create_plot_widget` and the
   ontology-aware trace / settings API
 - :mod:`dynamat.gui.main_window` — constructs this widget for the
-  ``visualize`` activity
+  ``visualize`` activity and refreshes it each time the tab is opened
 """
 from __future__ import annotations
 
@@ -63,7 +72,6 @@ from typing import TYPE_CHECKING, Any
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -83,6 +91,7 @@ from ....analysis import aggregate_by_interp, gating_mask
 from ....config import config
 from ....ontology.query.comparison_fields import differing_fields
 from ....ontology.query.export_control import export_controlled_names
+from ..base.tasks import TaskRunner, TaskWorker
 # NOTE: ``create_plot_widget`` / ``plot_aggregate_band`` are imported at
 # their call sites, not here.  ``main_window`` imports this widget at
 # module level, so a top-level ``from ..plotting import ...`` forces the
@@ -92,6 +101,7 @@ from ....ontology.query.export_control import export_controlled_names
 # ``dynamat/gui/widgets/plotting/__init__.py``.
 from . import data_source as ds
 from .aggregate_dialog import AggregateConfig, AggregateSettingsDialog
+from .experiment_table import ExperimentTable
 
 if TYPE_CHECKING:
     from ...main_window import MainWindow
@@ -131,18 +141,25 @@ _AGG_COLORS = (
 # Line styles of the Y columns while color stands for a value; the dashed
 # one is the simulations'.
 _COLUMN_STYLES = ("-", ":", "-.")
-# Most curves the plot's own legend lists while color stands for a value:
-# with more, their colors no longer say which is which and it hides them.
+# Most curves the plot's own legend lists: with more it hides them, their
+# colors no longer say which is which, and placing it takes most of the time
+# of a redraw.  The table's highlight tells the curves apart then.
 _MAX_LEGEND_CURVES = 8
+# Curves of the highlighted test, and of the others beside it, as on the
+# calibration wizard's Dataset page.
+_HIGHLIGHT_STYLE = {"linewidth": 2.5, "alpha": 1.0}
+_DIMMED_STYLE = {"linewidth": 0.8, "alpha": 0.2}
+
+_NOTHING_CHECKED = "Check one or more tests to plot them."
 
 
 class VisualizationWidget(QWidget):
     """
     Browse-and-plot activity for saved experiment data.
 
-    See the module docstring for the overall flow.  Construction discovers
-    available tests immediately and populates the specimen list; selecting a
-    specimen + kind loads the file and draws default axes.
+    See the module docstring for the overall flow.  Construction starts
+    looking for tests; checking one loads the files of the checked kinds and
+    draws default axes.
 
     Parameters
     ----------
@@ -166,10 +183,18 @@ class VisualizationWidget(QWidget):
         self.qudt_manager = ontology_manager.qudt_manager
         self.main_window = main_window
 
-        # Multi-source-ready state; holds one entry per (selected test x checked
-        # kind x sim run).
+        # What is drawn: one entry per (checked test x checked kind x sim
+        # run), or one opened file.
         self._sources: list[ds.PlotDataSource] = []
-        self._tests: list[ds.TestFiles] = []
+        # What the checked tests and kinds ask for, in table order, and what
+        # of it is loaded (``None``: unreadable).  The worker thread reads
+        # both, so ``_wanted`` is replaced, never changed.
+        self._wanted: dict[ds.SourceRequest, None] = {}
+        self._loaded: dict[ds.SourceRequest, ds.PlotDataSource | None] = {}
+        # Shown above the plot when nothing is being read.
+        self._idle_text = ""
+        # Sources drawn highlighted; empty when none is.
+        self._lit: list[ds.PlotDataSource] = []
         # column name -> series_type URI, unioned across loaded sources; drives
         # the cross-kind fallback that lets an experiment column and a sim
         # column of the same series type overlay.
@@ -178,7 +203,11 @@ class VisualizationWidget(QWidget):
         self._column_owner: dict[str, ds.PlotDataSource] = {}
 
         self._build_ui()
-        self._populate_specimens()
+        self.runner = TaskRunner(self)
+        self.runner.busy.connect(self._on_busy)
+        self.runner.failed.connect(self._on_task_failed)
+        self._show_placeholder("Looking for tests…")
+        self.refresh()
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self) -> None:
@@ -187,33 +216,20 @@ class VisualizationWidget(QWidget):
         splitter = QSplitter(Qt.Orientation.Horizontal)
         outer.addWidget(splitter)
 
-        source_panel = self._build_source_panel()
-        source_panel.setMaximumWidth(360)
-        splitter.addWidget(source_panel)
+        splitter.addWidget(self._build_source_panel())
         splitter.addWidget(self._build_plot_panel())
         splitter.setStretchFactor(0, 0)
         splitter.setStretchFactor(1, 1)
-        splitter.setSizes([300, 900])
+        splitter.setSizes([440, 900])
 
     def _build_source_panel(self) -> QWidget:
         panel = QWidget()
         layout = QVBoxLayout(panel)
 
-        batch_row = QHBoxLayout()
-        batch_row.addWidget(QLabel("Batch"))
-        self.batch_combo = QComboBox()
-        self.batch_combo.setToolTip("Show only specimens from a manufacturing batch")
-        self.batch_combo.currentIndexChanged.connect(self._on_batch_filter_changed)
-        batch_row.addWidget(self.batch_combo, stretch=1)
-        layout.addLayout(batch_row)
-
-        layout.addWidget(QLabel("Specimens (Ctrl/Shift-click for several)"))
-        self.specimen_list = QListWidget()
-        self.specimen_list.setSelectionMode(
-            QAbstractItemView.SelectionMode.ExtendedSelection
-        )
-        self.specimen_list.itemSelectionChanged.connect(self._on_selection_changed)
-        layout.addWidget(self.specimen_list, stretch=1)
+        self.table = ExperimentTable()
+        self.table.checkedChanged.connect(self._on_checked_changed)
+        self.table.highlightChanged.connect(self._on_highlight_changed)
+        layout.addWidget(self.table, stretch=3)
 
         # Data kinds are independent checkboxes (not radios), so processed +
         # simulation can be checked together to overlay experiment vs sim.
@@ -283,12 +299,14 @@ class VisualizationWidget(QWidget):
         controls = QHBoxLayout()
         self.aggregate_btn = QPushButton("Aggregate…")
         self.aggregate_btn.setToolTip(
-            "Median ±1σ band per material over 2+ selected specimens "
+            "Median ±1σ band per material over 2+ checked tests "
             "(one X, one Y)"
         )
         self.aggregate_btn.setEnabled(False)
         self.aggregate_btn.clicked.connect(self._on_aggregate)
         controls.addWidget(self.aggregate_btn)
+        self.load_label = QLabel()
+        controls.addWidget(self.load_label)
         controls.addStretch(1)
         self.settings_btn = QPushButton("Plot Settings…")
         self.settings_btn.clicked.connect(self._on_settings)
@@ -316,50 +334,22 @@ class VisualizationWidget(QWidget):
 
         return panel
 
-    # ----------------------------------------------------------- discovery
-    def _populate_specimens(self) -> None:
-        self._tests = ds.discover_tests()
-        self.specimen_list.clear()
-        for test in self._tests:
-            item = QListWidgetItem(test.specimen_id)
-            item.setData(Qt.ItemDataRole.UserRole, test)
-            self.specimen_list.addItem(item)
-        self._populate_batch_filter()
-        if self._tests:
-            self.specimen_list.setCurrentRow(0)
-        else:
-            self._show_placeholder("No saved experiments found in the data tree.")
+    # --------------------------------------------------------------- tests
+    def refresh(self) -> None:
+        """Look for tests again; checked ones whose files changed are read again."""
+        self.runner.run(
+            "scan", "Looking for tests…", lambda _worker: ds.discover_tests(),
+            self._on_tests_found)
 
-    def _populate_batch_filter(self) -> None:
-        """Fill the batch combo with ``All`` + the batches present on disk."""
-        batches = sorted({t.batch_id for t in self._tests if t.batch_id})
-        self.batch_combo.blockSignals(True)
-        self.batch_combo.clear()
-        self.batch_combo.addItem("All batches", None)
-        for batch in batches:
-            self.batch_combo.addItem(batch, batch)
-        self.batch_combo.blockSignals(False)
-
-    def _on_batch_filter_changed(self, *_args: Any) -> None:
-        """Hide specimens outside the chosen batch; deselect any that vanish."""
-        selected = self.batch_combo.currentData()
-        self.specimen_list.blockSignals(True)
-        for i in range(self.specimen_list.count()):
-            item = self.specimen_list.item(i)
-            test = item.data(Qt.ItemDataRole.UserRole)
-            match = selected is None or test.batch_id == selected
-            item.setHidden(not match)
-            if not match and item.isSelected():
-                item.setSelected(False)
-        self.specimen_list.blockSignals(False)
-        self._on_selection_changed()
-
-    # ------------------------------------------------------------- actions
-    def _selected_tests(self) -> list[ds.TestFiles]:
-        return [
-            item.data(Qt.ItemDataRole.UserRole)
-            for item in self.specimen_list.selectedItems()
-        ]
+    def _on_tests_found(self, tests: list[ds.TestFiles]) -> None:
+        checked = self.table.checked_tests()
+        self.table.set_tests(tests)
+        if checked:
+            if self.table.checked_tests() != checked:
+                self._on_checked_changed()
+        elif not self._sources:             # an opened file stays in view
+            self._show_placeholder(
+                _NOTHING_CHECKED if tests else "No saved experiments found in the data tree.")
 
     def _selected_kinds(self) -> list[str]:
         """The checked-and-enabled data kinds, in display order."""
@@ -370,13 +360,12 @@ class VisualizationWidget(QWidget):
         )
         return [k for k, chk in pairs if chk.isChecked() and chk.isEnabled()]
 
-    def _on_selection_changed(self, *_args: Any) -> None:
-        tests = self._selected_tests()
+    def _on_checked_changed(self) -> None:
+        tests = self.table.checked_tests()
         if not tests:
-            self._sources = []
-            self._show_placeholder("Select one or more specimens.")
+            self._load_checked()
             return
-        # Enable only the kinds at least one selected test provides.
+        # Enable only the kinds at least one checked test provides.
         avail = {
             "raw": any(t.has_raw for t in tests),
             "processed": any(t.has_processed for t in tests),
@@ -389,8 +378,8 @@ class VisualizationWidget(QWidget):
         }
         for kind, chk in checks.items():
             chk.setEnabled(avail[kind])
-        # If nothing checked is available but something is, fall back so the
-        # user always sees data on selecting a specimen.
+        # If no checked kind is available but another is, fall back so the
+        # user always sees data on checking a test.
         if not self._selected_kinds():
             for kind in _KIND_PRIORITY:
                 if avail[kind]:
@@ -399,14 +388,14 @@ class VisualizationWidget(QWidget):
                     checks[kind].blockSignals(False)
                     break
         self._populate_runs(tests)
-        self._load_selected()
+        self._load_checked()
 
     def _on_kind_changed(self, _checked: bool) -> None:
         self.runs_box.setVisible(self.simulation_check.isChecked())
-        self._load_selected()
+        self._load_checked()
 
     def _on_runs_changed(self, _item: QListWidgetItem) -> None:
-        self._load_selected()
+        self._load_checked()
 
     def _populate_runs(self, tests: list[ds.TestFiles]) -> None:
         """Fill the sim-run picker with the run tags across *tests* (latest on)."""
@@ -439,36 +428,116 @@ class VisualizationWidget(QWidget):
         """``SimRun_NNN`` tag from a sim CSV path (its run folder name)."""
         return sim_csv.parents[1].name.removeprefix(f"{specimen_id}_")
 
-    def _load_selected(self) -> None:
-        """Load every (selected test x checked kind x chosen sim run) source."""
-        tests = self._selected_tests()
+    # ------------------------------------------------------------- loading
+    def _requests(self) -> list[ds.SourceRequest]:
+        """Every (checked test x checked kind x chosen sim run) there is a file for."""
         kinds = self._selected_kinds()
-        if not tests or not kinds:
-            self._sources = []
-            self._show_placeholder("Select one or more specimens and a data kind.")
-            return
         wanted_runs = self._selected_runs()
-        sources: list[ds.PlotDataSource] = []
-        for test in tests:
-            n_before = len(sources)
+        requests = []
+        for test in self.table.checked_tests():
             if "raw" in kinds and test.has_raw:
-                self._try_load(sources, test, "raw")
+                requests.append(ds.SourceRequest(test, "raw"))
             if "processed" in kinds and test.has_processed:
-                self._try_load(sources, test, "processed")
-            if "simulation" in kinds and test.has_sim:
-                for csv in test.sim_csvs:
-                    tag = self._run_tag(test.specimen_id, csv)
-                    if not wanted_runs or tag in wanted_runs:
-                        self._try_load_sim(sources, test.specimen_id, csv)
-            if loaded := sources[n_before:]:
-                values = ds.test_values(test, self.ontology_manager)
-                for source in loaded:
-                    source.values = values
-        if not sources:
-            self._sources = []
-            self._show_placeholder("No data for the selected specimen(s) / kind(s).")
+                requests.append(ds.SourceRequest(test, "processed"))
+            if "simulation" in kinds:
+                requests += [
+                    ds.SourceRequest(test, "simulation", csv) for csv in test.sim_csvs
+                    if not wanted_runs or self._run_tag(test.specimen_id, csv) in wanted_runs
+                ]
+        return requests
+
+    def _load_checked(self) -> None:
+        """Read what is missing for the checked tests, drop what is not, draw.
+
+        A source that is no longer wanted leaves the plot at once; new ones
+        appear together when the last of them is read.
+        """
+        self._wanted = dict.fromkeys(self._requests())
+        self._idle_text = ""
+        dropped = [request for request in self._loaded if request not in self._wanted]
+        self._loaded = {
+            request: source for request, source in self._loaded.items()
+            if request in self._wanted
+        }
+        complete = len(self._loaded) == len(self._wanted)
+        if complete or dropped:
+            self._show_loaded()
+        if complete:
+            self.load_label.setText("")
+        else:
+            self.runner.run(
+                "load", self._progress_text(), self._read_missing,
+                self._on_load_finished, self._on_source_read)
+
+    def _read_missing(self, worker: TaskWorker) -> None:
+        """Worker thread: read the wanted files that are not loaded yet.
+
+        Asks again before each file, so that unchecking a test stops its load.
+        """
+        values = {
+            request.test: source.values
+            for request, source in list(self._loaded.items()) if source is not None
+        }
+        for request in self._wanted:
+            if worker.isInterruptionRequested():
+                return
+            if request in self._loaded or request not in self._wanted:
+                continue
+            try:
+                source = ds.load_request(request, self.ontology_manager)
+            except (ValueError, OSError) as exc:
+                logger.error(
+                    "Failed to load %s (%s): %s", request.test.test_id, request.kind, exc)
+                worker.progress.emit((request, None))
+                continue
+            if request.test not in values:
+                values[request.test] = ds.test_values(request.test, self.ontology_manager)
+            source.values = values[request.test]
+            worker.progress.emit((request, source))
+
+    def _on_source_read(
+        self, result: tuple[ds.SourceRequest, ds.PlotDataSource | None],
+    ) -> None:
+        request, source = result
+        if request in self._wanted:
+            self._loaded[request] = source
+            self.load_label.setText(self._progress_text())
+
+    def _on_load_finished(self, _result: None) -> None:
+        """Draw, unless more was checked meanwhile and a further read is due."""
+        if not self._wanted or len(self._loaded) < len(self._wanted):
             return
-        self._show_sources(sources)
+        failed = sum(source is None for source in self._loaded.values())
+        if failed:
+            self._idle_text = f"{failed} of {len(self._wanted)} files could not be read (see the log)"
+        self._show_loaded()
+
+    def _progress_text(self) -> str:
+        return f"Loading {len(self._loaded)} of {len(self._wanted)} files…"
+
+    def _on_busy(self, message: str) -> None:
+        self.load_label.setText(message or self._idle_text)
+
+    def _on_task_failed(self, exc: Exception) -> None:
+        logger.error("Reading the saved tests failed", exc_info=exc)
+        self._idle_text = f"Reading the tests failed: {exc}"
+        if len(self._loaded) < len(self._wanted):
+            self._show_loaded()             # what was read before it
+
+    def _show_loaded(self) -> None:
+        """Draw the loaded sources of the checked tests."""
+        sources = [source for request in self._wanted
+                   if (source := self._loaded.get(request)) is not None]
+        if sources:
+            self._show_sources(sources)
+            return
+        self._sources = []
+        if not self.table.checked_tests():
+            self._show_placeholder(_NOTHING_CHECKED)
+        elif not self._selected_kinds():
+            self._show_placeholder("Check a data kind to plot the checked tests.")
+        else:
+            self._show_placeholder("No data of the chosen kind(s) for the checked tests.")
 
     def _show_sources(self, sources: list[ds.PlotDataSource]) -> None:
         """Make *sources* the loaded ones and draw them."""
@@ -482,22 +551,6 @@ class VisualizationWidget(QWidget):
             self.ontology_manager, [source.values for source in sources],
             max_categories=len(CATEGORY_COLORS)))
         self._redraw()
-
-    def _try_load(
-        self, sources: list[ds.PlotDataSource], test: ds.TestFiles, kind: str
-    ) -> None:
-        try:
-            sources.append(ds.load_source(test, kind, self.ontology_manager))
-        except (ValueError, OSError) as exc:
-            logger.error("Failed to load %s (%s): %s", test.test_id, kind, exc)
-
-    def _try_load_sim(
-        self, sources: list[ds.PlotDataSource], specimen_id: str, csv: Any
-    ) -> None:
-        try:
-            sources.append(ds.load_sim_source(specimen_id, csv, self.ontology_manager))
-        except (ValueError, OSError) as exc:
-            logger.error("Failed to load sim %s: %s", csv, exc)
 
     def _index_series(self, sources: list[ds.PlotDataSource]) -> None:
         """Rebuild the column -> series-type and column -> owner indexes."""
@@ -548,9 +601,8 @@ class VisualizationWidget(QWidget):
             logger.error("Failed to open %s: %s", path, exc)
             self._show_placeholder(f"Could not load file:\n{exc}")
             return
-        self.specimen_list.blockSignals(True)
-        self.specimen_list.clearSelection()
-        self.specimen_list.blockSignals(False)
+        self.table.uncheck_all()
+        self._wanted, self._loaded = {}, {}
         self._show_sources([source])
 
     # ----------------------------------------------------- axis selectors
@@ -665,6 +717,7 @@ class VisualizationWidget(QWidget):
         field = self.color_combo.field()
         self.color_legend.show_field(field)
         value_colors = field_colors(field) if field else None
+        self._lit = self._highlighted_sources()
         multi_source = len(self._sources) > 1
         show_unc = self.uncertainty_check.isChecked()
         trace_count = 0
@@ -684,6 +737,9 @@ class VisualizationWidget(QWidget):
                     continue
                 y_meta = source.column_meta.get(y_col, {})
                 label = self._trace_label(source, y_col, multi_source)
+                dimmed = bool(self._lit) and source not in self._lit
+                emphasis = (
+                    {} if not self._lit else _DIMMED_STYLE if dimmed else _HIGHLIGHT_STYLE)
                 style = "--" if source.kind == "simulation" else "-"
                 if field:
                     color = value_colors[i]
@@ -706,15 +762,31 @@ class VisualizationWidget(QWidget):
                     linestyle=style,
                     color=color,
                     label=label,
+                    **emphasis,
                 )
-                if show_unc:
+                if show_unc and not dimmed:
                     self._draw_uncertainty_band(source, x_col, y_col, color)
                 trace_count += 1
 
         self._apply_axis_labels(x_sel, y_sels)
-        self.plot.enable_legend(
-            trace_count > 1 and (field is None or trace_count <= _MAX_LEGEND_CURVES))
+        self.plot.enable_legend(1 < trace_count <= _MAX_LEGEND_CURVES)
         self.plot.refresh()
+
+    def _highlighted_sources(self) -> list[ds.PlotDataSource]:
+        """The drawn sources of the test whose row is selected."""
+        test = self.table.highlighted_test()
+        if test is None:
+            return []
+        # A simulation carries its run's name; it belongs to the specimen.
+        return [
+            source for source in self._sources
+            if source.specimen_id == test.specimen_id
+            and (source.kind == "simulation" or source.test_id == test.test_id)
+        ]
+
+    def _on_highlight_changed(self) -> None:
+        if self._highlighted_sources() != self._lit:
+            self._redraw()
 
     def _draw_uncertainty_band(
         self, source: ds.PlotDataSource, x_col: str, y_col: str, color: str | None
@@ -842,9 +914,11 @@ class VisualizationWidget(QWidget):
         })
 
     def _show_placeholder(self, message: str) -> None:
-        """Clear the plot and show *message* as the axis title."""
-        self.x_combo.clear()
-        self.y_list.clear()
+        """Clear the plot and show *message* as the axis title.
+
+        The axis selectors keep their choice for the next tests checked.
+        """
+        self._lit = []
         self.color_combo.set_fields([])
         self.color_legend.show_field(None)
         self.plot.clear()

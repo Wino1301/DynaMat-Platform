@@ -49,6 +49,7 @@ Measurement helpers:
 Universal primitives:
 - `BaseWizardPage` — domain-agnostic wizard-page base with state access, plot factory, form save/restore, RDF graph construction, cumulative SHACL validation, and dialog conveniences
 - `DYN_NS` — the platform's `dyn:` namespace as a string constant (re-exported from `base_wizard_page`)
+- `tasks.TaskRunner` / `tasks.TaskWorker` — runs a page's slow calls on one worker thread, in order: a newer task replaces a waiting one of its name, results and progress arrive on the GUI thread, `stop()` is cooperative. Import from `dynamat.gui.widgets.base.tasks`
 
 Entity selector (`base/entity_selector/`):
 - `EntitySelectorConfig` — config dataclass; `from_ontology()` builds it from `gui:hasSelectorRole` annotations
@@ -146,6 +147,7 @@ loader.data_loaded.connect(handle_load)
   - `dynamat.gui.widgets.analysis.shpb` — SHPB wizard, via `BaseSHPBPage(BaseWizardPage)`
   - `dynamat.gui.widgets.analysis.strength_model_calibration` — calibration wizard, three pages inherit `BaseWizardPage` directly
   - `dynamat.gui.widgets.forms` — forms compose `QuantityValueWidget`, `EntitySelectorDialog`
+  - `dynamat.gui.widgets.analysis.shot_predictor`, `dynamat.gui.widgets.visualization` — `tasks.TaskRunner`
   - `dynamat.gui.builders` / `dynamat.gui.core.widget_factory` — instantiate `QuantityValueWidget` / `ProvenancedQuantityValueWidget` / `BoundsQuantityValueWidget` per ontology property
   - `dynamat.gui.dependencies.widget_values`, `dynamat.gui.core.data_handler` — dispatch on `MeasurementWidget` (family) and `QuantityValueWidget` (point-only paths)
   - Validation results dialog re-exported from `widgets.validation_results_dialog`

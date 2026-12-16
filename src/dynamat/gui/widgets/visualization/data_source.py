@@ -7,10 +7,13 @@ Bridges the saved specimen data tree (``config.specimen_roots()``) to the
 plotting surface.  Discovery walks both specimen roots — the syncable tree
 (honouring the machine-local ``paths.json`` relocation, e.g. an external
 drive) and the restricted twin — and groups each specimen's ``raw/`` and
-``processed/`` files into :class:`TestFiles` entries.  Loading reads a
-single file into a pandas ``DataFrame`` and pairs every column with its
-ontology-resolved series metadata (label / unit / quantity kind), producing
-a :class:`PlotDataSource`.
+``processed/`` files into :class:`TestFiles` entries, each with a stamp of
+its files' dates: a test that was analysed again compares unequal to its
+earlier entry, so a caller that keeps loaded sources knows to read it
+again.  Loading reads a single file (:class:`SourceRequest`) into a pandas
+``DataFrame`` and pairs every column with its ontology-resolved series
+metadata (label / unit / quantity kind), producing a
+:class:`PlotDataSource`.
 
 A processed file is read up to the test's response end
 (``dyn:hasResponseEndIndex``, the operator's end of the specimen response,
@@ -35,7 +38,8 @@ which resolves each CSV/parquet column name (``dyn:hasDefaultColumnName``,
 with ``{analysis_method}`` expanded to ``_1w`` / ``_3w`` variants) to its
 ``series_type`` URI, ``unit`` URI, ``quantity_kind`` URI, and
 ``legend_name``.  Reads ``dyn:hasResponseEndIndex`` from the test TTL
-(:mod:`dynamat.mechanical.shpb.io.response_end`); for a test's values,
+(:mod:`dynamat.mechanical.shpb.io.response_end`), ``dyn:hasMaterial`` and
+``dyn:hasSpecimenBatchID`` from the specimen TTL; for a test's values,
 whatever its records hold.
 
 Related Modules
@@ -49,10 +53,10 @@ Related Modules
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -87,9 +91,12 @@ _PRED_REL_UNCERTAINTY = URIRef("http://qudt.org/schema/qudt/relativeStandardUnce
 # Parsed records kept: those of one test, which are read for its
 # uncertainty, its response end and its values.
 _CACHED_RECORDS = 4
-# The specimen's manufacturing batch, for the batch filter, read from its
-# ``*_specimen.ttl``.
+# What the test list says of a specimen, read from its ``*_specimen.ttl``.
+_PRED_SPECIMEN_MATERIAL = URIRef(_DYN_NS + "hasMaterial")
 _PRED_SPECIMEN_BATCH = URIRef(_DYN_NS + "hasSpecimenBatchID")
+# Specimens whose material and batch are kept (two names each), so that a new
+# scan parses only the records that changed.
+_CACHED_SPECIMENS = 4096
 
 
 @dataclass(frozen=True)
@@ -118,6 +125,12 @@ class TestFiles:
         Local name of the specimen's ``dyn:hasSpecimenBatchID`` (e.g.
         ``BATCH_SS316_2025_02``), for the batch filter; ``None`` when the
         specimen TTL declares no batch.
+    material : str or None
+        Local name of the specimen's ``dyn:hasMaterial``; ``None`` when the
+        specimen TTL declares none.
+    stamp : tuple of int
+        Modification times of the records and data files when they were
+        discovered.
     """
 
     specimen_id: str
@@ -127,6 +140,15 @@ class TestFiles:
     processed_parquet: Path | None = None
     sim_csvs: tuple[Path, ...] = ()
     batch_id: str | None = None
+    material: str | None = None
+    stamp: tuple[int, ...] = ()
+
+    @property
+    def folder(self) -> Path:
+        """The specimen folder the files lie in."""
+        any_file = self.processed_parquet or self.processed_csv or self.raw_csv
+        # A specimen known from its simulations only: .../{run}/processed/file.csv
+        return any_file.parents[1] if any_file else self.sim_csvs[0].parents[2]
 
     @property
     def has_raw(self) -> bool:
@@ -144,10 +166,12 @@ class TestFiles:
         return bool(self.sim_csvs)
 
 
-@dataclass
+@dataclass(eq=False)
 class PlotDataSource:
     """
     One loaded experiment file ready for axis selection and plotting.
+
+    Compared by identity: two reads of a file are two sources.
 
     Attributes
     ----------
@@ -239,6 +263,25 @@ class PlotDataSource:
         return list(self.dataframe.columns)
 
 
+class SourceRequest(NamedTuple):
+    """
+    One file of a test to load; see :func:`load_request`.
+
+    Attributes
+    ----------
+    test : TestFiles
+        The discovered entry.
+    kind : str
+        ``"raw"``, ``"processed"`` or ``"simulation"``.
+    sim_csv : Path or None
+        The run's stress-strain CSV, for ``"simulation"``.
+    """
+
+    test: TestFiles
+    kind: str
+    sim_csv: Path | None = None
+
+
 def discover_tests() -> list[TestFiles]:
     """
     Scan both specimen roots for specimens with raw and/or processed files.
@@ -256,7 +299,7 @@ def discover_tests() -> list[TestFiles]:
     """
     by_key: dict[tuple[str, str], dict[str, Path]] = {}
     sims_by_specimen: dict[str, tuple[Path, ...]] = {}
-    batch_by_specimen: dict[str, str | None] = {}
+    facts_by_specimen: dict[str, tuple[str | None, str | None]] = {}
     for root in config.specimen_roots():
         if not root.exists():
             continue
@@ -264,7 +307,7 @@ def discover_tests() -> list[TestFiles]:
             specimen_id = specimen_dir.name
             raw_dir = specimen_dir / "raw"
             proc_dir = specimen_dir / "processed"
-            batch_by_specimen.setdefault(specimen_id, _read_batch(specimen_dir))
+            facts_by_specimen.setdefault(specimen_id, _read_specimen_facts(specimen_dir))
 
             for csv_path in sorted(raw_dir.glob(f"*{_RAW_SUFFIX}.csv")) if raw_dir.is_dir() else []:
                 test_id = csv_path.stem[: -len(_RAW_SUFFIX)]
@@ -288,7 +331,6 @@ def discover_tests() -> list[TestFiles]:
             specimen_id=specimen_id,
             test_id=test_id,
             sim_csvs=sims_by_specimen.get(specimen_id, ()),
-            batch_id=batch_by_specimen.get(specimen_id),
             **slots,
         )
         for (specimen_id, test_id), slots in by_key.items()
@@ -303,32 +345,87 @@ def discover_tests() -> list[TestFiles]:
                     specimen_id=specimen_id,
                     test_id=specimen_id,
                     sim_csvs=sims,
-                    batch_id=batch_by_specimen.get(specimen_id),
                 )
             )
+    for i, test in enumerate(tests):
+        material, batch_id = facts_by_specimen[test.specimen_id]
+        tests[i] = replace(test, material=material, batch_id=batch_id, stamp=_stamp(test))
     tests.sort(key=lambda t: (t.specimen_id, t.test_id))
     logger.info("Discovered %d test(s) with plottable data", len(tests))
     return tests
 
 
-def _read_batch(specimen_dir: Path) -> str | None:
-    """Local name of the specimen's ``dyn:hasSpecimenBatchID``, or ``None``.
+def _stamp(test: TestFiles) -> tuple[int, ...]:
+    """Modification times of the files *test* is shown from; 0 for a missing one."""
+    def mtime(path: Path | None) -> int:
+        try:
+            return path.stat().st_mtime_ns if path else 0
+        except OSError:
+            return 0
 
-    Reads the small ``*_specimen.ttl`` only.  Returns the URI local name
-    (``BATCH_SS316_2025_02``) for a compact filter label.
-    """
+    return tuple(mtime(path) for path in (
+        test.folder / f"{test.test_id}.ttl",
+        test.folder / f"{test.specimen_id}_specimen.ttl",
+        test.raw_csv, test.processed_csv, test.processed_parquet, *test.sim_csvs,
+    ))
+
+
+def _read_specimen_facts(specimen_dir: Path) -> tuple[str | None, str | None]:
+    """Material and batch of the specimen, from its ``*_specimen.ttl``."""
     ttl = next(specimen_dir.glob("*_specimen.ttl"), None)
     if ttl is None:
-        return None
+        return None, None
+    stat = ttl.stat()
+    return _parse_specimen_facts(ttl, stat.st_mtime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=_CACHED_SPECIMENS)
+def _parse_specimen_facts(
+    ttl: Path, _mtime_ns: int, _size: int,
+) -> tuple[str | None, str | None]:
+    """Local names of ``dyn:hasMaterial`` and ``dyn:hasSpecimenBatchID``, or ``None``."""
     try:
         graph = Graph().parse(ttl, format="turtle")
-    except Exception:  # noqa: BLE001 - batch is a best-effort filter key
-        logger.exception("Failed to read batch from %s", ttl)
+    except Exception:  # noqa: BLE001 - the test is listed without them
+        logger.exception("Failed to read the material and batch from %s", ttl)
+        return None, None
+
+    def local_name(predicate: URIRef) -> str | None:
+        for obj in graph.objects(None, predicate):
+            if isinstance(obj, URIRef):
+                return str(obj).rsplit("#", 1)[-1].rsplit("/", 1)[-1]
         return None
-    for obj in graph.objects(None, _PRED_SPECIMEN_BATCH):
-        if isinstance(obj, URIRef):
-            return str(obj).rsplit("#", 1)[-1].rsplit("/", 1)[-1]
-    return None
+
+    return local_name(_PRED_SPECIMEN_MATERIAL), local_name(_PRED_SPECIMEN_BATCH)
+
+
+def load_request(request: SourceRequest, ontology_manager: OntologyManager) -> PlotDataSource:
+    """
+    Read the file *request* names.
+
+    Parameters
+    ----------
+    request : SourceRequest
+        What to load.
+    ontology_manager : OntologyManager
+        Shared manager used to resolve column -> series metadata.
+
+    Returns
+    -------
+    PlotDataSource
+
+    Raises
+    ------
+    ValueError, OSError
+        If the file is absent or cannot be read.
+
+    See Also
+    --------
+    load_source, load_sim_source
+    """
+    if request.kind == "simulation":
+        return load_sim_source(request.test.specimen_id, request.sim_csv, ontology_manager)
+    return load_source(request.test, request.kind, ontology_manager)
 
 
 def load_sim_source(
@@ -460,12 +557,8 @@ def test_values(test: TestFiles, ontology_manager: OntologyManager) -> Record:
         values of a file that is missing or cannot be read.
     """
     path = test.processed_parquet or test.processed_csv
-    any_file = path or test.raw_csv
-    # A specimen known from its simulations only: .../{run}/processed/file.csv
-    folder = any_file.parents[1] if any_file else test.sim_csvs[0].parents[2]
-
-    record = _read_record(folder / f"{test.test_id}.ttl")
-    specimen = _read_record(folder / f"{test.specimen_id}_specimen.ttl")
+    record = _read_record(test.folder / f"{test.test_id}.ttl")
+    specimen = _read_record(test.folder / f"{test.specimen_id}_specimen.ttl")
     values = record_values(ontology_manager, record, _DYN_NS + test.test_id, None)
     values |= record_values(
         ontology_manager, specimen, None, _DYN_NS + test.specimen_id.replace("-", "_"))

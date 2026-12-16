@@ -41,7 +41,6 @@ Everything else is read by the planner; see its README.
 Inside the package:
 - `material_bar` — `MaterialBar`, and `FlowChoice`, the choice as a value a worker thread can resolve
 - `plan_page.PlanPage`, `tests_page.TestsPage`
-- `tasks` — `TaskRunner`, `TaskWorker`
 - `plots.PlotTabs`, `display` — units, names, error texts, table cells
 
 ## Usage
@@ -60,6 +59,7 @@ widget.show()
   - `dynamat.mechanical.shpb.planning` — all of the physics
   - `dynamat.ontology.query` — `CalibrationBrowseQueries` (runs), `export_control`
   - `dynamat.gui.widgets.plotting` — the plots
+  - `dynamat.gui.widgets.base.tasks` — `TaskRunner`, the one worker thread the pages share
   - `..strength_model_calibration` — `NumericTableItem`, `network_checkpoint` (which network a run's card came from)
 - **Downstream**: `dynamat.gui.main_window`
 

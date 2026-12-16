@@ -1342,6 +1342,9 @@ class MainWindow(QMainWindow):
                 error_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 error_label.setStyleSheet("color: red; font-size: 12px;")
                 self.activity_widgets["visualize"] = error_label
+        elif isinstance(self.activity_widgets["visualize"], VisualizationWidget):
+            # Tests saved or analysed since the last visit.
+            self.activity_widgets["visualize"].refresh()
 
         self.content_widget = self.activity_widgets["visualize"]
         self.content_widget.show()

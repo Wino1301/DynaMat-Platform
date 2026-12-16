@@ -23,12 +23,12 @@ from typing import Any
 
 from PyQt6.QtWidgets import QLabel, QTabWidget, QVBoxLayout, QWidget
 
+from dynamat.gui.widgets.base.tasks import TaskRunner
 from dynamat.mechanical.shpb.planning import LaunchHistory, list_specimens
 
 from .display import describe_error
 from .material_bar import MaterialBar
 from .plan_page import PlanPage
-from .tasks import TaskRunner
 from .tests_page import TestsPage
 
 
