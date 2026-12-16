@@ -34,7 +34,7 @@ Properties (DynaMat — `dyn:`):
 - `dyn:isRequired` — field required at save time
 - `dyn:hasMinValue` / `dyn:hasMaxValue` — numeric bounds
 - `dyn:hasUnit` — canonical storage unit; the unit combo opens on it (other compatible units are display-only)
-- `dyn:hasValueRole` / `dyn:hasValueRoleOrder` — a measurement's entry role and the roles it holds, read through `dynamat.ontology.value_roles` into `PropertyMetadata.value_role` / `value_role_order` (the role list is an RDF list, read from the executor's graph rather than the SPARQL row); the widget factory sets the catalog role combo from them
+- `dyn:hasValueRole` / `dyn:hasValueRoleOrder` / `dyn:hasLiteratureValueRole` — a measurement's entry role, the roles it holds and the role of its "Literature" values, read through `dynamat.ontology.value_roles` into `PropertyMetadata.value_role` / `value_role_order` / `value_role_literature` (the role list is an RDF list, read from the executor's graph rather than the SPARQL row); the widget factory sets the catalog role combo from them
 - `dyn:hasWidgetType` — explicit widget override (bypasses type-based inference); a text widget (`line_edit` / `text_area`) also makes the property a string field whatever its range (`dyn:hasKTrials`, stored as a `dyn:KTrialsValue` node per source since 2026-10-19, is edited as text)
 
 Properties (QUDT):

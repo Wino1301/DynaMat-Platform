@@ -44,7 +44,8 @@ cells skipped.  A measurement column holds a number in the property's
 ``dyn:hasUnit``, or ``hasDensity [unit:GM-PER-CentiM3]`` gives the unit;
 ``hasDensity.uncertainty`` / ``.source`` / ``.citation`` / ``.role``
 columns carry the rest (``.role``: ``Specified`` / ``Measured`` /
-``Determined``, one the property holds; empty gives its entry role).
+``Determined``, one the property holds; empty gives its entry role, or
+its Literature role, where it has one, for a ``Literature`` source).
 A bounds corridor is ``hasJCYieldStrength.lower_bound`` /
 ``.upper_bound`` / ``.unit``.  ``rdf:type``, ``rdfs:label`` and
 ``rdfs:comment`` are columns too (``rdfs:label.lang`` for a language
@@ -308,8 +309,12 @@ def _fields(class_uri: str | None, out: TextIO) -> int:
         elif getattr(meta, "requires_provenance", False) and not meta.is_bounds:
             notes.append("source required")
         if meta.value_role_order:
-            notes.append(f"role {meta.value_role} (holds {' / '.join(meta.value_role_order)})"
-                         if len(meta.value_role_order) > 1 else f"role {meta.value_role}")
+            note = f"role {meta.value_role}"
+            if meta.value_role_literature:
+                note += f", {meta.value_role_literature} when the source is Literature"
+            if len(meta.value_role_order) > 1:
+                note += f" (holds {' / '.join(meta.value_role_order)})"
+            notes.append(note)
         if meta.is_read_only and prop not in derived:
             notes.append("read-only (written by another tool)")
         print(f"  {curie(prop):40s} {kind:14s} {'; '.join(notes)}", file=out)

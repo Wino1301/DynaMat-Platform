@@ -15,10 +15,12 @@ what was observed and what was worked out:
 
 The role lives on the value, not on the property: one property (the
 quantity) can hold values of several roles, such as the striker velocity
-read at the laser gate beside the one the incident pulse gives.  Two T-Box
-annotations drive it: ``dyn:hasValueRole`` names the role of a value
-entered for a property, and ``dyn:hasValueRoleOrder`` lists the roles
-the property can hold in the order readers take them.  This module
+read at the laser gate beside the one the incident pulse gives.  Three
+T-Box annotations drive it: ``dyn:hasValueRole`` names the role of a
+value entered for a property, ``dyn:hasValueRoleOrder`` lists the roles
+the property can hold in the order readers take them, and
+``dyn:hasLiteratureValueRole`` names the role of a value taken from a
+document where that differs (a bar's nominal size).  This module
 holds the vocabulary and the rules the writer
 (:func:`dynamat.gui.parsers.rdf_core.create_quantity_value`), the readers
 (:mod:`dynamat.ontology.query.quantity_helpers`) and the generated
@@ -30,8 +32,10 @@ Ontology Terms
   -- the role classes (``rdf:type`` on the value node)
 - ``dyn:hasValueRole`` -- a property's entry role
 - ``dyn:hasValueRoleOrder`` -- a property's roles, in read order
-- ``dc:source`` -- read only to recover the role of a value written
-  before roles existed (``"Computed"`` / ``"Consensus"``: determined)
+- ``dyn:hasLiteratureValueRole`` -- the role of a value whose source is
+  ``"Literature"``, where it is not the entry role
+- ``dc:source`` -- the word that fixes a role (``"Computed"`` /
+  ``"Consensus"``: determined) or picks the Literature role of a new value
 
 Related Modules
 ---------------
@@ -92,6 +96,9 @@ _ROLE_OF_CLASS: dict[URIRef, str] = {cls: role for role, cls in ROLE_CLASSES.ite
 #: "Literature", "Experimental") say where a value came from, not what
 #: it is.
 SOURCE_ROLES: dict[str, str] = {"Computed": DETERMINED, "Consensus": DETERMINED}
+
+#: ``dc:source`` word of a value taken from a document.
+LITERATURE_SOURCE = "Literature"
 
 
 def role_class(role: str) -> URIRef:
@@ -211,6 +218,27 @@ def entry_role(ontology_graph: Graph, prop: Any) -> str | None:
     return _ROLE_OF_CLASS.get(ontology_graph.value(_prop_ref(ontology_graph, prop), _DYN.hasValueRole))
 
 
+def literature_role(ontology_graph: Graph, prop: Any) -> str | None:
+    """
+    Return the role of a property's ``"Literature"`` value, or ``None``.
+
+    Parameters
+    ----------
+    ontology_graph : rdflib.Graph
+        Graph holding the property definitions.
+    prop : rdflib.URIRef or str
+        The property, as a URI (full or ``dyn:`` prefixed).
+
+    Returns
+    -------
+    str or None
+        The ``dyn:hasLiteratureValueRole`` role word; ``None`` when the
+        property has none, and a Literature value takes the entry role.
+    """
+    return _ROLE_OF_CLASS.get(
+        ontology_graph.value(_prop_ref(ontology_graph, prop), _DYN.hasLiteratureValueRole))
+
+
 def role_order(ontology_graph: Graph, prop: Any) -> tuple[str, ...]:
     """
     Return the roles a property can hold, in the order readers take them.
@@ -294,7 +322,9 @@ def write_role(
         The value being written.  Its ``'source'`` key decides first
         when it is a word that fixes the role (:data:`SOURCE_ROLES`: a
         ``"Computed"`` or ``"Consensus"`` value is Determined whatever
-        else the dict says); its ``'role'`` key, when set, decides next.
+        else the dict says); its ``'role'`` key, when set, decides next;
+        then a ``"Literature"`` source, on a property that names a role
+        for it (:func:`literature_role`).
     ontology_graph : rdflib.Graph or None
         Graph holding the property definitions; ``None`` leaves only the
         value's own keys to decide.
@@ -332,6 +362,8 @@ def write_role(
         return None
     if corridor and SPECIFIED in role_order(ontology_graph, prop):
         return SPECIFIED
+    if source is not None and str(source) == LITERATURE_SOURCE:
+        return literature_role(ontology_graph, prop) or entry_role(ontology_graph, prop)
     return entry_role(ontology_graph, prop)
 
 

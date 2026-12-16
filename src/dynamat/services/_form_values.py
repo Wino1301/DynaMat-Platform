@@ -65,7 +65,8 @@ refused, as before.
 :mod:`dynamat.ontology.value_roles`), as the catalog editor's role
 combo and every form's loaded value do.  It must be one of the roles
 the property holds (``dyn:hasValueRoleOrder``, else its
-``dyn:hasValueRole``); without it the writer gives the entry role.
+``dyn:hasValueRole``); without it the writer gives the entry role, or
+the property's ``dyn:hasLiteratureValueRole`` to a "Literature" value.
 :func:`json_value` exports it, so an export, update round trip keeps a
 stored Determined value Determined.
 """
