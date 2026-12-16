@@ -283,6 +283,7 @@ class BoundsExportPage(BaseWizardPage):
             "stress_drop_fraction": s.get_config_value("hasStressDropFraction"),
             "min_stress_threshold": s.get_config_value("hasMinStressThreshold"),
             "min_strain_threshold": s.get_config_value("hasMinStrainThreshold"),
+            "equilibrium_gated_start": s.get_config_value("hasEquilibriumGatedStart"),
             "batch_uris": list(s.batch_uris or []),
         }
 

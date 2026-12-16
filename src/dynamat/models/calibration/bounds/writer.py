@@ -340,14 +340,15 @@ def write_bounds_derivation(
         cfg = BNode()
         a.add((cfg, RDF.type, DYN.CalibrationConfig))
         _CFG_PROPS = {
-            "stress_drop_fraction": DYN.hasStressDropFraction,
-            "min_stress_threshold": DYN.hasMinStressThreshold,
-            "min_strain_threshold": DYN.hasMinStrainThreshold,
+            "stress_drop_fraction": (DYN.hasStressDropFraction, float, XSD.double),
+            "min_stress_threshold": (DYN.hasMinStressThreshold, float, XSD.double),
+            "min_strain_threshold": (DYN.hasMinStrainThreshold, float, XSD.double),
+            "equilibrium_gated_start": (DYN.hasEquilibriumGatedStart, bool, XSD.boolean),
         }
-        for key, pred in _CFG_PROPS.items():
+        for key, (pred, cast, datatype) in _CFG_PROPS.items():
             val = window_settings.get(key)
             if val is not None:
-                a.add((cfg, pred, Literal(float(val), datatype=XSD.double)))
+                a.add((cfg, pred, Literal(cast(val), datatype=datatype)))
         # Batch filter: ``batch_uris`` (list, the GUI's resolved filter)
         # and legacy singular ``batch_uri`` both emit one
         # dyn:hasSpecimenBatchFilter triple per batch.
