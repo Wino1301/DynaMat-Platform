@@ -331,7 +331,7 @@ _ELASTIC_CONDITIONS = {
     "hasIncidentBar": "IncidentBar_SC350_8ft_0375in",
     "hasTransmissionBar": "TransmissionBar_SC350_6ft_0375in",
     "hasStrikerVelocity": {"value": 20.0, "uncertainty": 0.01},
-    "hasLubrication": True,
+    "hasLubricationCondition": "Lubrication_Both",
 }
 
 

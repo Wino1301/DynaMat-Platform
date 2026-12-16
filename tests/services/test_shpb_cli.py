@@ -48,9 +48,9 @@ RAW_CSV = FIXTURE_DIR / "raw" / f"{TEST_ID}_raw.csv"
 _LOG_CSV = (
     "performedOn,hasTestDate,hasStrikerBar,hasIncidentBar,hasTransmissionBar,"
     "hasStrikerVelocity,hasStrikerVelocity.uncertainty,hasStrikerLaunchPressure [unit:PSI],"
-    "hasBarrelOffset [unit:IN],hasPulseShaper,hasLubrication\n"
+    "hasBarrelOffset [unit:IN],hasPulseShaper,hasLubricationCondition\n"
     f"{SPECIMEN},2025-05-29,StrikerBar_SC350_18in_0375in,IncidentBar_SC350_8ft_0375in,"
-    "TransmissionBar_SC350_6ft_0375in,21.69,0.01,75,0.75,PulseShaper_CU101_3mm_381um,true\n"
+    "TransmissionBar_SC350_6ft_0375in,21.69,0.01,75,0.75,PulseShaper_CU101_3mm_381um,Lubrication_Both\n"
 )
 
 
@@ -262,9 +262,9 @@ class TestAnalyze:
 
 _ELASTIC_LOG_CSV = (
     "hasTestDate,hasStrikerBar,hasIncidentBar,hasTransmissionBar,hasStrikerVelocity,"
-    "hasStrikerLaunchPressure [unit:PSI],hasLubrication\n"
+    "hasStrikerLaunchPressure [unit:PSI],hasLubricationCondition\n"
     "2026-04-11,StrikerBar_SC350_18in_0375in,IncidentBar_SC350_8ft_0375in,"
-    "TransmissionBar_SC350_6ft_0375in,20.0,40,true\n"
+    "TransmissionBar_SC350_6ft_0375in,20.0,40,Lubrication_Both\n"
 )
 ELASTIC_ID = "ELASTIC_SHPB_20260411_0001"
 

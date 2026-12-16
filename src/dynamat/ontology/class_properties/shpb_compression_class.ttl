@@ -220,12 +220,8 @@ dyn:hasLubrication rdf:type owl:DatatypeProperty ,
                    owl:deprecated true ;
                    rdfs:domain dyn:SHPBCompression ;
                    rdfs:range xsd:boolean ;
-                   rdfs:comment "Whether lubrication/grease was used on specimen interfaces. Deprecated 2026-11-20: replaced by dyn:hasLubricationCondition, which names the greased interfaces (striker side, between the bars, both, none). Kept on the form until the stored records are migrated, because an edit keeps only form fields: taking it off the form would drop the stored value on the next re-analysis."@en ;
-                   rdfs:label "Lubrication Applied (legacy)"@en ;
-                   gui:hasDisplayName "Lubrication Applied (legacy)" ;
-                   gui:hasFormGroup "TestConditions" ;
-                   gui:hasGroupOrder 5 ;
-                   gui:hasDisplayOrder 7 .
+                   rdfs:comment "Whether lubrication/grease was used on specimen interfaces. Deprecated 2026-11-20: replaced by dyn:hasLubricationCondition, which names the greased interfaces (striker side, between the bars, both, none). The stored records were migrated on 2026-12-16 and it left the form; only copies of the data taken before then still hold it. No writer writes it."@en ;
+                   rdfs:label "Lubrication Applied (legacy)"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#hasLubricationCondition

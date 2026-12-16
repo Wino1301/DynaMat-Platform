@@ -1174,7 +1174,7 @@ dyn:DYNML_SS316_0040_SHPBTest a dyn:SHPBCompression ;
     dyn:hasIncidentDAQConfig dyn:DYNML_SS316_0040_SHPBTest_incident_daq ;
     dyn:hasIncidentDetectionParams dyn:DYNML_SS316_0040_SHPBTest_incident_detect ;
     dyn:hasIncidentStrainGauge dyn:StrainGauge_SHPB_001 ;
-    dyn:hasLubrication true ;
+    dyn:hasLubricationCondition dyn:Lubrication_Both ;
     dyn:hasMomentumTrap dyn:MomentumTrap_TailoredGap ;
     dyn:hasMomentumTrapTailoredDistance [ a qudt:QuantityValue ;
             qudt:hasQuantityKind qkdv:Length ;
