@@ -515,8 +515,9 @@ def create_quantity_value(
     :func:`dynamat.ontology.value_roles.write_role`: ``"Determined"``
     for a ``'source'`` of ``"Computed"`` or ``"Consensus"``; else the
     dict's ``'role'`` when set (an unknown word raises ``ValueError``
-    either way); else the property's ``dyn:hasValueRole`` (needs
-    *property_uri* and *ontology_graph*).  Nothing to decide from (no
+    either way); else the property's ``dyn:hasLiteratureValueRole`` for
+    a ``'source'`` of ``"Literature"``, or its ``dyn:hasValueRole``
+    (both need *property_uri* and *ontology_graph*).  Nothing to decide from (no
     role, no such source, no ontology) writes no role type.
     """
     stored_value = value_dict['value']

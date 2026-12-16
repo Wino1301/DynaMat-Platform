@@ -199,6 +199,9 @@ class PropertyMetadata:
         empty for a property that is not a measurement).  The catalog's
         :class:`ProvenancedQuantityValueWidget` offers these in its role
         combo.
+    value_role_literature : str or None
+        ``dyn:hasLiteratureValueRole``: the role of a value whose source
+        is ``"Literature"``, where it is not :attr:`value_role`.
     """
     uri: str
     name: str
@@ -231,9 +234,10 @@ class PropertyMetadata:
     is_measurement_property: bool = False
     default_value: Any | None = None
 
-    # Value roles (dyn:hasValueRole / dyn:hasValueRoleOrder)
+    # Value roles (dyn:hasValueRole / hasValueRoleOrder / hasLiteratureValueRole)
     value_role: str | None = None
     value_role_order: tuple[str, ...] = ()
+    value_role_literature: str | None = None
 
     def __post_init__(self):
         """Normalise the data type, back-fill ``display_name``, and trim enumeration values."""

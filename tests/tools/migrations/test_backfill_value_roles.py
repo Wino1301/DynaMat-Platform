@@ -3,7 +3,7 @@
 Pins the contract of the value-role backfill over a synthetic data tree
 shaped like the real one, with a small T-Box of role annotations:
 
-- each of the ten rules gives its role: a "Computed" source Determined; a
+- each of the eleven rules gives its role: a "Computed" source Determined; a
   value on a ``dyn:ShiftSearchRun`` Determined; an "Experimental" gauge
   distance Determined; a citation opening "Derived" Determined, opening
   "Measured" Measured (the word later in a citation does not count),
@@ -61,6 +61,9 @@ dyn:hasWaveSpeed dyn:hasValueRole dyn:MeasuredValue ;
     dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:MeasuredValue dyn:SpecifiedValue ) .
 dyn:hasElasticModulus dyn:hasValueRole dyn:MeasuredValue ;
     dyn:hasValueRoleOrder ( dyn:MeasuredValue dyn:DeterminedValue dyn:SpecifiedValue ) .
+dyn:hasOriginalDiameter dyn:hasValueRole dyn:MeasuredValue ;
+    dyn:hasLiteratureValueRole dyn:SpecifiedValue ;
+    dyn:hasValueRoleOrder ( dyn:MeasuredValue dyn:SpecifiedValue ) .
 dyn:hasMoldTemperature dyn:hasValueRole dyn:SpecifiedValue ;
     dyn:hasValueRoleOrder ( dyn:MeasuredValue dyn:SpecifiedValue ) .
 dyn:hasJCYieldStrength dyn:hasValueRole dyn:DeterminedValue ;
@@ -142,6 +145,12 @@ dyn:Mat_A a dyn:Material ;
     dyn:hasWaveSpeed [ a qudt:QuantityValue ; dc:bibliographicCitation "Derived: sqrt(E/rho) from E and density entries" ; dc:source "User" ; qudt:numericValue "3700.0"^^xsd:double ] ;
     dyn:hasElasticModulus [ a qudt:QuantityValue ; dc:bibliographicCitation "Web search (Google), entered by the operator" ; dc:source "Literature" ; qudt:numericValue "114000.0"^^xsd:double ] .
 
+dyn:Bar_A a dyn:IncidentBar ;
+    dyn:hasOriginalDiameter [ a qudt:QuantityValue ; dc:source "Literature" ; qudt:numericValue "9.525"^^xsd:double ] .
+
+dyn:Shaper_A a dyn:PulseShaperDisc ;
+    dyn:hasOriginalDiameter [ a qudt:QuantityValue ; dc:bibliographicCitation "Lab log 2026-11-04" ; dc:source "User" ; qudt:numericValue "6.35"^^xsd:double ] .
+
 dyn:Batch_A a dyn:Batch ;
     dyn:hasMoldTemperature [ a qudt:QuantityValue ; dc:bibliographicCitation "Program Spec" ; dc:source "User" ; qudt:numericValue "700.0"^^xsd:double ],
         [ a qudt:QuantityValue ; dc:source "Experimental" ; qudt:numericValue "690.0"^^xsd:double ] .
@@ -159,11 +168,11 @@ _TREE = {
 _EXPECTED = {
     -12345.5: ("Determined", "1"),     # Computed shift, labelled node
     0.15: ("Determined", "1"),         # Computed pulse value
-    17.2: ("Measured", "10"),          # gate velocity: the entry role
-    -12000.5: ("Specified", "10"),     # the operator's shift
+    17.2: ("Measured", "11"),          # gate velocity: the entry role
+    -12000.5: ("Specified", "11"),     # the operator's shift
     -12345.25: ("Determined", "2"),    # the chosen run's shift
     -12500.0: ("Specified", "9"),      # the search box
-    59.88: ("Specified", "10"),        # "measured" further in: not rule 5
+    59.88: ("Specified", "11"),        # "measured" further in: not rule 5
     2.0: ("Specified", "6"),           # RelPulse handbook
     2.004: ("Measured", "5"),          # measured CAL step
     1222.5: ("Determined", "3"),       # gauge distance from pulse lags
@@ -172,6 +181,8 @@ _EXPECTED = {
     114000.0: ("Measured", "7"),       # web search
     700.0: ("Specified", "6"),         # Program Spec
     690.0: ("Measured", "8"),          # Experimental reading
+    9.525: ("Specified", "10"),        # a bar's size from a document: nominal
+    6.35: ("Measured", "11"),          # the same property read in the lab
     100.0: ("Specified", "9"),         # bounds corridor
 }
 
@@ -280,6 +291,7 @@ def test_changes_from_todays_read_are_flagged(mig, tbox, tmp_path, capsys):
         ("Specified", "Measured", "5"),      # CAL step reading
         ("Specified", "Measured", "8"),      # Experimental mold temperature
         ("Determined", "Specified", "9"),    # bounds corridor
+        ("Measured", "Specified", "10"),     # nominal size from a document
     ])
     mig.print_report(outcome, [tmp_path], apply=False, list_corrections=True)
     out = capsys.readouterr().out

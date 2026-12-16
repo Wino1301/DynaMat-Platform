@@ -29,8 +29,8 @@ tree: pass the folder explicitly to type them.
 
 Rules
 -----
-An untyped value gets the role of the first rule that applies.  Rules 1,
-9 and 10 are the writers' own rule (``write_role``), so a backfilled
+An untyped value gets the role of the first rule that applies.  Rules 1
+and 9 to 11 are the writers' own rule (``write_role``), so a backfilled
 value reads as if it were written today.  Rules 2 to 8 correct values
 whose ``dc:source`` word says where a value came from but not what it
 is:
@@ -59,13 +59,16 @@ is:
    beside its set point.
 9. A corridor on a property that holds Specified: Specified (a search
    box, a tolerance band).
-10. The property's entry role (``dyn:hasValueRole``).
+10. ``dc:source`` "Literature" on a property with a
+    ``dyn:hasLiteratureValueRole``: that role.  A bar's or a shaper
+    disc's size from a document is nominal, so Specified.
+11. The property's entry role (``dyn:hasValueRole``).
 
 The report lists every value whose new role differs from the role the
 readers give it today (``stored_role``: the source word, else the entry
 role), grouped by rule, property and citation; ``--list-corrections``
 lists each one with its file.  Uncited ``"Literature"`` values take
-rule 10 and are counted apart, for review.
+rule 10 or 11 and are counted apart, for review.
 
 A role the property does not hold (one outside its
 ``dyn:hasValueRoleOrder``) is a conflict.  The value is left untyped and
@@ -147,12 +150,14 @@ from rdflib.term import Node  # noqa: E402
 from dynamat.ontology import turtle_text  # noqa: E402
 from dynamat.ontology.value_roles import (  # noqa: E402
     DETERMINED,
+    LITERATURE_SOURCE,
     MEASURED,
     ROLE_CLASSES,
     ROLES,
     SOURCE_ROLES,
     SPECIFIED,
     entry_role,
+    literature_role,
     role_from,
     role_of_node,
     role_order,
@@ -190,10 +195,11 @@ RULE_SPECIFICATION = "6 citation: specification / handbook / assumed"
 RULE_WEB = "7 citation: web search"
 RULE_EXPERIMENTAL = "8 source Experimental: a reading"
 RULE_CORRIDOR = "9 corridor"
-RULE_ENTRY = "10 entry role"
+RULE_LITERATURE = "10 source Literature: a nominal size"
+RULE_ENTRY = "11 entry role"
 RULES: tuple[str, ...] = (
     RULE_SOURCE, RULE_SEARCH_RUN, RULE_PULSE_LAG_DISTANCE, RULE_DERIVED, RULE_MEASURED,
-    RULE_SPECIFICATION, RULE_WEB, RULE_EXPERIMENTAL, RULE_CORRIDOR, RULE_ENTRY,
+    RULE_SPECIFICATION, RULE_WEB, RULE_EXPERIMENTAL, RULE_CORRIDOR, RULE_LITERATURE, RULE_ENTRY,
 )
 _DERIVED_RE = re.compile(r"^\s*derived\b", re.IGNORECASE)
 # An opening phrase only: the word later in a citation can describe a check.
@@ -220,10 +226,14 @@ class PropertyRoles:
         ``dyn:hasValueRole``: the role of a value entered for it.
     order : tuple of str
         ``dyn:hasValueRoleOrder``: the roles it holds, in read order.
+    literature : str or None
+        ``dyn:hasLiteratureValueRole``: the role of its "Literature"
+        values, where it is not the entry role.
     """
 
     entry: str | None
     order: tuple[str, ...]
+    literature: str | None = None
 
 
 def role_table(ontology_graph: Graph) -> dict[URIRef, PropertyRoles]:
@@ -242,7 +252,8 @@ def role_table(ontology_graph: Graph) -> dict[URIRef, PropertyRoles]:
     props = set(ontology_graph.subjects(_HAS_VALUE_ROLE, None))
     props |= set(ontology_graph.subjects(_HAS_VALUE_ROLE_ORDER, None))
     return {
-        p: PropertyRoles(entry_role(ontology_graph, p), role_order(ontology_graph, p))
+        p: PropertyRoles(entry_role(ontology_graph, p), role_order(ontology_graph, p),
+                         literature_role(ontology_graph, p))
         for p in props if isinstance(p, URIRef)
     }
 
@@ -297,6 +308,8 @@ def decide(
         return MEASURED, RULE_EXPERIMENTAL
     if (node, RDF.type, _BOUNDS) in graph and SPECIFIED in roles.order:
         return SPECIFIED, RULE_CORRIDOR
+    if source == LITERATURE_SOURCE and roles.literature:
+        return roles.literature, RULE_LITERATURE
     return roles.entry, RULE_ENTRY
 
 
@@ -884,7 +897,7 @@ def print_report(
     uncited = Counter((_local(d.predicate), d.role) for d in typed
                       if d.source == "Literature" and not d.citation)
     if uncited:
-        print(f"\n\"Literature\" values without a citation, given their entry role "
+        print(f"\n\"Literature\" values without a citation, given their property's role "
               f"({sum(uncited.values())}):")
         print("  " + ", ".join(f"{prop} {role} {n}" for (prop, role), n in sorted(uncited.items())))
 

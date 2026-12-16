@@ -42,6 +42,7 @@ dyn:hasThickness rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     dyn:hasUnit "unit:MilliM" ;
     rdfs:comment "Disc thickness of the pulse shaper. URI naming convention uses micrometres; storage and form display default to millimetres."@en ;
     dyn:hasValueRole dyn:MeasuredValue ;
+    dyn:hasLiteratureValueRole dyn:SpecifiedValue ;
     dyn:hasValueRoleOrder ( dyn:MeasuredValue dyn:SpecifiedValue ) .
 
 ###  https://dynamat.utep.edu/ontology#hasRiseTime

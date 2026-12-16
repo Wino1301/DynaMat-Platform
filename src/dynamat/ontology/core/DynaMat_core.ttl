@@ -91,7 +91,9 @@ dyn:BoundsQuantityValue rdf:type owl:Class ;
 # velocity read at the laser gate beside the one the incident pulse
 # gives), all about the same quantity.  The property's dyn:hasValueRole
 # names the role of a value entered for it; dyn:hasValueRoleOrder lists
-# the roles it can hold, in the order readers take them.
+# the roles it can hold, in the order readers take them.  Where a value
+# copied from a document is something else than one entered by hand (a
+# bar's nominal size), dyn:hasLiteratureValueRole names its role.
 #
 # The role classes are siblings of qudt:QuantityValue, not subclasses,
 # for the reason dyn:BoundsQuantityValue gives: a subclass would be swept

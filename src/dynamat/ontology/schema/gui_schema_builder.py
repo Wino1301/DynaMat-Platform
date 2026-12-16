@@ -79,7 +79,7 @@ from ..core import NamespaceManager
 from ..query import SPARQLExecutor
 from ..query.binding_helpers import bind_uri, finalize
 from ..qudt import QUDTManager
-from ..value_roles import entry_role, role_order
+from ..value_roles import entry_role, literature_role, role_order
 from .metadata import ClassMetadata, PropertyMetadata, UnitInfo
 
 logger = logging.getLogger(__name__)
@@ -622,6 +622,7 @@ class GUISchemaBuilder:
                 default_value=result.get('defaultValue'),
                 value_role=entry_role(self.sparql.graph, result['property']),
                 value_role_order=role_order(self.sparql.graph, result['property']),
+                value_role_literature=literature_role(self.sparql.graph, result['property']),
             )
             
             # Set measurement property flag and units

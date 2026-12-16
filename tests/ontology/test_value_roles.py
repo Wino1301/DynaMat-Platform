@@ -42,6 +42,7 @@ from dynamat.ontology.value_roles import (
     ROLES,
     SPECIFIED,
     entry_role,
+    literature_role,
     role_class,
     role_of_node,
     role_order,
@@ -62,6 +63,9 @@ _TBOX = """
 dyn:hasOne a owl:ObjectProperty ; dyn:hasValueRole dyn:MeasuredValue .
 dyn:hasMany a owl:ObjectProperty ; dyn:hasValueRole dyn:MeasuredValue ;
     dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:MeasuredValue dyn:SpecifiedValue ) .
+dyn:hasSize a owl:ObjectProperty ; dyn:hasValueRole dyn:MeasuredValue ;
+    dyn:hasLiteratureValueRole dyn:SpecifiedValue ;
+    dyn:hasValueRoleOrder ( dyn:MeasuredValue dyn:SpecifiedValue ) .
 dyn:hasFit a owl:ObjectProperty ; dyn:hasValueRole dyn:DeterminedValue ;
     dyn:hasValueRoleOrder ( dyn:DeterminedValue dyn:SpecifiedValue ) .
 dyn:hasRange a owl:ObjectProperty ; dyn:hasValueRole dyn:DeterminedValue .
@@ -170,6 +174,18 @@ class TestWriteRole:
         assert write_role({'source': "User"}, tbox, DYN.hasMany) == MEASURED
         assert write_role({}, tbox, DYN.hasOne) == MEASURED
 
+    def test_literature_size_is_nominal(self, tbox):
+        """No document measured the lab's own bar: its catalogue size is Specified."""
+        assert literature_role(tbox, DYN.hasSize) == SPECIFIED
+        assert write_role({'source': "Literature"}, tbox, DYN.hasSize) == SPECIFIED
+        for source in ("User", "Experimental", None):
+            assert write_role({'source': source}, tbox, DYN.hasSize) == MEASURED
+        assert write_role({'source': "Literature", 'role': MEASURED}, tbox, DYN.hasSize) == MEASURED
+
+    def test_literature_value_takes_the_entry_role_elsewhere(self, tbox):
+        assert literature_role(tbox, DYN.hasMany) is None
+        assert write_role({'source': "Literature"}, tbox, DYN.hasMany) == MEASURED
+
     def test_nothing_decides(self, tbox):
         assert write_role({}, tbox, DYN.hasNone) is None
         assert write_role({}, None, DYN.hasOne) is None
@@ -214,6 +230,18 @@ class TestShippedOntology:
         outside = sorted(str(p) for p in g.subjects(DYN.hasValueRole, None)
                          if entry_role(g, p) not in role_order(g, p))
         assert outside == []
+
+    def test_literature_role_is_another_role_the_property_holds(self, ontology_manager):
+        g = ontology_manager.graph
+        annotated = set(g.subjects(DYN.hasLiteratureValueRole, None))
+        assert annotated == {DYN.hasOriginalDiameter, DYN.hasOriginalLength, DYN.hasThickness}
+        for prop in annotated:
+            assert literature_role(g, prop) == SPECIFIED
+            assert entry_role(g, prop) == MEASURED
+            assert SPECIFIED in role_order(g, prop)
+
+    def test_handbook_density_stays_measured(self, ontology_manager):
+        assert write_role({'source': "Literature"}, ontology_manager.graph, DYN.hasDensity) == MEASURED
 
     def test_striker_velocity_reads_the_pulse_first(self, ontology_manager):
         g = ontology_manager.graph
