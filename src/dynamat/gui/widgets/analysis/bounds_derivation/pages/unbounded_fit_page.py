@@ -9,7 +9,8 @@ defaults to held), and the bootstrap settings; Run Fit executes the
 box-less LM fit plus the cluster bootstrap in a worker thread.  The
 results land in two tables — fitted θ ± σ, and the corridor proposal
 (center ± k·σ_bootstrap) with per-edge editing — and the fit overlays
-the dataset in the plot pane (table-plot pair idiom).
+the dataset in the plot pane (table-plot pair idiom), both drawn only
+where the fit read them: inside each test's loading window.
 
 Held parameters take their corridor from the predecessor card
 (``carried_over`` provenance) when one exists; otherwise the row is
@@ -251,7 +252,10 @@ class UnboundedFitPage(BaseWizardPage):
 
         # ── Plot pane ──
         self._plot = self._create_plot(layout=plot_layout, label="Fit Overlay")
-        note = QLabel("Solid = observed (rate-coloured) · Dashed = unbounded fit")
+        note = QLabel(
+            "Solid = observed (rate-coloured) · Dashed = unbounded fit · "
+            "loading window only"
+        )
         note.setStyleSheet("color: gray; font-style: italic;")
         plot_layout.addWidget(note)
 
@@ -267,6 +271,10 @@ class UnboundedFitPage(BaseWizardPage):
         Re-entry leaves the user's edits alone — the guard is what makes
         stepping back from Export non-destructive.
 
+        A fit made stale by a new dataset keeps its own tables and plot
+        on screen, marked as such; drawing it over the new data would
+        show a fit that was never made.
+
         See Also
         --------
         PyQt6.QtWidgets.QWizardPage.initializePage : Base behaviour.
@@ -275,7 +283,13 @@ class UnboundedFitPage(BaseWizardPage):
         if not self._defaults_loaded:
             self._load_defaults()
             self._defaults_loaded = True
-        if self.state.has_fit():
+        if self.state.fit_is_stale():
+            self.set_status(
+                "The dataset changed after the last fit - run the fit "
+                "again before advancing.",
+                is_error=True,
+            )
+        elif self.state.has_fit():
             self._render_result()
         else:
             self.set_status(
@@ -572,15 +586,20 @@ class UnboundedFitPage(BaseWizardPage):
             self._seed_spin.value(),
             parent=self,
         )
-        self._worker.finished_ok.connect(self._on_fit_ok)
+        dataset = self.state.dataset
+        self._worker.finished_ok.connect(
+            lambda result, sigma: self._on_fit_ok(result, sigma, dataset)
+        )
         self._worker.finished_error.connect(self._on_fit_error)
         self._worker.status.connect(lambda msg: self.set_status(msg))
         self._worker.start()
 
-    def _on_fit_ok(self, result, sigma) -> None:
+    def _on_fit_ok(self, result, sigma, dataset) -> None:
+        """Stash and show a finished fit, with the *dataset* it ran on."""
         self.hide_progress()
         self._run_btn.setEnabled(True)
         self.state.fit_result = result
+        self.state.fit_dataset = dataset
         self.state.bootstrap_sigma = dict(sigma) if sigma else None
         self.state.n_bootstrap = self._replicates_spin.value()
         self.state.bootstrap_seed = self._seed_spin.value()
@@ -710,11 +729,16 @@ class UnboundedFitPage(BaseWizardPage):
         self._populating = False
 
     def _render_overlay(self) -> None:
-        """Observed curves (rate-coloured) + fitted model (dashed)."""
+        """Observed curves (rate-coloured) + fitted model (dashed).
+
+        Only the points the fit read (``w_point > 0``) are drawn, of both:
+        outside the window the model is an extrapolation nobody asked for,
+        and drawing it there reads as a fit that ignored the window.
+        """
         if self._plot is None:
             return
         result = self.state.fit_result
-        ds = self.state.dataset
+        ds = self.state.fit_dataset
         model = self.state.fit_model
         if result is None or ds is None or model is None or not ds.tests:
             return
@@ -728,18 +752,21 @@ class UnboundedFitPage(BaseWizardPage):
         ctx = context_from_dataset(ds)
         if self._fit_edot_ref:
             ctx = replace(ctx, edot_ref=float(self._fit_edot_ref))
-        tests = ds.tests
+        tests = [t for t in ds.tests if np.any(t.w_point > 0)]
         colors = value_colors([
             float(np.mean(np.abs(t.strain_rate[t.assessment_mask]))) for t in tests
         ])
 
         self._plot.clear()
-        for t, c in zip(tests, colors):
+        # NaN, not a cut: a gate can drop points inside the window too,
+        # and a cut would join the two sides with a line.
+        strains = [np.where(t.w_point > 0, t.strain, np.nan) for t in tests]
+        for t, strain, c in zip(tests, strains, colors):
             self._plot.add_trace(
-                t.strain, t.stress, label=t.test_id, color=c,
+                strain, t.stress, label=t.test_id, color=c,
                 linewidth=1.0, alpha=0.7,
             )
-        for t in tests:
+        for t, strain in zip(tests, strains):
             try:
                 pred = model.stress_np(
                     result.params, t.strain, t.strain_rate, t.T_star, ctx,
@@ -749,7 +776,7 @@ class UnboundedFitPage(BaseWizardPage):
                                t.test_id, e)
                 continue
             self._plot.add_trace(
-                t.strain, pred, color="black",
+                strain, pred, color="black",
                 linewidth=1.0, alpha=0.6, linestyle="--",
             )
         self._plot.set_xlabel("True Strain")
@@ -820,6 +847,14 @@ class UnboundedFitPage(BaseWizardPage):
         if not self.state.has_fit():
             self.show_warning(
                 "No Fit", "Run the unbounded fit before continuing.",
+            )
+            return False
+        if self.state.fit_is_stale():
+            self.show_warning(
+                "Stale Fit",
+                "The dataset changed after the last fit (a new load or an "
+                "Include toggle) - run the fit again so the corridors come "
+                "from the tests and loading window now selected.",
             )
             return False
         model = self.state.fit_model
