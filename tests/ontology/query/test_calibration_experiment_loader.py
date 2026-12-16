@@ -88,6 +88,39 @@ def loader() -> CalibrationExperimentLoader:
 
 
 # ============================================================================
+# resolve_settings
+# ============================================================================
+
+class TestResolveSettings:
+    """Requests that load the same data resolve to equal settings."""
+
+    resolve = staticmethod(CalibrationExperimentLoader.resolve_settings)
+
+    def test_unset_is_the_load_default(self):
+        explicit = self.resolve(
+            "http://x/M", stress_drop_fraction=0.80, min_stress_threshold=0.0,
+            min_strain_threshold=0.0, equilibrium_gated_start=False,
+            batch_uris=[], quality_measurement_criteria={},
+            quality_assessment_criteria={},
+        )
+        assert self.resolve("http://x/M") == explicit
+
+    def test_batch_order_does_not_count(self):
+        assert (self.resolve("http://x/M", batch_uris=["b", "a"])
+                == self.resolve("http://x/M", batch_uris=["a", "b"]))
+
+    @pytest.mark.parametrize("changed", [
+        {"stress_drop_fraction": 0.9}, {"min_stress_threshold": 100.0},
+        {"min_strain_threshold": 0.03}, {"equilibrium_gated_start": True},
+        {"batch_uris": ["a"]}, {"quality_measurement_criteria": {"m": (">=", 0.8)}},
+        {"quality_assessment_criteria": {"a": True}},
+    ])
+    def test_each_setting_counts(self, changed):
+        before, after = self.resolve("http://x/M"), self.resolve("http://x/M", **changed)
+        assert [k for k in before if before[k] != after[k]] == list(changed)
+
+
+# ============================================================================
 # Dataclass contracts
 # ============================================================================
 
