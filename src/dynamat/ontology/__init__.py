@@ -44,7 +44,7 @@ Related Modules
 - :mod:`dynamat.ontology.qudt` — QUDT units / converter (accessed via
   ``from dynamat.ontology.qudt import QUDTManager`` — not re-exported
   here to keep the top-level surface lean)
-- :mod:`dynamat.ontology.consensus` — inverse-variance aggregation of
+- :mod:`dynamat.ontology.consensus` — the median of the tests'
   measured QV values (accessed via
   ``from dynamat.ontology.consensus import ConsensusRunner``)
 - :mod:`dynamat.ontology.types` — canonical cross-cutting TypedDicts

@@ -1,20 +1,18 @@
 """Unit tests for dynamat.ontology.consensus.aggregation.
 
 Pure-math layer of the consensus pipeline (no ontology, no I/O). Tests
-exercise the inverse-variance weighted-mean formula against hand-computed
-expected values, the ``min_tests`` gate, and the input-filtering rules.
+exercise the median aggregator (ruled 2026-12-10) against hand-computed
+values, the ``min_tests`` gate and the input filtering.
 
 Validates that:
-- Equal uncertainties produce the arithmetic mean; the standard error
-  is ``σ/√n`` (the classic SEM result).
-- The consensus uncertainty is the tests' sample standard deviation,
-  floored at the standard error (ruled 2026-10-28: the analysis carries
-  the spread one test shows, not the uncertainty of the mean).
-- Smaller-uncertainty measurements dominate the weighted mean.
-- Entries with non-positive uncertainty are silently skipped before
-  the ``min_tests`` gate evaluates.
-- Below the ``min_tests`` threshold the function returns ``None``
-  rather than producing a low-confidence consensus.
+- The value is the median (odd and even counts); a far outlier does not
+  move it.
+- The uncertainty is the scaled MAD (1.4826 x the median absolute
+  deviation), also with few tests and a far outlier; the median's
+  standard error (1.2533 x SD / sqrt(n)) only when the MAD is zero.
+- Non-finite values are dropped before the ``min_tests`` gate; below it
+  the function returns ``None``.
+- ``test_uris`` keeps the input order of the kept values.
 - ``ConsensusResult`` is a frozen dataclass with a per-instance
   ``test_uris`` default (not a shared mutable).
 """
@@ -26,9 +24,16 @@ import statistics
 import pytest
 
 from dynamat.ontology.consensus.aggregation import (
+    MAD_TO_SD,
+    MEDIAN_SE_FACTOR,
     ConsensusResult,
-    inverse_variance_weighted_mean,
+    median_consensus,
 )
+
+
+def _m(*values):
+    """Measurements ``(value, "t<i>")`` in order."""
+    return [(v, f"t{i}") for i, v in enumerate(values)]
 
 
 # ============================================================================
@@ -78,243 +83,95 @@ class TestConsensusResult:
 
 
 # ============================================================================
-# Numerical correctness — equal uncertainties
+# The value: the median
 # ============================================================================
 
-class TestEqualUncertainties:
-    """When every measurement has the same σ, the weighted mean reduces to
-    the arithmetic mean and the standard error is ``σ / √n``."""
+class TestMedian:
 
-    def test_three_equal_unc_gives_arithmetic_mean(self):
-        result = inverse_variance_weighted_mean(
-            [(10.0, 1.0, "t1"), (20.0, 1.0, "t2"), (30.0, 1.0, "t3")]
-        )
-        assert result is not None
-        assert result.value == pytest.approx(20.0)
+    def test_odd_count(self):
+        assert median_consensus(_m(3.0, 1.0, 2.0)).value == 2.0
 
-    def test_three_equal_unc_standard_error_is_sigma_over_sqrt_n(self):
-        result = inverse_variance_weighted_mean(
-            [(10.0, 2.0, "t1"), (20.0, 2.0, "t2"), (30.0, 2.0, "t3")]
-        )
-        assert result is not None
-        assert result.standard_error == pytest.approx(2.0 / math.sqrt(3))
+    def test_even_count_averages_the_middle_pair(self):
+        assert median_consensus(_m(10.0, 11.0, 12.0, 13.0)).value == 11.5
 
-    def test_n_tests_reflects_valid_count(self):
-        result = inverse_variance_weighted_mean(
-            [(10.0, 1.0, "t1"), (20.0, 1.0, "t2"), (30.0, 1.0, "t3")]
-        )
-        assert result is not None
-        assert result.n_tests == 3
+    def test_far_outlier_does_not_move_it(self):
+        clean = median_consensus(_m(4918.0, 4919.0, 4920.0, 4921.0, 4922.0))
+        dirty = median_consensus(_m(4918.0, 4919.0, 4920.0, 4921.0, 9000.0))
+        assert clean.value == dirty.value == 4920.0
 
-    def test_test_uris_preserved_in_order(self):
-        result = inverse_variance_weighted_mean(
-            [(10.0, 1.0, "t1"), (20.0, 1.0, "t2"), (30.0, 1.0, "t3")]
-        )
-        assert result is not None
-        assert result.test_uris == ["t1", "t2", "t3"]
+    def test_n_tests_and_uris_in_input_order(self):
+        r = median_consensus([(2.0, "b"), (1.0, "a"), (3.0, "c")])
+        assert r.n_tests == 3
+        assert r.test_uris == ["b", "a", "c"]
 
 
 # ============================================================================
-# Numerical correctness — unequal uncertainties (weighting matters)
+# The uncertainty: scaled MAD, floored at the median's standard error
 # ============================================================================
 
-class TestUnequalUncertainties:
-    """Smaller uncertainty → larger weight (1/σ²) → pulls the mean harder."""
+class TestUncertainty:
 
-    def test_small_unc_dominates_mean(self):
-        """One measurement at σ=0.01 alongside two at σ=10 — the precise
-        measurement dominates entirely."""
-        result = inverse_variance_weighted_mean(
-            [(5.0, 0.01, "precise"),
-             (100.0, 10.0, "sloppy1"),
-             (200.0, 10.0, "sloppy2")]
-        )
-        assert result is not None
-        # The precise measurement weight is 10000, sloppy weights are 0.01
-        # each — mean is essentially the precise value
-        assert result.value == pytest.approx(5.0, abs=0.01)
+    def test_constants(self):
+        assert MAD_TO_SD == pytest.approx(1.4826)
+        assert MEDIAN_SE_FACTOR == pytest.approx(math.sqrt(math.pi / 2))
 
-    def test_hand_computed_two_measurements(self):
-        """Three measurements [10±1, 20±2, 30±3]:
-        weights = [1, 0.25, 0.111...]
-        mean = (10·1 + 20·0.25 + 30·0.111) / (1 + 0.25 + 0.111)
-             = (10 + 5 + 3.333) / 1.3611
-             = 13.4694
-        standard error = 1 / √1.3611 = 0.85714
-        uncertainty = sample sd of [10, 20, 30] = 10
-        """
-        result = inverse_variance_weighted_mean(
-            [(10.0, 1.0, "a"), (20.0, 2.0, "b"), (30.0, 3.0, "c")]
-        )
-        assert result is not None
-        # Recompute precisely to avoid rounding artifacts in the docstring
-        weights = [1.0, 1.0 / 4.0, 1.0 / 9.0]
-        values = [10.0, 20.0, 30.0]
-        total_w = sum(weights)
-        expected_mean = sum(w * v for w, v in zip(weights, values)) / total_w
-        expected_unc = 1.0 / math.sqrt(total_w)
-        assert result.value == pytest.approx(expected_mean)
-        assert result.standard_error == pytest.approx(expected_unc)
-        assert result.uncertainty == pytest.approx(10.0)
+    def test_scaled_mad_hand_computed(self):
+        """10, 11, 12, 13: median 11.5, |deviations| 1.5, 0.5, 0.5, 1.5 -> MAD 1.0."""
+        r = median_consensus(_m(10.0, 11.0, 12.0, 13.0))
+        se = MEDIAN_SE_FACTOR * statistics.stdev([10.0, 11.0, 12.0, 13.0]) / 2
+        assert r.standard_error == pytest.approx(se)
+        assert r.uncertainty == pytest.approx(MAD_TO_SD * 1.0)
+        assert r.uncertainty > r.standard_error
+
+    def test_mad_ignores_a_far_outlier_with_many_tests(self):
+        values = [4900.0 + i for i in range(41)] + [9000.0]
+        r = median_consensus(_m(*values))
+        mad = MAD_TO_SD * statistics.median(abs(v - statistics.median(values)) for v in values)
+        assert r.uncertainty == pytest.approx(mad)
+        assert r.uncertainty < statistics.stdev(values) / 10
+
+    def test_few_tests_and_a_far_outlier_keep_the_mad(self):
+        """Four tests at 10, 11, 12, 40: the SD-based standard error (9.1) is not a floor."""
+        r = median_consensus(_m(10.0, 11.0, 12.0, 40.0))
+        assert r.uncertainty == pytest.approx(MAD_TO_SD * 1.0)
+        assert r.standard_error > r.uncertainty
+
+    def test_identical_values_collapse(self):
+        r = median_consensus(_m(5.0, 5.0, 5.0))
+        assert (r.value, r.uncertainty, r.standard_error) == (5.0, 0.0, 0.0)
+
+    def test_zero_mad_falls_back_to_the_standard_error(self):
+        """Most values equal (MAD 0) while the others scatter: the standard error is stated."""
+        r = median_consensus(_m(5.0, 5.0, 5.0, 6.0, 9.0))
+        assert statistics.median(abs(v - 5.0) for v in (5.0, 5.0, 5.0, 6.0, 9.0)) == 0
+        assert r.uncertainty == pytest.approx(r.standard_error) and r.uncertainty > 0
 
 
 # ============================================================================
-# min_tests gate
+# Gate and filtering
 # ============================================================================
 
 class TestMinTestsGate:
 
     def test_below_default_min_returns_none(self):
-        """Default min_tests=3; two measurements is not enough."""
-        result = inverse_variance_weighted_mean(
-            [(10.0, 1.0, "t1"), (20.0, 1.0, "t2")]
-        )
-        assert result is None
+        assert median_consensus(_m(1.0, 2.0)) is None
 
     def test_exactly_at_default_min_returns_result(self):
-        result = inverse_variance_weighted_mean(
-            [(10.0, 1.0, "t1"), (20.0, 1.0, "t2"), (30.0, 1.0, "t3")]
-        )
-        assert result is not None
-        assert result.n_tests == 3
+        assert median_consensus(_m(1.0, 2.0, 3.0)) is not None
 
-    def test_above_default_min_returns_result(self):
-        measurements = [(float(i), 1.0, f"t{i}") for i in range(10)]
-        result = inverse_variance_weighted_mean(measurements)
-        assert result is not None
-        assert result.n_tests == 10
-
-    def test_custom_min_tests_below_default(self):
-        """Lowering min_tests to 1 lets a single measurement through."""
-        result = inverse_variance_weighted_mean(
-            [(42.0, 1.0, "lone")], min_tests=1
-        )
-        assert result is not None
-        assert result.value == pytest.approx(42.0)
-        assert result.n_tests == 1
-        assert result.uncertainty == pytest.approx(1.0)   # its own, no spread
-
-    def test_custom_min_tests_above_count(self):
-        result = inverse_variance_weighted_mean(
-            [(10.0, 1.0, "t1"), (20.0, 1.0, "t2"), (30.0, 1.0, "t3")],
-            min_tests=10,
-        )
-        assert result is None
+    def test_custom_min_tests(self):
+        assert median_consensus(_m(1.0, 2.0), min_tests=2).value == 1.5
+        assert median_consensus(_m(1.0, 2.0, 3.0), min_tests=4) is None
 
     def test_empty_input_returns_none(self):
-        assert inverse_variance_weighted_mean([]) is None
+        assert median_consensus([]) is None
 
-
-# ============================================================================
-# Input filtering (non-positive uncertainty silently dropped)
-# ============================================================================
 
 class TestInputFiltering:
-    """The filter ``u > 0`` runs *before* the ``min_tests`` count, so an
-    apparently-sufficient list can fall below the gate after filtering."""
 
-    def test_zero_uncertainty_dropped(self):
-        """Zero uncertainty (would make 1/σ² infinite) is silently
-        skipped — a measurement with no reported uncertainty can't
-        meaningfully contribute to an inverse-variance weighted mean."""
-        result = inverse_variance_weighted_mean(
-            [(10.0, 0.0, "bad"),
-             (20.0, 1.0, "t1"),
-             (30.0, 1.0, "t2"),
-             (40.0, 1.0, "t3")]
-        )
-        assert result is not None
-        assert result.n_tests == 3
-        assert "bad" not in result.test_uris
-
-    def test_negative_uncertainty_dropped(self):
-        """Negative uncertainty is nonsensical input — silently filtered."""
-        result = inverse_variance_weighted_mean(
-            [(10.0, -1.0, "bad"),
-             (20.0, 1.0, "t1"),
-             (30.0, 1.0, "t2"),
-             (40.0, 1.0, "t3")]
-        )
-        assert result is not None
-        assert result.n_tests == 3
-        assert "bad" not in result.test_uris
+    def test_non_finite_values_dropped(self):
+        r = median_consensus([(1.0, "a"), (math.nan, "b"), (2.0, "c"), (math.inf, "d"), (3.0, "e")])
+        assert (r.n_tests, r.test_uris, r.value) == (3, ["a", "c", "e"], 2.0)
 
     def test_filtering_can_drop_below_min_tests(self):
-        """Three inputs but two have non-positive uncertainty → valid=1,
-        below default min_tests=3 → None."""
-        result = inverse_variance_weighted_mean(
-            [(10.0, 1.0, "t1"),
-             (20.0, 0.0, "bad1"),
-             (30.0, -1.0, "bad2")]
-        )
-        assert result is None
-
-    def test_mean_excludes_filtered_entries(self):
-        """The filtered entry's value must NOT influence the mean."""
-        result = inverse_variance_weighted_mean(
-            [(1000.0, 0.0, "outlier_dropped"),
-             (10.0, 1.0, "t1"),
-             (10.0, 1.0, "t2"),
-             (10.0, 1.0, "t3")]
-        )
-        assert result is not None
-        assert result.value == pytest.approx(10.0)
-
-
-# ============================================================================
-# Cross-cutting invariants (combined uncertainty math, weight monotonicity)
-# ============================================================================
-
-class TestUncertaintyInvariants:
-
-    def test_uncertainty_is_the_spread_not_the_reported_uncertainties(self):
-        """The 10 C350 elastics: each reports ~1.7 m/s, they scatter by
-        ~15 m/s; the consensus carries the scatter."""
-        values = [4926.22, 4928.73, 4922.68, 4931.61, 4928.06,
-                  4944.79, 4945.43, 4967.53, 4950.95, 4960.11]
-        result = inverse_variance_weighted_mean(
-            [(v, 1.7, f"t{i}") for i, v in enumerate(values)]
-        )
-        assert result is not None
-        assert result.uncertainty == pytest.approx(statistics.stdev(values))
-        assert result.uncertainty == pytest.approx(15.49, abs=0.01)
-        assert result.standard_error == pytest.approx(1.7 / math.sqrt(10))
-
-    def test_agreeing_tests_floor_at_the_standard_error(self):
-        """Identical values have no spread; the uncertainty is then the
-        standard error, never zero (a zero reads as "no uncertainty")."""
-        result = inverse_variance_weighted_mean(
-            [(42.0, 1.5, "t1"), (42.0, 1.5, "t2"), (42.0, 1.5, "t3")]
-        )
-        assert result is not None
-        assert result.uncertainty == pytest.approx(1.5 / math.sqrt(3))
-        assert result.uncertainty == result.standard_error
-
-    def test_more_measurements_reduce_standard_error(self):
-        """Adding more equal-σ measurements shrinks the standard error
-        (σ/√n); the spread does not depend on n."""
-        a = inverse_variance_weighted_mean(
-            [(10.0, 1.0, f"t{i}") for i in range(3)]
-        )
-        b = inverse_variance_weighted_mean(
-            [(10.0, 1.0, f"t{i}") for i in range(10)]
-        )
-        assert a is not None and b is not None
-        assert b.standard_error < a.standard_error
-
-    def test_standard_error_never_exceeds_smallest_input_unc(self):
-        """The weighted mean's standard error is bounded above by the
-        smallest contributing σ."""
-        result = inverse_variance_weighted_mean(
-            [(10.0, 0.5, "t1"), (20.0, 2.0, "t2"), (30.0, 5.0, "t3")]
-        )
-        assert result is not None
-        assert result.standard_error <= 0.5
-
-    def test_identical_measurements_collapse_to_value(self):
-        """Three identical (value, σ) inputs: mean = value exactly."""
-        result = inverse_variance_weighted_mean(
-            [(42.0, 1.5, "t1"), (42.0, 1.5, "t2"), (42.0, 1.5, "t3")]
-        )
-        assert result is not None
-        assert result.value == pytest.approx(42.0)
+        assert median_consensus([(1.0, "a"), (math.nan, "b"), (2.0, "c")]) is None

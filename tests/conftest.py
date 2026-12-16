@@ -27,6 +27,10 @@ os.environ.setdefault("DYNAMAT_NO_SYNC", "1")
 # ``dynamat.__main__.main`` must never pull into the checkout under test.
 os.environ.setdefault("DYNAMAT_NO_UPDATE", "1")
 
+# The consensus's test index stays in memory: on disk it would land in the
+# real USER_DATA_ROOT, holding the facts of the tests' tmp trees.
+os.environ.setdefault("DYNAMAT_NO_CONSENSUS_CACHE", "1")
+
 # Render every Qt test headless.  Without this the suite maps real windows
 # on the developer's desktop: a dozen GUI tests call ``show()`` (see
 # ``_close_leftover_windows`` below), so a run flashes windows open and shut

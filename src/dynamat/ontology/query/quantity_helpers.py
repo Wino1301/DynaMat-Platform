@@ -281,10 +281,8 @@ def extract_uncertainty_value(value: Any) -> float | None:
       ``Literal``) — used directly as the uncertainty value.
 
     In both cases the result is filtered to strictly positive — zero,
-    negative, missing, and non-numeric inputs all return ``None``.
-    Positive uncertainty is a precondition for weighted aggregation
-    (see
-    :func:`dynamat.ontology.consensus.aggregation.inverse_variance_weighted_mean`).
+    negative, missing, and non-numeric inputs all return ``None``: a
+    stored zero means nobody stated one, not a perfect measurement.
 
     Parameters
     ----------
