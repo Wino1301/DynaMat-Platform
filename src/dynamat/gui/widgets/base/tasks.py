@@ -1,11 +1,11 @@
-"""Run the shot predictor's slow calls off the GUI thread, one at a time.
+"""Run a page's slow calls off the GUI thread, one at a time.
 
 Role
 ----
-Reading the recorded shots, listing calibration runs and solving take from
-a fraction of a second to a minute.  :class:`TaskRunner` runs such calls on
-a worker thread in the order they were asked for and hands each result back
-on the GUI thread.
+Reading records and solving take from a fraction of a second to a minute.
+:class:`TaskRunner` runs such calls on a worker thread in the order they
+were asked for and hands each result back on the GUI thread.  The shot
+predictor and the Visualize tab each own one.
 
 Ontology Terms
 --------------
@@ -13,14 +13,16 @@ None.
 
 Related Modules
 ---------------
-- :mod:`.shot_predictor_widget` — owns the one runner the pages share.
+- :mod:`dynamat.gui.widgets.analysis.shot_predictor.shot_predictor_widget` —
+  one runner for all its pages.
+- :mod:`dynamat.gui.widgets.visualization.visualization_widget` — reads the
+  checked tests.
 
 Notes
 -----
-**One worker at a time**, so two solves never share a network and the
-record index is never read twice in parallel.  A waiting task is replaced by
-a newer one of the same name: after three quick changes of the striker only
-the last one is read.
+**One worker at a time**, so two tasks never share what they read or solve
+with.  A waiting task is replaced by a newer one of the same name: after
+three quick changes only the last one is read.
 
 **Stopping** is cooperative: a task that loops checks
 :meth:`TaskWorker.isInterruptionRequested` between items.  One solve cannot
@@ -152,7 +154,7 @@ class TaskRunner(QObject):
         self._worker = None
         worker.deleteLater()
         if worker.error is not None:
-            logger.debug("Shot predictor task failed", exc_info=worker.error)
+            logger.debug("Background task failed", exc_info=worker.error)
             self.failed.emit(worker.error)
         else:
             on_done(worker.result)

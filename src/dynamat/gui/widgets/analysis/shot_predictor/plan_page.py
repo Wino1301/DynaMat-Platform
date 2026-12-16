@@ -54,6 +54,7 @@ from PyQt6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+from dynamat.gui.widgets.base.tasks import TaskRunner
 from dynamat.gui.widgets.plotting import TraceSpec
 from dynamat.mechanical.shpb.planning import (
     LaunchCurve, LaunchHistory, MissingCatalogValue, PulseRamps, RecordedShot,
@@ -69,7 +70,6 @@ from .display import (
 )
 from .material_bar import FlowChoice
 from .plots import TABLE_AND_PLOTS, PlotTabs, shot_color
-from .tasks import TaskRunner
 
 
 @dataclass(frozen=True)
