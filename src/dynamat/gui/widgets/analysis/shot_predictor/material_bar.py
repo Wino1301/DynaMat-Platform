@@ -35,6 +35,7 @@ from PyQt6.QtWidgets import (
     QCheckBox, QComboBox, QGridLayout, QLabel, QSizePolicy, QWidget,
 )
 
+from dynamat.gui.widgets.base.tasks import TaskRunner
 from dynamat.mechanical.shpb.planning import CatalogPowerLaw, flow_stress, power_laws
 from dynamat.ontology.query import CalibrationBrowseQueries
 
@@ -42,7 +43,6 @@ from ..strength_model_calibration.state._run_folder_loader import (
     network_checkpoint,
 )
 from .display import describe_error, fill_combo, instance_items
-from .tasks import TaskRunner
 
 if TYPE_CHECKING:
     from dynamat.models.calibration.pinn.forward.inputs import MaterialProperties

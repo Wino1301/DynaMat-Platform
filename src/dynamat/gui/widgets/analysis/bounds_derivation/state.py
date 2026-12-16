@@ -54,6 +54,10 @@ class BoundsState(CalibrationState):
         ``{param: sigma}`` from the cluster bootstrap — the sigma the
         corridor proposal is authored from (the Jacobian sigma on
         ``fit_result`` is degenerate on SHPB data).
+    fit_dataset : CalibrationDataset or None
+        The dataset the fit ran on.  A new load or an Include toggle
+        replaces :attr:`dataset`, and the fit is then stale
+        (:meth:`fit_is_stale`).
     n_bootstrap, bootstrap_seed : int
         Replicate settings actually used, recorded on the JSON record.
     sigma_multiplier : float
@@ -88,6 +92,7 @@ class BoundsState(CalibrationState):
     fit_result: Any = None
     fit_model: Any = None
     bootstrap_sigma: dict | None = None
+    fit_dataset: Any = None
     n_bootstrap: int = 50
     bootstrap_seed: int = 0
     sigma_multiplier: float = 2.0
@@ -107,3 +112,7 @@ class BoundsState(CalibrationState):
     def has_fit(self) -> bool:
         """Whether the unbounded fit has produced a result."""
         return self.fit_result is not None
+
+    def fit_is_stale(self) -> bool:
+        """Whether the fit ran on a dataset that has since been replaced."""
+        return self.has_fit() and self.fit_dataset is not self.dataset

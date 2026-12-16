@@ -35,6 +35,9 @@ Validates that:
 - ``has_unexported_run`` is ``True`` only for a run trained this
   session that has not been exported — the condition the wizard's
   exit guard fires on.
+- ``settings_changed_since_load`` names the Page 1 settings the loaded
+  dataset was not built with, and nothing when they agree, when no
+  dataset is loaded or when the dataset does not say.
 """
 
 from __future__ import annotations
@@ -52,6 +55,53 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
     CalibrationState,
 )
+
+
+# ============================================================================
+# settings_changed_since_load
+# ============================================================================
+
+class TestSettingsChangedSinceLoad:
+
+    @staticmethod
+    def _loaded_state(**config):
+        from dynamat.ontology.query import CalibrationExperimentLoader
+
+        s = CalibrationState()
+        s.material_uri = f"{DYN_NS}Ti6Al4V_G5"
+        s.calibration_config_form_data = {f"{DYN_NS}{k}": v for k, v in config.items()}
+        s.dataset = SimpleNamespace(
+            load_settings=CalibrationExperimentLoader.resolve_settings(**s.dataset_request()))
+        return s
+
+    def test_current_after_a_load(self):
+        assert self._loaded_state(hasStressDropFraction=0.9).settings_changed_since_load() == {}
+
+    def test_window_edit_is_named_with_both_values(self):
+        s = self._loaded_state()
+        s.calibration_config_form_data = {
+            f"{DYN_NS}hasStressDropFraction": 0.9, f"{DYN_NS}hasMinStrainThreshold": 0.03}
+        assert s.settings_changed_since_load() == {
+            "stress_drop_fraction": (0.8, 0.9), "min_strain_threshold": (0.0, 0.03)}
+
+    def test_changed_back_is_current(self):
+        s = self._loaded_state(hasStressDropFraction=0.9)
+        s.calibration_config_form_data = {f"{DYN_NS}hasStressDropFraction": 0.95}
+        assert s.settings_changed_since_load()
+        s.calibration_config_form_data = {f"{DYN_NS}hasStressDropFraction": 0.9}
+        assert s.settings_changed_since_load() == {}
+
+    def test_material_and_filters_count(self):
+        s = self._loaded_state()
+        s.material_uri = f"{DYN_NS}SS316"
+        s.batch_uris = [f"{DYN_NS}Batch_1"]
+        assert set(s.settings_changed_since_load()) == {"material_uri", "batch_uris"}
+
+    def test_nothing_to_compare(self):
+        s = CalibrationState()
+        assert s.settings_changed_since_load() == {}
+        s.dataset = SimpleNamespace(load_settings=None)
+        assert s.settings_changed_since_load() == {}
 
 
 # ============================================================================

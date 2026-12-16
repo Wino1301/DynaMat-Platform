@@ -183,6 +183,7 @@ class BoundsDerivationWizard(QWizard):
             ("stress_drop_fraction", "hasStressDropFraction"),
             ("min_stress_threshold", "hasMinStressThreshold"),
             ("min_strain_threshold", "hasMinStrainThreshold"),
+            ("equilibrium_gated_start", "hasEquilibriumGatedStart"),
         ):
             if window.get(key) is not None:
                 cfg[f"{_DYN}{prop}"] = window[key]

@@ -1,4 +1,4 @@
-"""Tests for dynamat.gui.widgets.analysis.shot_predictor.tasks."""
+"""Tests for dynamat.gui.widgets.base.tasks."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import threading
 
 import pytest
 
-from dynamat.gui.widgets.analysis.shot_predictor.tasks import TaskRunner
+from dynamat.gui.widgets.base.tasks import TaskRunner
 
 
 @pytest.fixture
