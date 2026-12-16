@@ -14,7 +14,9 @@ overlay against time, and a specimen's experimental and simulated stress-strain
 curves overlay on one axis (sim drawn dashed). A "Show uncertainty" toggle
 shades each experiment series' relative standard uncertainty (from the saved
 test TTL) as a `y +/- |y|*u` ribbon, and an "Aggregate" action reduces a
-material's repeats to a median + spread band via `dynamat.analysis`. "Export
+material's repeats to a median + spread band via `dynamat.analysis`. "Color by"
+colors the curves by a value that differs between the selected tests (strain
+rate, striker velocity, material, batch, ...) instead of one color each. "Export
 Data" writes the curves in view to a CSV file (see the plotting README). The
 platform's existing plotting stack does the rendering and settings dialog, so
 this widget is mostly orchestration: discovery, file load, the X/Y selectors,
@@ -37,6 +39,7 @@ Classes:
 Functions:
 - `discover_tests(...)` — walk the specimen roots, group each specimen's data files into a `TestFiles`
 - `load_source(...)` — read one file into a `PlotDataSource` (DataFrame + resolved column metadata)
+- `data_source.test_values(test, om)` — what a test's curves can be colored by: the values of its test and specimen records and of its processed curve
 
 ## Usage
 
@@ -58,7 +61,8 @@ from dynamat.gui.widgets.visualization import VisualizationWidget
   - `dynamat.analysis` — `aggregate_by_interp`, `gating_mask` for the aggregate overlay
   - `dynamat.config` — `specimen_roots()` discovery roots
   - `dynamat.mechanical.shpb.io.series_config` — series metadata for SHPB columns
-  - `dynamat.gui.widgets.plotting` — the rendering stack + settings dialog
+  - `dynamat.ontology.query.comparison_fields` — which values the tests can be colored by
+  - `dynamat.gui.widgets.plotting` — the rendering stack + settings dialog, the "Color by" selector, colors and key
 - **Downstream** (what imports this package):
   - `dynamat.gui.main_window` — wires `VisualizationWidget` into the `visualize` activity
   - `dynamat.gui.widgets.analysis.strength_model_calibration` (evaluation / jcfit-summary / aggregate-overlay pages) — reuse `aggregate_dialog.AggregateConfig`
@@ -69,6 +73,8 @@ from dynamat.gui.widgets.visualization import VisualizationWidget
 - **Simulation uses base series-type names.** Sim curves key on the ontology's *base* column names (`true_stress`), not the SHPB-specific suffixed ones (`true_stress_1w`), so a sim and an experiment column line up on one axis.
 - **Single-source load, list-of-sources state.** `load_source` deliberately loads one file per call; the widget keeps a `list[PlotDataSource]` so multi-file overlay is purely additive — load more, iterate the same list.
 - **Processed sources stop at the response end (2026-12-10).**  `load_source(test, "processed", ...)` keeps the rows before the test's `dyn:hasResponseEndIndex` (read from the test TTL with `mechanical.shpb.io.response_end`); raw sources are never cut.  That per-test end replaced the aggregate dialog's global "Max rows / run" (`AggregateConfig.max_points`), one count for every test, which cut the unloading tail badly when the tests differ in length.
+- **A color value belongs to the test, not to the file (2026-12-15).**  A specimen's raw, processed and simulated curves share one color; simulations stay dashed, and with several Y columns checked the line style tells the columns apart.  An opened file has no record, so it is gray ("not recorded") beside others and offers no values alone.  The strain rate, peak stress and maximum strain are those of the loading window with the calibration loader's default settings (`CalibrationExperimentLoader.detect_loading_window`), so they equal the calibration Dataset page's unless that run sets limits of its own.  Above 8 curves the plot's own legend is left out in this mode (it would cover them, and shared colors cannot name a curve).  The aggregate view keeps its own color per material.
+- **A test's record is parsed once per load.**  `_read_record` keeps the last few parsed TTLs by path, time stamp and size: the uncertainty, the response end and the color values all read the same file.
 - **`aggregate_dialog` is shared.** `AggregateConfig` / `AggregateSettingsDialog` are reused by the calibration wizard's overlay pages, not just this tab — change their shape with that consumer in mind.
 
 ## See Also

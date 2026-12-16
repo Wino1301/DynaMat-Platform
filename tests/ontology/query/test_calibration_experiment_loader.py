@@ -1,7 +1,7 @@
 """Unit tests for dynamat.ontology.query.calibration_experiment_loader.
 
 Targets the pure-logic surface — dataclass contracts, the static
-``_detect_loading_window`` numpy helper, the ``_OPS`` comparison
+``detect_loading_window`` numpy helper, the ``_OPS`` comparison
 dispatch, ``_resolve_uri`` URI delegation, and ``_apply_quality_gate``
 gate evaluation (with DQV query helpers monkeypatched to isolated stubs).
 
@@ -25,7 +25,7 @@ Validates that:
   the correct semantics.
 - ``_resolve_uri`` delegates to ``NamespaceManager.resolve_prefixed_uri``
   and returns a string.
-- ``_detect_loading_window`` follows the documented contract: start at
+- ``detect_loading_window`` follows the documented contract: start at
   first non-negative time index, end where stress drops below threshold
   past the peak, falls back to full range on edge cases.
 - ``_apply_quality_gate`` short-circuits on empty criteria, normalizes
@@ -423,6 +423,33 @@ class TestWithExclusions:
         assert src.strain_range == (0.0, 0.5)
         assert all(not e.excluded_by_user for e in src.manifest)
 
+    def test_remembers_what_was_loaded(self):
+        src = self._dataset()
+        assert src.as_loaded is src
+        once = src.with_exclusions(["http://x/T1"])
+        assert once.as_loaded is src
+        assert once.with_exclusions(["http://x/T2"]).as_loaded is src
+
+    def test_rebind_reaches_the_load_behind_it(self, monkeypatch):
+        """Re-checking a test after a model change must keep the new model."""
+        from types import SimpleNamespace
+        loader = CalibrationExperimentLoader.__new__(CalibrationExperimentLoader)
+        model = SimpleNamespace(key="za_fcc", family="zerilli_armstrong")
+        bounds = ParameterBounds(bounds={}, source_uri="http://x/card")
+        for name, value in {
+            "_resolve_uri": "http://x/SS316", "_resolve_model": model,
+            "_resolve_bounds": bounds, "_extract_reference_strain_rate": 0.5,
+            "_extract_surface_tstar_ref": 0.06,
+        }.items():
+            monkeypatch.setattr(loader, name, lambda *a, _v=value, **k: _v)
+
+        thinned = self._dataset().with_exclusions(["http://x/T2"])
+        loader.rebind_model(thinned, "zerilli_armstrong")
+        for ds in (thinned, thinned.as_loaded.with_exclusions([])):
+            assert (ds.model, ds.jc_bounds) == (model, bounds)
+            assert (ds.edot_ref, ds.surface_tstar_ref) == (0.5, 0.06)
+        assert len(thinned.tests) == 1 and len(thinned.as_loaded.tests) == 2
+
     def test_manifest_order_and_length_preserved(self):
         """GUI tables index rows against manifest order — it must hold."""
         src = self._dataset()
@@ -550,7 +577,7 @@ class TestResolveUri:
 
 
 # ============================================================================
-# _detect_loading_window — pure numpy logic
+# detect_loading_window — pure numpy logic
 # ============================================================================
 
 class TestEquilibriumGatedStart:
@@ -617,7 +644,7 @@ class TestEquilibriumGatedStart:
 class TestDetectLoadingWindow:
 
     def test_empty_stress_returns_zero_zero(self):
-        result = CalibrationExperimentLoader._detect_loading_window(
+        result = CalibrationExperimentLoader.detect_loading_window(
             np.array([]), np.array([])
         )
         assert result == (0, 0)
@@ -627,7 +654,7 @@ class TestDetectLoadingWindow:
         time = np.array([-0.3, -0.1, 0.0, 0.1, 0.2, 0.3])
         stress = np.array([10.0, 20.0, 30.0, 40.0, 30.0, 10.0])
         # All-positive after peak — end is fallback (n-1 = 5)
-        result = CalibrationExperimentLoader._detect_loading_window(
+        result = CalibrationExperimentLoader.detect_loading_window(
             stress, time, stress_drop_fraction=0.05,
         )
         # Start = index 2 (first time >= 0)
@@ -636,7 +663,7 @@ class TestDetectLoadingWindow:
     def test_start_zero_when_all_positive_time(self):
         time = np.array([0.0, 0.1, 0.2, 0.3, 0.4])
         stress = np.array([10.0, 20.0, 30.0, 25.0, 20.0])
-        result = CalibrationExperimentLoader._detect_loading_window(
+        result = CalibrationExperimentLoader.detect_loading_window(
             stress, time, stress_drop_fraction=0.95,
         )
         assert result[0] == 0
@@ -647,7 +674,7 @@ class TestDetectLoadingWindow:
         # Peak at idx 5 (value 100); drops below 80% (=80) at idx 8 (=70)
         stress = np.array([10, 30, 50, 70, 90, 100, 95, 85, 70, 50, 30],
                           dtype=float)
-        result = CalibrationExperimentLoader._detect_loading_window(
+        result = CalibrationExperimentLoader.detect_loading_window(
             stress, time, stress_drop_fraction=0.80,
         )
         # End = idx 8 - 1 = 7 (one before the drop)
@@ -658,7 +685,7 @@ class TestDetectLoadingWindow:
         time = np.linspace(0, 1.0, 5)
         # Stress only rises
         stress = np.array([10.0, 20.0, 30.0, 40.0, 50.0])
-        result = CalibrationExperimentLoader._detect_loading_window(
+        result = CalibrationExperimentLoader.detect_loading_window(
             stress, time, stress_drop_fraction=0.80,
         )
         assert result == (0, 4)
@@ -668,7 +695,7 @@ class TestDetectLoadingWindow:
         time = np.linspace(0, 1.0, 4)
         # Peak at idx 2 (=100); idx 3 is below threshold (=10)
         stress = np.array([10.0, 50.0, 100.0, 10.0])
-        result = CalibrationExperimentLoader._detect_loading_window(
+        result = CalibrationExperimentLoader.detect_loading_window(
             stress, time, stress_drop_fraction=0.80,
         )
         # Drop at j=3; j-1=2 == peak → end stays at 2
@@ -680,7 +707,7 @@ class TestDetectLoadingWindow:
         stress = np.array([10.0, 50.0, 100.0, 90.0, 80.0, 70.0])
         # Drop fraction 0.95 → threshold = 95
         # Forward from peak (idx 2): idx 3 = 90 < 95 → end = max(3-1, 2) = 2
-        result = CalibrationExperimentLoader._detect_loading_window(
+        result = CalibrationExperimentLoader.detect_loading_window(
             stress, time, stress_drop_fraction=0.95,
         )
         assert result == (0, 2)
@@ -697,7 +724,7 @@ class TestDetectLoadingWindow:
         time = np.array([-0.3, -0.2, -0.1, 0.0, 0.1])
         # Peak at idx 0 (pre-trigger); drop at idx 1.
         # Naive end would be max(0, 0) = 0, start = 3 → 0 < 3 → fallback
-        result = CalibrationExperimentLoader._detect_loading_window(
+        result = CalibrationExperimentLoader.detect_loading_window(
             stress, time, stress_drop_fraction=0.80,
         )
         assert result == (3, 4)  # start = first nonneg, end = n-1 fallback
@@ -709,7 +736,7 @@ class TestDetectLoadingWindow:
         # Default 0.80 → threshold = 80
         # Forward from peak (idx 2): idx 3 = 90 (>= 80) → continue;
         # idx 4 = 70 < 80 → end = max(4-1, 2) = 3
-        result = CalibrationExperimentLoader._detect_loading_window(stress, time)
+        result = CalibrationExperimentLoader.detect_loading_window(stress, time)
         assert result == (0, 3)
 
 
@@ -1066,6 +1093,7 @@ class TestExtractSurfaceTstarRef:
         )
         ds = SimpleNamespace(material_uri=_TS_DYN + "SS316", material_name="SS316",
                              surface_tstar_ref=0.10)
+        ds.as_loaded = ds
         loader.rebind_model(ds, "zerilli_armstrong")
         assert ds.surface_tstar_ref == pytest.approx(0.06)
 

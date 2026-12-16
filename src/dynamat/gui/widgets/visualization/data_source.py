@@ -18,6 +18,10 @@ set on the SHPB alignment page; 2026-12-10): the file keeps the whole
 segment, the plots show the response the analysis kept.  Raw files are
 the recording and are never cut.
 
+:func:`test_values` reads what the curves of a test can be colored by
+(:mod:`dynamat.ontology.query.comparison_fields`): the values of its test
+and specimen records and of its processed curve.
+
 The data model is deliberately a *single* loaded source per call, but the
 Visualize widget keeps a ``list[PlotDataSource]``: the multi-file step
 (overlaying several experiments) is then purely additive — it loads more
@@ -31,7 +35,8 @@ which resolves each CSV/parquet column name (``dyn:hasDefaultColumnName``,
 with ``{analysis_method}`` expanded to ``_1w`` / ``_3w`` variants) to its
 ``series_type`` URI, ``unit`` URI, ``quantity_kind`` URI, and
 ``legend_name``.  Reads ``dyn:hasResponseEndIndex`` from the test TTL
-(:mod:`dynamat.mechanical.shpb.io.response_end`).
+(:mod:`dynamat.mechanical.shpb.io.response_end`); for a test's values,
+whatever its records hold.
 
 Related Modules
 ---------------
@@ -45,9 +50,11 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import pandas as pd
 from rdflib import Graph, URIRef
 
@@ -57,6 +64,8 @@ from ....mechanical.shpb.io.series_config import (
     get_series_metadata,
     get_simulation_series_metadata,
 )
+from ....ontology.query.calibration_experiment_loader import CalibrationExperimentLoader
+from ....ontology.query.comparison_fields import Record, curve_values, record_values
 
 if TYPE_CHECKING:
     from ....ontology import OntologyManager
@@ -75,6 +84,9 @@ _SIM_GLOB = "*_SimRun_*/processed/*_stress_strain.csv"
 _DYN_NS = "https://dynamat.utep.edu/ontology#"
 _PRED_COLUMN_NAME = URIRef(_DYN_NS + "hasColumnName")
 _PRED_REL_UNCERTAINTY = URIRef("http://qudt.org/schema/qudt/relativeStandardUncertainty")
+# Parsed records kept: those of one test, which are read for its
+# uncertainty, its response end and its values.
+_CACHED_RECORDS = 4
 # The specimen's manufacturing batch, for the batch filter, read from its
 # ``*_specimen.ttl``.
 _PRED_SPECIMEN_BATCH = URIRef(_DYN_NS + "hasSpecimenBatchID")
@@ -155,6 +167,10 @@ class PlotDataSource:
     run_name : str or None
         For ``kind == "simulation"``, the SimRun tag (e.g. ``"SimRun_001"``)
         the curve came from; ``None`` for experiment sources.
+    values : dict
+        What its curves can be colored by; see :func:`test_values`.  The
+        same for every source of a test, simulations included, and empty
+        for an opened file, which has no record.
     """
 
     specimen_id: str
@@ -165,6 +181,7 @@ class PlotDataSource:
     column_meta: dict[str, dict[str, Any]] = field(default_factory=dict)
     run_name: str | None = None
     rel_uncertainty: dict[str, float] = field(default_factory=dict)
+    values: Record = field(default_factory=dict)
 
     @property
     def label(self) -> str:
@@ -397,10 +414,7 @@ def load_source(
     if path is None:
         raise ValueError(f"No {kind} file available for {test.test_id}")
 
-    if path.suffix == ".parquet":
-        df = pd.read_parquet(path)
-    else:
-        df = pd.read_csv(path)
+    df = _read_frame(path)
 
     series_meta = get_series_metadata(ontology_manager)
     column_meta = {col: series_meta[col] for col in df.columns if col in series_meta}
@@ -411,7 +425,7 @@ def load_source(
     rel_unc = load_series_uncertainty(test_ttl)
     if kind == "processed":
         # The response the analysis kept (the file holds the whole segment).
-        df = RE.cut_frame(df, RE.response_end_for_ttl(test_ttl))
+        df = RE.cut_frame(df, RE.read_response_end(_read_record(test_ttl)))
 
     return PlotDataSource(
         specimen_id=test.specimen_id,
@@ -422,6 +436,78 @@ def load_source(
         column_meta=column_meta,
         rel_uncertainty=rel_unc,
     )
+
+
+def test_values(test: TestFiles, ontology_manager: OntologyManager) -> Record:
+    """
+    What the curves of *test* can be colored by.
+
+    The values of its test and specimen records, and the strain rate, peak
+    stress and maximum strain of its processed curve: the columns and the
+    loading window a calibration uses when it sets no limits of its own.
+
+    Parameters
+    ----------
+    test : TestFiles
+        The discovered entry.
+    ontology_manager : OntologyManager
+        Says which properties count, and holds the catalog entries.
+
+    Returns
+    -------
+    dict
+        See :mod:`dynamat.ontology.query.comparison_fields`.  Without the
+        values of a file that is missing or cannot be read.
+    """
+    path = test.processed_parquet or test.processed_csv
+    any_file = path or test.raw_csv
+    # A specimen known from its simulations only: .../{run}/processed/file.csv
+    folder = any_file.parents[1] if any_file else test.sim_csvs[0].parents[2]
+
+    record = _read_record(folder / f"{test.test_id}.ttl")
+    specimen = _read_record(folder / f"{test.specimen_id}_specimen.ttl")
+    values = record_values(ontology_manager, record, _DYN_NS + test.test_id, None)
+    values |= record_values(
+        ontology_manager, specimen, None, _DYN_NS + test.specimen_id.replace("-", "_"))
+    if path is None:
+        return values
+
+    try:
+        frame = RE.cut_frame(_read_frame(path), RE.read_response_end(record))
+    except (ValueError, OSError) as exc:
+        logger.warning("Cannot read the curve values of %s: %s", path, exc)
+        return values
+    loader = CalibrationExperimentLoader
+    time = loader.TIME_COL if loader.TIME_COL in frame else loader.TIME_COL_FALLBACK
+    curve = (loader.STRESS_COL, loader.STRAIN_COL, loader.STRAIN_RATE_COL)
+    if len(frame) and frame.columns.isin([time, *curve]).sum() == 1 + len(curve):
+        stress, strain, rate = (frame[c].to_numpy() for c in curve)
+        start, end = loader.detect_loading_window(stress, frame[time].to_numpy())
+        rows = np.arange(len(frame))
+        values |= curve_values(stress, strain, rate, (rows >= start) & (rows <= end))
+    return values
+
+
+def _read_frame(path: Path) -> pd.DataFrame:
+    return pd.read_parquet(path) if path.suffix == ".parquet" else pd.read_csv(path)
+
+
+def _read_record(path: Path) -> Graph:
+    """The record at *path*; an empty graph when it is missing or unreadable."""
+    if not path.exists():
+        return Graph()
+    stat = path.stat()
+    return _parse_record(path, stat.st_mtime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=_CACHED_RECORDS)
+def _parse_record(path: Path, _mtime_ns: int, _size: int) -> Graph:
+    """Parse *path* once per version of the file."""
+    try:
+        return Graph().parse(path, format="turtle")
+    except Exception as exc:  # the curve is still shown, without what its record adds
+        logger.warning("Cannot read %s: %s", path, exc)
+        return Graph()
 
 
 def load_series_uncertainty(ttl_path: Path) -> dict[str, float]:
@@ -445,14 +531,7 @@ def load_series_uncertainty(ttl_path: Path) -> dict[str, float]:
         absent or unparseable, or for columns without an uncertainty (raw
         signals, windowed intermediates) — those simply have no entry.
     """
-    if not ttl_path.exists():
-        return {}
-    try:
-        graph = Graph().parse(ttl_path, format="turtle")
-    except Exception:  # noqa: BLE001 - uncertainty is a best-effort overlay
-        logger.exception("Failed to read series uncertainty from %s", ttl_path)
-        return {}
-
+    graph = _read_record(ttl_path)
     out: dict[str, float] = {}
     for subject, column in graph.subject_objects(_PRED_COLUMN_NAME):
         unc = next(graph.objects(subject, _PRED_REL_UNCERTAINTY), None)

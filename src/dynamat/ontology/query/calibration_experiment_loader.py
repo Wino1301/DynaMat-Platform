@@ -466,6 +466,20 @@ class CalibrationDataset:
     quality_measurement_criteria: Optional[Dict[str, tuple]] = None
     quality_assessment_criteria: Optional[Dict[str, bool]] = None
 
+    # What :meth:`with_exclusions` thinned this dataset from; read it
+    # through :attr:`as_loaded`.
+    _as_loaded: Optional["CalibrationDataset"] = field(
+        default=None, repr=False, compare=False)
+
+    @property
+    def as_loaded(self) -> "CalibrationDataset":
+        """This dataset before any manual exclusion; itself when there is none.
+
+        It still holds the excluded tests' arrays, so an exclusion can be
+        taken back: ``dataset.as_loaded.with_exclusions(still_excluded)``.
+        """
+        return self if self._as_loaded is None else self._as_loaded
+
     def suggested_input_domain(
         self,
     ) -> Dict[str, Tuple[float, float]]:
@@ -627,11 +641,12 @@ class CalibrationDataset:
         CalibrationDataset
             A new dataset, or ``self`` unchanged when nothing is
             dropped.  ``self`` is never mutated — including its manifest
-            entries — so a caller holding the pristine load result can
-            re-derive from it after every toggle instead of re-reading
-            CSVs.  :class:`TestData` objects are shared by reference:
-            they are read-only to consumers, and copying the arrays
-            would cost megabytes per toggle for no benefit.
+            entries — and stays reachable as :attr:`as_loaded` of the
+            result, so a caller can re-derive from it after every toggle
+            instead of re-reading CSVs.  :class:`TestData` objects are
+            shared by reference: they are read-only to consumers, and
+            copying the arrays would cost megabytes per toggle for no
+            benefit.
 
         Notes
         -----
@@ -681,6 +696,7 @@ class CalibrationDataset:
             strain_range=strain_range,
             strain_rate_range=strain_rate_range,
             T_star_range=T_star_range,
+            _as_loaded=self.as_loaded,
         )
 
 
@@ -1226,7 +1242,10 @@ class CalibrationExperimentLoader:
         Parameters
         ----------
         dataset : CalibrationDataset
-            A dataset previously returned by :meth:`load`.  Mutated in place.
+            A dataset previously returned by :meth:`load`.  Mutated in
+            place, and with it the dataset it was thinned from
+            (:attr:`CalibrationDataset.as_loaded`): taking an exclusion
+            back later must not bring the previous model back.
         model : str
             Constitutive-model family to rebind to (``"johnson_cook"`` /
             ``"zerilli_armstrong"``).  A selector-driven family resolves its
@@ -1282,11 +1301,12 @@ class CalibrationExperimentLoader:
                 resolved_model.key, edot_ref, bounds.source_uri,
             )
 
-        dataset.model = resolved_model
-        dataset.jc_bounds = bounds
-        dataset.edot_ref = edot_ref
-        dataset.surface_tstar_ref = self._extract_surface_tstar_ref(
-            bounds.source_uri)
+        surface_tstar_ref = self._extract_surface_tstar_ref(bounds.source_uri)
+        for ds in (dataset, dataset.as_loaded):
+            ds.model = resolved_model
+            ds.jc_bounds = bounds
+            ds.edot_ref = edot_ref
+            ds.surface_tstar_ref = surface_tstar_ref
         return dataset
 
     # ------------------------------------------------------------------
@@ -1691,7 +1711,7 @@ class CalibrationExperimentLoader:
         return (True, None, metrics, annotations)
 
     @staticmethod
-    def _detect_loading_window(
+    def detect_loading_window(
         stress: np.ndarray,
         time_s: np.ndarray,
         stress_drop_fraction: float = 0.80,
@@ -1757,14 +1777,14 @@ class CalibrationExperimentLoader:
         response_end: Optional[int],
     ) -> Tuple[int, int, int]:
         """
-        :meth:`_detect_loading_window` on the response the operator kept.
+        :meth:`detect_loading_window` on the response the operator kept.
 
         Parameters
         ----------
         stress, time_s : array-like
             The whole processed series (the aligned segment).
         stress_drop_fraction : float
-            As :meth:`_detect_loading_window`.
+            As :meth:`detect_loading_window`.
         response_end : int or None
             ``dyn:hasResponseEndIndex`` (exclusive), ``None`` for the whole
             segment.
@@ -1778,7 +1798,7 @@ class CalibrationExperimentLoader:
         """
         stress = np.asarray(stress)
         n_response = len(stress) if response_end is None else min(int(response_end), len(stress))
-        i_start, i_end = cls._detect_loading_window(
+        i_start, i_end = cls.detect_loading_window(
             stress[:n_response], np.asarray(time_s)[:n_response], stress_drop_fraction,
         )
         return i_start, i_end, n_response
@@ -1801,7 +1821,7 @@ class CalibrationExperimentLoader:
         Parameters
         ----------
         i_start, i_end : int
-            Inclusive bounds from :meth:`_detect_loading_window`.
+            Inclusive bounds from :meth:`detect_loading_window`.
         science_window : tuple of (int, int) or None
             Trust-card window from :meth:`_get_science_window`.  ``None``
             (no trust card) returns *i_start* unchanged.

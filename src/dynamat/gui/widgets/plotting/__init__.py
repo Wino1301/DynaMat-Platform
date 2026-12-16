@@ -78,6 +78,8 @@ from typing import TYPE_CHECKING, Any
 # first attribute access by the ``__getattr__`` hook below.
 _LAZY = {
     "BasePlotWidget": ".base_plot_widget",
+    "ColorByCombo": ".color_by",
+    "ColorByLegend": ".color_by",
     "ColormapLegend": ".colormap_legend",
     "DataSeriesPlotWidget": ".matplotlib_plot_widget",  # back-compat alias
     "DataSeriesWidget": ".data_series_widget",
@@ -87,12 +89,14 @@ _LAZY = {
     "SeriesMetadataResolver": ".series_metadata_resolver",
     "TraceSpec": ".trace_spec",
     "create_plot_widget": ".plot_widget_factory",
+    "field_colors": ".color_by",
     "get_available_backends": ".plot_widget_factory",
     "is_backend_available": ".plot_widget_factory",
     "plot_aggregate_band": ".aggregate_band",
     "plot_residual_overlay": ".residual_overlay",
     "plot_residual_overlay_arrays": ".residual_overlay",
     "residual_csv_path_for": ".residual_overlay",
+    "value_colors": ".color_by",
 }
 
 # Optional symbols — a missing third-party backend resolves to ``None``
@@ -106,6 +110,7 @@ _OPTIONAL = {
 if TYPE_CHECKING:  # pragma: no cover
     from .aggregate_band import plot_aggregate_band
     from .base_plot_widget import BasePlotWidget
+    from .color_by import ColorByCombo, ColorByLegend, field_colors, value_colors
     from .colormap_legend import ColormapLegend
     from .data_series_widget import DataSeriesWidget
     from .matplotlib_plot_widget import DataSeriesPlotWidget, MatplotlibPlotWidget
@@ -139,6 +144,10 @@ __all__ = [
     "DataSeriesWidget",
     "TraceSpec",
     "ColormapLegend",
+    "ColorByCombo",
+    "ColorByLegend",
+    "field_colors",
+    "value_colors",
     "plot_aggregate_band",
     "plot_residual_overlay",
     "plot_residual_overlay_arrays",

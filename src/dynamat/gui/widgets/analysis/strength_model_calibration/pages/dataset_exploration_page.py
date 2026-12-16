@@ -4,19 +4,25 @@ Page 2 of the Strength-Model Calibration Wizard.  Consumes the filter +
 gate state populated by :class:`DQVSetupPage`, calls the data-loader
 worker, and renders the loaded :class:`CalibrationDataset` as a
 horizontal split: Load Data + manifest table on the left, three
-preview tabs on the right (Stress-Strain by Strain Rate, Adiabatic
-Heating Coverage, Loading Windows).  Each preview tab carries a
-:class:`~dynamat.gui.widgets.plotting.ColormapLegend` strip so the
-rate-encoding is visible without inflating the plot title.  Going
-Back to Page 1 preserves all gate / filter selections; clicking Load
-Data re-runs the loader with whatever Page 1 currently holds.
+preview tabs on the right (Stress-Strain, Adiabatic Heating Coverage,
+Loading Windows).  Going Back to Page 1 preserves all gate / filter
+selections; clicking Load Data re-runs the loader with whatever Page 1
+currently holds.
+
+The curves are colored by strain rate, or by any other value the "Color
+by" selector above the tabs offers: those that differ between the loaded
+tests, from the curves and from their test and specimen records
+(:mod:`dynamat.ontology.query.comparison_fields`).  Each tab carries the
+key (:class:`~dynamat.gui.widgets.plotting.ColorByLegend`).  Values of a
+curve, the strain rate included, are taken over the test's assessment
+window, so the colors follow the table's Strain Rate column; until
+2026-12-15 they averaged the unloading in as well.
 
 Selecting a manifest row highlights that test across all three
 preview tabs — the selected curve is drawn last at full opacity and
-every other test dims to :data:`_DIM_ALPHA` while keeping its
-strain-rate colour, so the colormap legend stays meaningful during
-inspection.  This mirrors the table-plot pair idiom established on
-Page 6 (:mod:`.residual_overlay_page`), except the plot keeps the
+every other test dims to :data:`_DIM_ALPHA` while keeping its color, so
+the key stays meaningful during inspection.  This mirrors the table-plot
+pair idiom established on Page 6 (:mod:`.residual_overlay_page`), except the plot keeps the
 full population rather than re-rendering a single test.
 
 The manifest's Include column is a checkbox: unchecking a row drops
@@ -27,7 +33,8 @@ Toggling re-derives ``state.dataset`` from the pristine load through
 :meth:`CalibrationDataset.with_exclusions`, so the normalisation
 ranges follow the surviving tests and every downstream page sees only
 the kept set.  Gate-excluded rows are locked: their arrays were never
-loaded, and overturning a gate belongs on Page 1.  The resulting URI
+loaded, and overturning a gate belongs on Page 1.  So is every row while
+a saved run is browsed (view mode).  The resulting URI
 set is recorded as ``dyn:hasExcludedTest`` and replayed on
 Load / Fork / Continue.
 
@@ -60,13 +67,20 @@ import logging
 
 from PyQt6.QtWidgets import (
     QVBoxLayout, QLabel, QPushButton,
-    QTableWidget, QTableWidgetItem,
+    QHBoxLayout, QTableWidget, QTableWidgetItem,
     QAbstractItemView, QSplitter, QWidget, QTabWidget,
 )
 from PyQt6.QtCore import Qt
 
 from ....base.base_wizard_page import BaseWizardPage
-from ....plotting import ColormapLegend
+from ......ontology.query.comparison_fields import (
+    MEAN_STRAIN_RATE,
+    curve_values,
+    differing_fields,
+    record_values,
+)
+from ....plotting import ColorByCombo, ColorByLegend, field_colors
+from ....plotting.color_by import CATEGORY_COLORS
 from ..constants import DYN_NS
 from ..workers.data_loader_worker import DataLoaderWorker
 
@@ -77,7 +91,7 @@ logger = logging.getLogger(__name__)
 # per-plot base linewidth / alpha.
 _HIGHLIGHT_LINEWIDTH = 2.5   # selected test — thick enough to read over the population
 _DIM_LINEWIDTH = 0.8         # every other test
-_DIM_ALPHA = 0.20            # low enough to recede, high enough to keep the rate colour legible
+_DIM_ALPHA = 0.20            # low enough to recede, high enough to keep the color legible
 _DIM_GRAY_ALPHA = 0.12       # excluded preamble / tail on a dimmed test (Loading Windows tab)
 
 # Manifest column carrying the Include checkbox.  Toggling it drops the
@@ -119,15 +133,11 @@ class DatasetExplorationPage(BaseWizardPage):
         # ``state.dataset`` so the plots can never disagree with the
         # manifest rows the user is clicking.  Equal to ``state.dataset``
         # — the *derived* dataset, with the user's exclusions applied.
+        # Its ``as_loaded`` is the pristine load every toggle re-derives
+        # from: the dataset carries it, so it can be neither lost nor
+        # another load's when the page is re-entered or the launcher
+        # swaps in a past run.
         self._rendered_dataset = None
-        # Pristine loader output, before any manual exclusion.  Every
-        # checkbox toggle re-derives ``state.dataset`` from this rather
-        # than from the previously derived one, which is what makes
-        # re-checking a test possible: the derived dataset no longer
-        # carries the dropped test's arrays, this one still does.  Also
-        # the authority on which rows are checkable at all — a row whose
-        # test is missing here failed a gate and cannot be re-admitted.
-        self._full_dataset = None
         # ``test_id`` of the manifest row currently selected, or None.
         # Consumed by :meth:`_render_plots` to pick per-trace styling.
         self._highlight_test_id: str | None = None
@@ -138,9 +148,12 @@ class DatasetExplorationPage(BaseWizardPage):
         # Three preview plots keyed by purpose; populated by
         # :meth:`_render_plots` once a dataset loads.
         self._plots: dict = {}
-        # Companion :class:`ColormapLegend` for each rate-coded plot —
-        # keyed by the same name as ``self._plots``.
-        self._legends: dict = {}
+        # The key to the colors under each plot, by the same name.
+        self._legends: dict[str, ColorByLegend] = {}
+        # What the curves are colored by, and the tests its values belong
+        # to: every loaded one, so a choice survives the Include toggles.
+        self._color_combo: ColorByCombo | None = None
+        self._color_tests: list[str] = []
         self._worker: DataLoaderWorker | None = None
 
     def _view_mode_protected_buttons(self) -> list[QPushButton]:
@@ -232,22 +245,26 @@ class DatasetExplorationPage(BaseWizardPage):
         rp = QVBoxLayout(right_pane)
         rp.setContentsMargins(0, 0, 0, 0)
 
+        color_row = QHBoxLayout()
+        color_row.addWidget(QLabel("Color by"))
+        self._color_combo = ColorByCombo()
+        self._color_combo.fieldChanged.connect(self._on_color_field_changed)
+        color_row.addWidget(self._color_combo)
+        color_row.addStretch(1)
+        rp.addLayout(color_row)
+
         plot_tabs = QTabWidget()
-        # Each tab is a QWidget that stacks the plot on top of a
-        # :class:`ColormapLegend` (or a captioned one for tab 3 that
-        # also explains the gray/coloured encoding).  Putting the
-        # colormap in a legend widget — instead of in the plot title —
-        # keeps the titles short and gives the user a visible colour
-        # reference.
+        # Each tab stacks the plot on top of the key to its colors; tab
+        # 3's caption also explains the gray segments.
         self._plots["stress_strain"], self._legends["stress_strain"] = self._add_plot_tab(
-            plot_tabs, "Stress-Strain (rate)",
+            plot_tabs, "Stress-Strain",
         )
         self._plots["adiabatic"], self._legends["adiabatic"] = self._add_plot_tab(
             plot_tabs, "Adiabatic Heating",
         )
         self._plots["loading_windows"], self._legends["loading_windows"] = self._add_plot_tab(
             plot_tabs, "Loading Windows",
-            caption="Gray = excluded · Color = used for training",
+            caption="Light gray = excluded · Color = used for training",
         )
         rp.addWidget(plot_tabs, stretch=1)
 
@@ -348,7 +365,6 @@ class DatasetExplorationPage(BaseWizardPage):
         """
         self.hide_progress()
         self._load_btn.setEnabled(True)
-        self._full_dataset = dataset
         derived = dataset.with_exclusions(self.state.excluded_test_uris)
         self.state.dataset = derived
         self._render_dataset(derived)
@@ -381,9 +397,6 @@ class DatasetExplorationPage(BaseWizardPage):
         self._reset_selection()
         self._rendered_dataset = dataset
         self._manifest_cache = list(dataset.manifest)
-        # A row may only be re-checked if the pristine load still holds
-        # its arrays.  Gate-excluded tests never enter that set, which is
-        # what locks them out of manual re-inclusion.
         checkable = self._reinstatable_test_uris()
         self._populating = True
         self._manifest_table.setRowCount(0)
@@ -408,26 +421,26 @@ class DatasetExplorationPage(BaseWizardPage):
         self._populating = False
 
         self._refresh_summary(dataset)
+        self._offer_color_fields(dataset)
         self._render_plots(dataset)
 
     def _reinstatable_test_uris(self) -> set:
-        """URIs the user may still toggle back on.
+        """URIs the user may toggle.
 
-        A manual exclusion is only reversible while the pristine load
-        still carries the test's arrays, so this is exactly the pristine
-        included set.  Everything else — a DQV-gate rejection, a missing
-        CSV, a test outside the batch filter — is locked: those rows are
-        not the operator's call to overturn, and the arrays to reinstate
-        them were never loaded.
+        Exactly the tests the pristine load holds.  Everything else — a
+        DQV-gate rejection, a missing CSV, a test outside the batch
+        filter — is locked: those rows are not the operator's call to
+        overturn, and the arrays to reinstate them were never loaded.
 
         Returns
         -------
         set of str
-            Empty before the first load, which renders every row locked.
+            Empty in view mode: a saved run is shown with the tests it was
+            calibrated on, which its results belong to.
         """
-        if self._full_dataset is None:
+        if self._view_mode_active:
             return set()
-        return {t.test_uri for t in self._full_dataset.tests}
+        return {t.test_uri for t in self._rendered_dataset.as_loaded.tests}
 
     @staticmethod
     def _build_include_item(entry, checkable: bool) -> QTableWidgetItem:
@@ -454,6 +467,11 @@ class DatasetExplorationPage(BaseWizardPage):
         if checkable:
             flags |= Qt.ItemFlag.ItemIsUserCheckable
             item.setToolTip("Uncheck to drop this test from the training set.")
+        elif entry.included or entry.excluded_by_user:
+            item.setToolTip(
+                "A saved run is shown with the tests it was calibrated on. "
+                "Fork it to change them."
+            )
         else:
             item.setForeground(Qt.GlobalColor.red)
             item.setToolTip(
@@ -509,17 +527,15 @@ class DatasetExplorationPage(BaseWizardPage):
         """
         if self._populating or item.column() != _COL_INCLUDE:
             return
-        if self._full_dataset is None:
-            return
         self._apply_exclusions()
 
     def _apply_exclusions(self) -> None:
         """Re-derive ``state.dataset`` from the pristine load + the checkboxes.
 
-        Always re-derives from :attr:`_full_dataset` rather than from
-        the currently rendered dataset, so a re-checked test comes back
-        with its arrays intact and the normalisation ranges land where a
-        fresh load of the same test set would put them.
+        Always re-derives from the pristine load rather than from the
+        currently rendered dataset, so a re-checked test comes back with
+        its arrays intact and the normalisation ranges land where a fresh
+        load of the same test set would put them.
 
         The table is *not* rebuilt: rows keep their order and the reason
         cells are rewritten in place.  Rebuilding mid-edit would reset
@@ -527,8 +543,11 @@ class DatasetExplorationPage(BaseWizardPage):
         """
         excluded = self._collect_excluded_uris()
         self.state.excluded_test_uris = excluded or None
-        derived = self._full_dataset.with_exclusions(excluded)
-        self.state.dataset = derived
+        derived = self._rendered_dataset.as_loaded.with_exclusions(excluded)
+        # A model change that found no bounds dropped the dataset from the
+        # state until the next load; a toggle must not bring it back.
+        if self.state.has_dataset():
+            self.state.dataset = derived
         self._rendered_dataset = derived
         self._manifest_cache = list(derived.manifest)
 
@@ -663,8 +682,8 @@ class DatasetExplorationPage(BaseWizardPage):
         tuple of float
             ``(linewidth, alpha)`` — the base pair when nothing is
             highlighted, thickened at full opacity for the selected
-            test, dimmed otherwise.  Colour is left to the caller so
-            the strain-rate encoding survives dimming.
+            test, dimmed otherwise.  Color is left to the caller so
+            its meaning survives dimming.
         """
         if self._highlight_test_id is None:
             return base_linewidth, base_alpha
@@ -678,7 +697,7 @@ class DatasetExplorationPage(BaseWizardPage):
         name: str,
         caption: str | None = None,
     ) -> tuple:
-        """Build a tab containing a plot stacked on top of a colormap legend.
+        """Build a tab containing a plot stacked on top of the key to its colors.
 
         Parameters
         ----------
@@ -687,9 +706,8 @@ class DatasetExplorationPage(BaseWizardPage):
         name : str
             Tab label.
         caption : str or None, optional
-            Optional leading caption rendered to the left of the
-            strain-rate colormap strip (used on the Loading Windows
-            tab to label the gray/colored encoding).
+            Optional text to the left of the key (used on the Loading
+            Windows tab to explain the gray segments).
 
         Returns
         -------
@@ -702,38 +720,38 @@ class DatasetExplorationPage(BaseWizardPage):
         container_layout.setContentsMargins(2, 2, 2, 2)
         container_layout.setSpacing(4)
         plot = self._create_plot(layout=container_layout, label=name)
-        legend = ColormapLegend(
-            cmap_name="plasma",
-            quantity_label="Strain rate (/s)",
-            value_format="{:.0f}",
-            caption=caption,
-            parent=container,
-        )
+        legend = ColorByLegend(caption=caption, parent=container)
         container_layout.addWidget(legend)
         tabs.addTab(container, name)
         return plot, legend
 
-    @staticmethod
-    def _rate_colors(rates: list[float]) -> list[str]:
-        """Map a list of strain rates to plasma-colormap hex colours.
+    def _offer_color_fields(self, dataset) -> None:
+        """List what the loaded tests can be colored by; strain rate first.
 
-        Uses ``matplotlib.colormaps['plasma']`` (matplotlib is already a
-        hard dependency for the GUI).  When all rates are equal the
-        helper returns the colormap's midpoint for every test rather
-        than dividing by zero.
+        Parameters
+        ----------
+        dataset : CalibrationDataset
+            The rendered dataset.  The pristine load it came from is read
+            instead, so an Include toggle changes neither the list nor a
+            category's color.
         """
-        import numpy as np
-        from matplotlib import colormaps
-        from matplotlib.colors import to_hex
+        tests = dataset.as_loaded.tests
+        self._color_tests = [test.test_uri for test in tests]
+        om = self.ontology_manager
+        records = [
+            record_values(om, om.graph, test.test_uri, test.specimen_uri)
+            | curve_values(test.stress, test.strain, test.strain_rate, test.assessment_mask)
+            for test in tests
+        ]
+        self._color_combo.set_fields(
+            differing_fields(
+                om, records, max_categories=len(CATEGORY_COLORS), always=[MEAN_STRAIN_RATE]),
+            default=MEAN_STRAIN_RATE,
+        )
 
-        if not rates:
-            return []
-        cmap = colormaps['plasma']
-        r_min, r_max = float(min(rates)), float(max(rates))
-        span = r_max - r_min
-        if span < 1e-10:
-            return [to_hex(cmap(0.5))] * len(rates)
-        return [to_hex(cmap((float(r) - r_min) / span)) for r in rates]
+    def _on_color_field_changed(self) -> None:
+        if self._rendered_dataset is not None:
+            self._render_plots(self._rendered_dataset)
 
     def _render_plots(self, dataset) -> None:
         """Populate the three preview tabs from a loaded dataset.
@@ -743,7 +761,9 @@ class DatasetExplorationPage(BaseWizardPage):
         highlight is applied by clearing and re-adding with different
         linewidth / alpha.  Traces are emitted in
         :attr:`_highlight_test_id`-last order because ``add_trace``
-        takes no ``zorder`` — call order is draw order.
+        takes no ``zorder`` — call order is draw order.  A curve is named
+        after its test and the value it is colored by, so a data export
+        carries what the colors stood for.
         """
         import numpy as np
 
@@ -761,9 +781,11 @@ class DatasetExplorationPage(BaseWizardPage):
             if self._highlight_test_id not in {t.test_id for t in tests}:
                 self._highlight_test_id = None
 
-        mean_rates = [float(np.mean(np.abs(t.strain_rate))) for t in tests]
-        colors = self._rate_colors(mean_rates)
-        r_min, r_max = min(mean_rates), max(mean_rates)
+        # A number's scale spans the curves drawn, not every loaded test.
+        field = self._color_combo.field().among(
+            [self._color_tests.index(test.test_uri) for test in tests])
+        colors = field_colors(field)
+        labels = [field.tag(test.test_id, i) for i, test in enumerate(tests)]
 
         # Stable sort on a False/True key: dimmed tests keep their
         # original order and the highlighted one moves to the end.
@@ -772,13 +794,10 @@ class DatasetExplorationPage(BaseWizardPage):
             key=lambda i: tests[i].test_id == self._highlight_test_id,
         )
 
-        # Update colormap legend endpoints — all three tabs use the
-        # same strain-rate encoding so the same range applies.
         for legend in self._legends.values():
-            if legend is not None:
-                legend.set_range(r_min, r_max)
+            legend.show_field(field)
 
-        # 1. Stress-Strain by Strain Rate
+        # 1. Stress-Strain
         p1 = self._plots.get("stress_strain")
         if p1:
             for i in draw_order:
@@ -786,12 +805,12 @@ class DatasetExplorationPage(BaseWizardPage):
                 lw, alpha = self._trace_style(test.test_id, 1.2, 0.85)
                 p1.add_trace(
                     test.strain, test.stress,
-                    label=test.test_id, color=c,
+                    label=labels[i], color=c,
                     linewidth=lw, alpha=alpha,
                 )
             p1.set_xlabel("True Strain")
             p1.set_ylabel("True Stress (MPa)")
-            p1.set_title("Stress-Strain by Strain Rate")
+            p1.set_title(f"Stress-Strain by {field.name}")
             p1.enable_grid()
             p1.refresh()
 
@@ -805,7 +824,7 @@ class DatasetExplorationPage(BaseWizardPage):
                 lw, alpha = self._trace_style(test.test_id, 1.0, 0.85)
                 p2.add_trace(
                     test.strain, test.T_star,
-                    label=test.test_id, color=c,
+                    label=labels[i], color=c,
                     linewidth=lw, alpha=alpha,
                 )
             p2.set_xlabel("True Strain")
@@ -814,8 +833,8 @@ class DatasetExplorationPage(BaseWizardPage):
             p2.enable_grid()
             p2.refresh()
 
-        # 3. Loading Windows — gray/coloured legend lives in the
-        # :class:`ColormapLegend` caption beneath the plot.
+        # 3. Loading Windows — the caption beneath the plot explains
+        # the gray segments.
         p3 = self._plots.get("loading_windows")
         if p3:
             for i in draw_order:
@@ -864,10 +883,10 @@ class DatasetExplorationPage(BaseWizardPage):
                         color="lightgrey", linewidth=0.8, alpha=gray_alpha,
                     )
 
-                # Loading-window slice in the rate-mapped colour
+                # Loading-window slice in the test's color
                 p3.add_trace(
                     strain[i_s : i_e + 1], stress[i_s : i_e + 1],
-                    label=test.test_id, color=c,
+                    label=labels[i], color=c,
                     linewidth=lw, alpha=alpha,
                 )
             p3.set_xlabel("True Strain")
@@ -881,7 +900,6 @@ class DatasetExplorationPage(BaseWizardPage):
         self._reset_selection()
         self._manifest_cache = []
         self._rendered_dataset = None
-        self._full_dataset = None
         if self._manifest_table:
             self._populating = True
             self._manifest_table.setRowCount(0)
@@ -889,6 +907,10 @@ class DatasetExplorationPage(BaseWizardPage):
         if self._summary_label:
             self._summary_label.setText("No data loaded")
             self._summary_label.setStyleSheet("color: gray;")
+        if self._color_combo:
+            self._color_combo.set_fields([])
+        for legend in self._legends.values():
+            legend.show_field(None)
         for plot in self._plots.values():
             if plot:
                 plot.clear()

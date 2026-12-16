@@ -13,13 +13,11 @@ Related Modules
 ---------------
 - :mod:`dynamat.gui.widgets.plotting.aggregate_band` — the sibling
   overlay widget these legends usually accompany
-- :mod:`dynamat.gui.widgets.visualization.visualization_widget` — the
-  Visualize activity that composes both
+- :mod:`dynamat.gui.widgets.plotting.color_by` — ``ColorByLegend``, the
+  subclass for a value the user chooses (Dataset page, Visualize tab)
 
-The widget is consumed by the dataset-exploration page of the
-strength-model calibration wizard today; the SHPB analysis pages and
-future preview screens can reuse it as soon as they introduce
-rate-coded overlays.
+Used directly by the calibration wizard pages whose curves are always
+colored by strain rate.
 
 Public API
 ----------
@@ -44,6 +42,9 @@ class ColormapLegend(QWidget):
         Name of a matplotlib colormap (anything resolvable through
         :mod:`matplotlib.colormaps`).  Used to pre-render the gradient
         pixmap at construction time.
+    cmap_range : tuple of float, default ``(0.0, 1.0)``
+        Part of the colormap the strip shows, when the traces use only
+        that part.
     quantity_label : str, default ``"Value"``
         Short noun + unit shown to the left of the strip, e.g.
         ``"Strain rate (/s)"`` or ``"Temperature (K)"``.  Set to an
@@ -88,6 +89,7 @@ class ColormapLegend(QWidget):
         value_format: str = "{:.0f}",
         caption: str | None = None,
         parent: QWidget | None = None,
+        cmap_range: tuple[float, float] = (0.0, 1.0),
     ) -> None:
         super().__init__(parent)
         self._value_format = value_format
@@ -98,7 +100,7 @@ class ColormapLegend(QWidget):
         self._strip.setFixedHeight(self.GRADIENT_HEIGHT)
         self._strip.setMinimumWidth(120)
         self._strip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._strip.setPixmap(self._make_gradient_pixmap(cmap_name))
+        self._strip.setPixmap(self._make_gradient_pixmap(cmap_name, cmap_range))
         self._strip.setScaledContents(True)
         self._strip.setStyleSheet("border: 1px solid #999;")
 
@@ -112,8 +114,9 @@ class ColormapLegend(QWidget):
         self._caption_label.setStyleSheet("color: gray; font-style: italic;")
         self._caption_label.setVisible(bool(caption))
         layout.addWidget(self._caption_label)
-        if quantity_label:
-            layout.addWidget(QLabel(f"{quantity_label}:"))
+        self._quantity_label = QLabel()
+        self.set_quantity_label(quantity_label)
+        layout.addWidget(self._quantity_label)
         layout.addWidget(self._min_label)
         layout.addWidget(self._strip, stretch=1)
         layout.addWidget(self._max_label)
@@ -123,8 +126,15 @@ class ColormapLegend(QWidget):
         self._caption_label.setText(text or "")
         self._caption_label.setVisible(bool(text))
 
+    def set_quantity_label(self, text: str) -> None:
+        """Update the noun + unit before the strip (hidden when empty)."""
+        self._quantity_label.setText(f"{text}:" if text else "")
+        self._quantity_label.setVisible(bool(text))
+
     @classmethod
-    def _make_gradient_pixmap(cls, cmap_name: str) -> QPixmap:
+    def _make_gradient_pixmap(
+        cls, cmap_name: str, cmap_range: tuple[float, float] = (0.0, 1.0),
+    ) -> QPixmap:
         """Build a horizontal gradient pixmap from a matplotlib colormap.
 
         Sampled at integer pixel positions across the source width;
@@ -139,7 +149,8 @@ class ColormapLegend(QWidget):
         w, h = cls.GRADIENT_WIDTH, cls.GRADIENT_HEIGHT
         img = QImage(w, h, QImage.Format.Format_RGB32)
         for x in range(w):
-            t = x / max(w - 1, 1)
+            first, last = cmap_range
+            t = first + (last - first) * x / max(w - 1, 1)
             r, g, b, _ = cmap(t)
             rgb = QColor.fromRgbF(r, g, b).rgb()
             for y in range(h):

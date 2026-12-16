@@ -24,10 +24,14 @@ Validates that:
   re-enables the Load button.
 - ``_refresh_gate_summary`` omits the count strings whose source dict
   is empty (length-zero count is treated as absent).
-- ``_rate_colors`` (static) returns empty list for empty input,
-  returns the colormap midpoint color for every entry when all rates
-  are equal (degenerate-span guard), and produces distinct colors
-  for varied rates.
+- The curves are colored by strain rate until the user chooses another
+  value; the rate is the table's, over the assessment window, not the
+  mean of the whole file (2026-12-15).
+- The Include boxes stay usable when the page is entered again and for a
+  run swapped in by the launcher; they are locked while a saved run is
+  browsed.
+- A color choice redraws the plots, names the curves and titles the plot;
+  an Include toggle rescales a number but keeps a category's colors.
 - ``_on_load_data`` early-returns with a warning when no material is
   selected.
 - ``_on_data_loaded`` hides progress, re-enables the Load button,
@@ -79,6 +83,7 @@ from PyQt6.QtWidgets import (
     QTableWidget,
     QTableWidgetItem,
 )
+from rdflib import URIRef
 
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages.dataset_exploration_page import (
     DatasetExplorationPage,
@@ -87,6 +92,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.constants import DY
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
     CalibrationState,
 )
+from dynamat.gui.widgets.plotting import ColorByCombo, value_colors
 from dynamat.models.constitutive import ParameterBounds
 # ``TestManifestEntry`` refers to an SHPB physical test, but pytest tries
 # to collect anything named ``Test*`` as a test class.  Aliasing on
@@ -129,6 +135,7 @@ def _seed_manifest_widgets(page):
     page._manifest_table.itemChanged.connect(page._on_include_toggled)
     page._summary_label = QLabel()
     page._selection_label = QLabel()
+    page._color_combo = ColorByCombo()
     # Empty plot dict so _render_plots / _clear_display loops are no-ops.
     page._plots = {}
     page._legends = {}
@@ -196,11 +203,13 @@ def _make_test_data(test_id="T1", rate=1000.0, n=50, test_uri=None):
     return SimpleNamespace(
         test_id=test_id,
         test_uri=test_uri or _uri(test_id),
+        specimen_uri=_uri(f"S_{test_id}"),
         strain=np.linspace(0.0, 0.2, n),
         stress=np.linspace(300.0, 500.0, n),
         strain_rate=np.full(n, rate),
         T_star=np.linspace(0.05, 0.2, n),
         w_point=w_point,
+        assessment_mask=w_point > 0,
         loading_start=5,
         loading_end=n - 6,
     )
@@ -307,34 +316,76 @@ class TestRefreshGateSummary:
 
 
 # ============================================================================
-# _rate_colors (static helper)
+# Color by
 # ============================================================================
 
-class TestRateColors:
+class TestColorBy:
 
-    def test_empty_input_returns_empty(self):
-        assert DatasetExplorationPage._rate_colors([]) == []
+    _MATERIAL = URIRef(f"{DYN_NS}hasMaterial")
 
-    def test_equal_rates_use_midpoint_color(self):
-        # Documented degenerate-span guard: when max-min < 1e-10 every
-        # entry gets the colormap midpoint (avoids div-by-zero).
-        colors = DatasetExplorationPage._rate_colors([100.0, 100.0, 100.0])
-        # All three colors are identical.
-        assert len(colors) == 3
-        assert colors[0] == colors[1] == colors[2]
+    @pytest.fixture
+    def shown(self, page, ontology_manager):
+        """Three tests on screen: T1 and T3 of one material, T2 of another."""
+        triples = [
+            (URIRef(_uri(f"S_{test}")), self._MATERIAL, URIRef(_uri(material)))
+            for test, material in (("T1", "SS316"), ("T2", "A356"), ("T3", "SS316"))
+        ]
+        for triple in triples:
+            ontology_manager.graph.add(triple)
+        page._setup_ui()
+        page._plots = {"stress_strain": MagicMock()}
+        page._on_data_loaded(_make_dataset(
+            [_make_manifest_entry(t) for t in ("T1", "T2", "T3")],
+            tests=[_make_test_data("T1", 500.0), _make_test_data("T2", 1500.0),
+                   _make_test_data("T3", 1000.0)],
+        ))
+        yield page
+        for triple in triples:
+            ontology_manager.graph.remove(triple)
 
-    def test_varied_rates_produce_distinct_colors(self):
-        colors = DatasetExplorationPage._rate_colors([100.0, 1000.0, 5000.0])
-        assert len(colors) == 3
-        # Lowest and highest map to opposite ends of the plasma cmap.
-        assert colors[0] != colors[-1]
+    @staticmethod
+    def _drawn(page):
+        """Color per curve name of the latest redraw."""
+        calls = page._plots["stress_strain"].method_calls
+        last_clear = max(i for i, call in enumerate(calls) if call[0] == "clear")
+        return {c.kwargs["label"]: c.kwargs["color"]
+                for c in calls[last_clear:] if c[0] == "add_trace"}
 
-    def test_returns_hex_strings(self):
-        # to_hex(cmap(...)) produces '#rrggbb' strings.
-        colors = DatasetExplorationPage._rate_colors([100.0, 500.0])
-        for c in colors:
-            assert c.startswith("#")
-            assert len(c) == 7
+    def _choose(self, page, text):
+        page._color_combo.setCurrentIndex(page._color_combo.findText(text))
+
+    def test_strain_rate_first(self, shown):
+        assert shown._color_combo.currentText() == "Mean Strain Rate (/s)"
+        low, high, mid = value_colors([500.0, 1500.0, 1000.0])
+        assert self._drawn(shown) == {"T1, 500 /s": low, "T2, 1500 /s": high, "T3, 1000 /s": mid}
+
+    def test_rate_of_the_window_not_of_the_file(self, shown):
+        # The unloading lies outside the window; its rate would pull the mean down.
+        test = _make_test_data("T1", 2000.0)
+        test.strain_rate[~test.assessment_mask] = 0.0
+        shown._on_data_loaded(_make_dataset([_make_manifest_entry("T1")], tests=[test]))
+        assert list(self._drawn(shown)) == ["T1, 2000 /s"]
+
+    def test_another_value(self, shown):
+        self._choose(shown, "Material")
+        drawn = self._drawn(shown)
+        assert list(drawn) == ["T1, SS316", "T2, A356", "T3, SS316"]
+        assert drawn["T1, SS316"] == drawn["T3, SS316"] != drawn["T2, A356"]
+        shown._plots["stress_strain"].set_title.assert_called_with("Stress-Strain by Material")
+
+    def test_past_run_after_another_load(self, shown):
+        # The pristine load still held is another dataset's.
+        shown._render_dataset(_make_dataset(
+            [_make_manifest_entry("T9")], tests=[_make_test_data("T9", 700.0)]))
+        assert list(self._drawn(shown)) == ["T9, 700 /s"]
+
+    def test_include_toggle(self, shown):
+        self._choose(shown, "Material")
+        before = self._drawn(shown)["T1, SS316"]
+        shown._manifest_table.item(1, 4).setCheckState(Qt.CheckState.Unchecked)
+        assert self._drawn(shown) == {"T1, SS316": before, "T3, SS316": before}
+        self._choose(shown, "Mean Strain Rate (/s)")
+        assert list(self._drawn(shown).values()) == value_colors([500.0, 1000.0])
 
 
 # ============================================================================
@@ -429,7 +480,7 @@ class TestRenderDataset:
                 _make_manifest_entry(test_id="T2", included=False, exclusion_reason="QM below"),
                 _make_manifest_entry(test_id="T3"),
             ],
-            tests=[SimpleNamespace(test_id="T1"), SimpleNamespace(test_id="T3")],
+            tests=[_make_test_data("T1"), _make_test_data("T3")],
         )
         page._render_dataset(dataset)
         assert page._manifest_table.rowCount() == 3
@@ -516,7 +567,7 @@ class TestRenderDataset:
                 _make_manifest_entry(test_id="T2"),
                 _make_manifest_entry(test_id="T3", included=False),
             ],
-            tests=[SimpleNamespace(), SimpleNamespace()],
+            tests=[_make_test_data("T1"), _make_test_data("T2")],
         )
         page._render_dataset(dataset)
         text = page._summary_label.text()
@@ -547,9 +598,8 @@ class TestRenderDataset:
 def _seed_loaded_page(page, monkeypatch, gate_excluded=True):
     """Drive a page through a load of 2 good tests (+1 gate-excluded).
 
-    Goes through ``_on_data_loaded`` rather than ``_render_dataset`` so
-    ``_full_dataset`` is staged the way the real load path stages it —
-    that handle is what makes rows checkable at all.
+    Goes through ``_on_data_loaded`` rather than ``_render_dataset``, the
+    way the real load path does.
     """
     monkeypatch.setattr(page, "_render_plots", lambda ds: None)
     monkeypatch.setattr(page, "hide_progress", lambda: None)
@@ -586,15 +636,14 @@ class TestIncludeCheckboxFlags:
             item = page._manifest_table.item(row, 4)
             assert item.flags() & Qt.ItemFlag.ItemIsUserCheckable
 
-    def test_rows_are_locked_before_any_load(self, page, monkeypatch):
-        """Browsing a saved run offers no pristine arrays to reinstate."""
-        _seed_manifest_widgets(page)
-        monkeypatch.setattr(page, "_render_plots", lambda ds: None)
-        page._render_dataset(
-            _make_dataset([_make_manifest_entry()], tests=[_make_test_data()])
-        )
-        item = page._manifest_table.item(0, 4)
-        assert not (item.flags() & Qt.ItemFlag.ItemIsUserCheckable)
+    def test_rows_are_locked_while_browsing_a_saved_run(self, page, monkeypatch):
+        """Its results belong to the tests it was calibrated on."""
+        page.set_view_mode(True)
+        _seed_loaded_page(page, monkeypatch)
+        items = [page._manifest_table.item(row, 4) for row in range(3)]
+        assert not any(i.flags() & Qt.ItemFlag.ItemIsUserCheckable for i in items)
+        # The reason given is the saved run, except where a gate is to blame.
+        assert ["saved run" in i.toolTip() for i in items] == [True, True, False]
 
 
 class TestIncludeToggle:
@@ -665,6 +714,50 @@ class TestIncludeToggle:
         assert fresh_state.dataset.strain_rate_range == pytest.approx(
             (1000.0, 1000.0)
         )
+
+
+class TestIncludeAfterReentry:
+    """The boxes locked after Back + Next until the next load (2026-12-15)."""
+
+    @staticmethod
+    def _checkable(page):
+        table = page._manifest_table
+        return [bool(table.item(row, 4).flags() & Qt.ItemFlag.ItemIsUserCheckable)
+                for row in range(table.rowCount())]
+
+    def test_back_and_next(self, page, fresh_state, monkeypatch):
+        _seed_loaded_page(page, monkeypatch)
+        _seed_gate_widgets(page)
+        page._initialized = True
+        page._manifest_table.item(1, 4).setCheckState(Qt.CheckState.Unchecked)
+
+        page.initializePage()
+
+        assert self._checkable(page) == [True, True, False]
+        assert page._manifest_table.item(1, 4).checkState() == Qt.CheckState.Unchecked
+        page._manifest_table.item(1, 4).setCheckState(Qt.CheckState.Checked)
+        assert [t.test_id for t in fresh_state.dataset.tests] == ["T1", "T2"]
+
+    def test_another_run_in_the_same_page(self, page, fresh_state, monkeypatch):
+        """A forked run brings its own excluded tests, not the last load's."""
+        _seed_loaded_page(page, monkeypatch)
+        forked = _make_dataset(
+            [_make_manifest_entry("T8"), _make_manifest_entry("T9")],
+            tests=[_make_test_data("T8"), _make_test_data("T9")],
+        ).with_exclusions([_uri("T9")])
+        fresh_state.dataset = forked
+        page._render_dataset(forked)
+        assert self._checkable(page) == [True, True]
+        page._manifest_table.item(1, 4).setCheckState(Qt.CheckState.Checked)
+        assert [t.test_id for t in fresh_state.dataset.tests] == ["T8", "T9"]
+
+    def test_a_dropped_dataset_stays_dropped(self, page, fresh_state, monkeypatch):
+        """The next page drops it when the new model has no bounds."""
+        _seed_loaded_page(page, monkeypatch)
+        fresh_state.dataset = None
+        page._manifest_table.item(1, 4).setCheckState(Qt.CheckState.Unchecked)
+        assert fresh_state.dataset is None
+        assert fresh_state.excluded_test_uris == [_uri("T2")]
 
 
 class TestExclusionsSurviveReload:
@@ -811,20 +904,27 @@ class TestRenderPlotsHighlight:
             "loading_windows": MagicMock(),
         }
         page._legends = {}
+        page._color_combo = ColorByCombo()
         return page._plots
+
+    @staticmethod
+    def _render(page, dataset):
+        page._offer_color_fields(dataset)
+        page._render_plots(dataset)
 
     def test_excluded_selection_clears_highlight(self, page):
         # T_excluded has no entry in dataset.tests — leaving the
         # highlight set would dim every curve with nothing lit.
         self._plots(page)
         page._highlight_test_id = "T_excluded"
-        page._render_plots(_make_dataset([], tests=[_make_test_data("T1")]))
+        self._render(page, _make_dataset([], tests=[_make_test_data("T1")]))
         assert page._highlight_test_id is None
 
     def test_highlighted_test_drawn_last(self, page):
         plots = self._plots(page)
         page._highlight_test_id = "T1"
-        page._render_plots(
+        self._render(
+            page,
             _make_dataset(
                 [],
                 tests=[
@@ -840,19 +940,20 @@ class TestRenderPlotsHighlight:
             call.kwargs.get("label")
             for call in plots["stress_strain"].add_trace.call_args_list
         ]
-        assert labels == ["T2", "T3", "T1"]
+        assert labels == ["T2, 1500 /s", "T3, 3000 /s", "T1, 500 /s"]
 
     def test_dimmed_and_highlighted_widths_differ(self, page):
         plots = self._plots(page)
         page._highlight_test_id = "T2"
-        page._render_plots(
+        self._render(
+            page,
             _make_dataset(
                 [],
                 tests=[_make_test_data("T1", 500.0), _make_test_data("T2", 1500.0)],
             )
         )
         by_label = {
-            call.kwargs["label"]: call.kwargs
+            call.kwargs["label"].split(",")[0]: call.kwargs
             for call in plots["stress_strain"].add_trace.call_args_list
         }
         assert by_label["T2"]["alpha"] == 1.0
@@ -863,14 +964,15 @@ class TestRenderPlotsHighlight:
 
     def test_no_highlight_keeps_original_order_and_base_style(self, page):
         plots = self._plots(page)
-        page._render_plots(
+        self._render(
+            page,
             _make_dataset(
                 [],
                 tests=[_make_test_data("T1", 500.0), _make_test_data("T2", 1500.0)],
             )
         )
         calls = plots["stress_strain"].add_trace.call_args_list
-        assert [c.kwargs["label"] for c in calls] == ["T1", "T2"]
+        assert [c.kwargs["label"] for c in calls] == ["T1, 500 /s", "T2, 1500 /s"]
         assert {c.kwargs["alpha"] for c in calls} == {0.85}
 
 

@@ -5,8 +5,8 @@ Role
 Page 2 of the bounds-derivation wizard.  Direct reuse of the
 calibration wizard's :class:`DatasetExplorationPage` — Load Data,
 manifest table with Include checkboxes, row-highlight, and all three
-rate-coded preview tabs (Stress-Strain, Adiabatic Heating, Loading
-Windows).  The adiabatic and loading-window views earn their place
+preview tabs (Stress-Strain, Adiabatic Heating, Loading Windows) with
+their "Color by" choice.  The adiabatic and loading-window views earn their place
 here too: the T* envelope recorded on the card comes from the same
 in-window data they visualise, and the loading windows show exactly
 which points the unbounded fit will weight.
