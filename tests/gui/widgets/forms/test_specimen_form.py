@@ -98,6 +98,27 @@ def widget(qtbot, specimens_tmp, ontology_manager, silence_messagebox):
 
 
 # ============================================================================
+# Delete
+# ============================================================================
+
+def test_delete_pushes_the_removed_folder(widget, specimens_tmp, monkeypatch):
+    from dynamat.gui.parsers import rdf_core
+
+    folder = specimens_tmp / "DYNML-SS316-9999"
+    folder.mkdir(parents=True)
+    widget.current_specimen_uri = f"{_DYN}DYNML_SS316_9999"
+    widget.form_builder = MagicMock(get_form_data=lambda _w: {})
+    monkeypatch.setattr("dynamat.ontology.query.calibrations_using_tests", lambda *_a: [])
+    monkeypatch.setattr(rdf_core, "safe_delete_path", lambda _p: True)
+    push = MagicMock()
+    monkeypatch.setattr(specimen_form_module, "push_saved_paths", push)
+    widget.delete_specimen()
+    push.assert_called_once_with(
+        widget.main_window, "specimen: delete DYNML-SS316-9999", [folder],
+    )
+
+
+# ============================================================================
 # Pure helpers — _extract_specimen_id
 # ============================================================================
 

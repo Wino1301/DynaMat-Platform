@@ -734,6 +734,9 @@ class SpecimenFormWidget(QWidget):
             return
 
         self.logger.info(f"Deleted specimen folder: {folder}")
+        push_saved_paths(
+            self.main_window, f"specimen: delete {clean_id}", [folder],
+        )
 
         # Clear modified flag so the clear-form step doesn't prompt about
         # unsaved changes for a specimen that no longer exists.

@@ -43,6 +43,7 @@ from ......config import config
 from ......ontology.query import discover_elastic_tests
 from ..constants import DYN_NS
 from ......mechanical.shpb.io import TestTTLLoader
+from .....sync_ui import push_saved_paths
 
 logger = logging.getLogger(__name__)
 
@@ -542,7 +543,10 @@ class SpecimenSelectionPage(SpecimenSelectionPageBase):
                 return
             if not self._confirm_test_delete(test_id or test_dir.name, [test_dir]):
                 return
-            self._do_delete([test_dir], specimen_ttl=None, link_pred=None, test_uri=None)
+            self._do_delete(
+                [test_dir], test_id=test_id or test_dir.name,
+                specimen_ttl=None, link_pred=None, test_uri=None,
+            )
             return
 
         # Specimen SHPB test path.
@@ -579,6 +583,7 @@ class SpecimenSelectionPage(SpecimenSelectionPageBase):
         specimen_ttl = next(iter(specimen_dir.glob("*_specimen.ttl")), None)
         self._do_delete(
             artifacts,
+            test_id=test_id,
             specimen_ttl=specimen_ttl,
             link_pred=f"{DYN_NS}hasSHPBCompressionTest",
             test_uri=test_uri,
@@ -625,8 +630,8 @@ class SpecimenSelectionPage(SpecimenSelectionPageBase):
         )
         return reply == QMessageBox.StandardButton.Yes
 
-    def _do_delete(self, artifacts, specimen_ttl, link_pred, test_uri) -> None:
-        """Delete *artifacts*, strip the specimen back-link, refresh state."""
+    def _do_delete(self, artifacts, test_id, specimen_ttl, link_pred, test_uri) -> None:
+        """Delete *artifacts*, strip the specimen back-link, push, refresh state."""
         from .....parsers import rdf_core
 
         try:
@@ -642,6 +647,12 @@ class SpecimenSelectionPage(SpecimenSelectionPageBase):
             self.logger.error(f"Failed to delete test: {e}", exc_info=True)
             self.show_warning("Delete Failed", f"Failed to delete test:\n\n{e}")
             return
+
+        push_saved_paths(
+            self.get_main_window(),
+            f"shpb test: delete {test_id.replace('-', '_')}",
+            [*artifacts, specimen_ttl] if specimen_ttl is not None else artifacts,
+        )
 
         self.ontology_manager.bump_disk_reload_count()
         # Drop the now-gone link from the in-memory selection so the

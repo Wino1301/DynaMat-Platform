@@ -516,6 +516,10 @@ class FEABatchRunnerWidget(QWidget):
             QMessageBox.critical(self, "Delete Failed", str(exc))
             return
         self._append_log(f"Deleted {choice} and dropped its dyn:hasSimulation link.")
+        push_saved_paths(
+            self.main_window, f"sim: delete {choice}",
+            [folder, specimen_dir / f"{specimen_id}_specimen.ttl"],
+        )
         # The latest sim curve may have changed; re-plot.
         self._plot_specimen(specimen_id)
 
