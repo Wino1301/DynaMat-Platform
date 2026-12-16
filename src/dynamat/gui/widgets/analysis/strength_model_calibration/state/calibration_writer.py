@@ -1023,6 +1023,7 @@ def _build_activity_data(
         "model": getattr(dataset, "model", None),
         "material_uri": state.material_uri or "",
         "test_uris": test_uris,
+        "used_files": dataset.used_files() if hasattr(dataset, "used_files") else {},
         "card_uri": f"dyn:{card_id}",
         "bounds_uri": bounds_uri,
         # Merge form-data + DQV measurement / assessment criteria so

@@ -295,6 +295,22 @@ class TestSurfaceGateScreening:
         assert not any("surface" in w.lower() for w in verdict.warnings)
 
 
+class TestInputFileVersions:
+    """Members that read different versions of a test's file: said, never a blocker."""
+
+    FILE = "https://dynamat.utep.edu/ontology#DYNML_SS316_0001_SHPBTest_processed_csv"
+
+    @pytest.mark.parametrize("last, warned", [("b", True), ("a", False), (None, False)])
+    def test_versions(self, patched_reader, last, warned):
+        files = [((self.FILE, c * 64),) if c else () for c in ("a", "a", last)]
+        runs = [_identity(f"JCPINN_SS316_00{i}", seed=i, used_files=f) for i, f in enumerate(files, 1)]
+        verdict = _check(patched_reader, runs)
+        assert verdict.ok
+        assert [w for w in verdict.warnings if "input files changed" in w] == (
+            ["1 of 1 input files changed between the members' runs: "
+             "they were not all trained on the same curves."] if warned else [])
+
+
 class TestUnreadableRuns:
 
     def test_unreadable_run_blocks_and_names_itself(self, patched_reader):

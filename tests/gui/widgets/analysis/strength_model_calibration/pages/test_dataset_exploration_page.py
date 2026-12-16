@@ -44,6 +44,8 @@ Validates that:
   Included / Reason), formats numeric columns, tints excluded
   rows red, and updates the summary text + color from the
   included/total counts.
+- The summary names processed files that changed after their test was saved,
+  and says in one line whether a reopened run's input files changed since.
 - ``_render_dataset`` resets the table to zero rows before
   inserting (so repeated loads don't accumulate stale entries).
 - ``_clear_display`` resets the manifest, summary label (text +
@@ -98,6 +100,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_s
 )
 from dynamat.gui.widgets.plotting import ColorByCombo, value_colors
 from dynamat.models.constitutive import ParameterBounds
+from dynamat.ontology.payload_checksum import DIFFERS, NOT_RECORDED, RunInputCheck
 # ``TestManifestEntry`` refers to an SHPB physical test, but pytest tries
 # to collect anything named ``Test*`` as a test class.  Aliasing on
 # import dodges the PytestCollectionWarning, same as the loader's own
@@ -216,6 +219,8 @@ def _make_test_data(test_id="T1", rate=1000.0, n=50, test_uri=None):
         assessment_mask=w_point > 0,
         loading_start=5,
         loading_end=n - 6,
+        specimen_id=f"S_{test_id}",
+        file_status=NOT_RECORDED,
     )
 
 
@@ -559,6 +564,24 @@ class TestRenderDataset:
         assert page._manifest_table.item(0, 3).text() == "0.123"
         # Missing entry → em-dash placeholder.
         assert page._manifest_table.item(1, 3).text() == "—"
+
+    def test_summary_says_which_files_changed(self, page, monkeypatch):
+        _seed_manifest_widgets(page)
+        monkeypatch.setattr(page, "_render_plots", lambda ds: None)
+        tests = [_make_test_data("T1"), _make_test_data("T2")]
+        dataset = _make_dataset(
+            manifest_entries=[_make_manifest_entry(test_id=t.test_id) for t in tests], tests=tests)
+        page._render_dataset(dataset)
+        assert page._summary_label.text().count("\n") == 0     # nothing to report
+
+        tests[1].file_status = DIFFERS
+        page.state.input_check = RunInputCheck(recorded=2, changed=(_uri("T1_SHPBTest_processed_csv"),))
+        page._render_dataset(dataset)
+        assert page._summary_label.text().split("\n")[1:] == [
+            "1 processed files changed after their test was saved: S_T2",
+            "1 of 2 input files changed since the saved run: T1",
+        ]
+        assert page._manifest_table.rowCount() == 2     # nothing is dropped
 
     def test_summary_label_counts_included_excluded_total(
         self, page, monkeypatch,

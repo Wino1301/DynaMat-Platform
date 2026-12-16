@@ -42,9 +42,10 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pytest
-from rdflib import Graph, Namespace, URIRef
+from rdflib import Graph, Literal, Namespace, URIRef
 
 from dynamat.models.constitutive import ParameterBounds
+from dynamat.ontology import payload_checksum as PC
 from dynamat.ontology.core import NamespaceManager
 # Aliased imports — source classes start with ``Test`` referring to SHPB
 # physical tests, but pytest tries to collect anything named ``Test*`` as
@@ -1158,6 +1159,60 @@ class TestApplyQualityGateReturnShape:
         assert passed is False
         assert metrics == {"dyn:Metric_X": 0.5}
         assert anns == {"dyn:SomeAnnotation"}
+
+
+class TestInputFiles:
+    """The processed CSVs a dataset was read from, and their checksums (2026-12-15)."""
+
+    NAME = "DYNML_A356_0001_SHPBTest_processed"
+
+    @staticmethod
+    def _dataset():
+        arr = np.array([0.0, 1.0])
+        tests, manifest = [], []
+        for i in (1, 2):
+            ids = dict(test_uri=f"http://x/T{i}", specimen_uri=f"http://x/S{i}",
+                       test_id=f"T{i}", specimen_id=f"S{i}")
+            file = dict(file_uri=f"http://x/F{i}", file_checksum=str(i) * 64)
+            tests.append(SHPBTestData(**ids, **file, time=arr, stress=arr, strain=arr,
+                                      strain_rate=arr, T_star=arr, w_point=arr))
+            manifest.append(SHPBTestManifestEntry(**ids, **file, included=True))
+        return CalibrationDataset(
+            material_uri="http://x/M", material_name="M", tests=tests, manifest=manifest,
+            density=1.0, specific_heat=1.0, melting_point=1.0, T_room=1.0,
+            jc_bounds=ParameterBounds(bounds={}))
+
+    def test_used_tests_only(self):
+        dataset = self._dataset()
+        assert dataset.used_files() == {"http://x/F1": "1" * 64, "http://x/F2": "2" * 64}
+        kept = dataset.with_exclusions(["http://x/T1"])
+        assert kept.used_files() == {"http://x/F2": "2" * 64}
+        assert [row["file_checksum"] for row in kept.manifest_records()] == ["", "2" * 64]
+
+    def test_parse_csv_takes_the_bytes(self):
+        parsed = CalibrationExperimentLoader._parse_csv(b"a, b\r\n1.5,2\r\n3,nan\r\n")
+        assert list(parsed) == ["a", "b"]
+        assert parsed["a"].tolist() == [1.5, 3.0] and np.isnan(parsed["b"][1])
+
+    def test_status_is_confirmed_on_the_record_on_disk(self, loader, tmp_path):
+        """The shared graph keeps the record parsed first in a session; a
+        test analysed again since then must not be reported as changed."""
+        csv = tmp_path / "processed" / f"{self.NAME}.csv"
+        csv.parent.mkdir()
+        csv.write_bytes(b"new")
+        uri, digest = str(PC.DYN[f"{self.NAME}_csv"]), PC.digest_bytes(b"new")
+        assert loader._file_status(csv, uri, digest) == PC.NOT_RECORDED
+
+        PC.write_checksum(loader.om.loader.graph, URIRef(uri), PC.digest_bytes(b"old"))
+        record = Graph()
+        record.add((URIRef(uri), PC.DYN.hasFileName, Literal(csv.name)))
+        PC.write_checksum(record, URIRef(uri), digest)
+        record_path = tmp_path / "DYNML_A356_0001_SHPBTest.ttl"
+        record.serialize(record_path, format="turtle")
+        assert loader._file_status(csv, uri, digest) == PC.SAME
+
+        csv.write_bytes(b"edited since")
+        assert loader._file_status(csv, uri, PC.digest_bytes(b"edited since")) == PC.DIFFERS
 
 
 class TestResolveCsvPathMultiRoot:

@@ -66,6 +66,7 @@ if TYPE_CHECKING:
     from dynamat.models.calibration.pinn.core.training import TrainingResult
     from dynamat.models.calibration.pinn.ensemble.runner import EnsembleResult
     from dynamat.models.constitutive import ConstitutiveModel, ModelContext
+    from dynamat.ontology.payload_checksum import RunInputCheck
     from dynamat.ontology.query.calibration_experiment_loader import CalibrationDataset
 
 
@@ -122,6 +123,9 @@ class CalibrationState:
         ``dyn:CalibrationConfig`` form body keyed by property URI.
         Populated by the auto-built form on Page 1; consumed by the
         writer's ``_write_calibration_config`` at export.
+    input_check : RunInputCheck or None
+        Set when the state comes from a saved run: that run's input files
+        against the ones on disk at the time it was opened.
     selected_bounds_uri : str or None
         Bounds-card pin from Page 1's card selector.  ``None`` (the
         selector's Auto entry, and the default) means automatic
@@ -209,6 +213,7 @@ class CalibrationState:
     selected_bounds_uri: str | None = None
 
     dataset: "CalibrationDataset | None" = None
+    input_check: "RunInputCheck | None" = None
 
     method_uri: str | None = None
     model_family: str = "johnson_cook"

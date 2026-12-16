@@ -303,6 +303,19 @@ class TestRoundTrip:
         assert g.value(cfg, dyn.hasMinStressThreshold) is None
         assert g.value(cfg, dyn.hasEquilibriumGatedStart).toPython() is True
 
+    def test_included_files_are_recorded(self, tmp_path):
+        from rdflib import Graph, URIRef
+
+        from dynamat.ontology.payload_checksum import read_used_files
+
+        folder = self._write(tmp_path, test_manifest=[
+            {"test_uri": "http://x/T0", "included": True, "file_uri": "http://x/F0", "file_checksum": "a" * 64},
+            {"test_uri": "http://x/T1", "included": False, "file_uri": "", "file_checksum": ""},
+        ])
+        graph = Graph().parse(folder / "JCBOUNDS_SS316_001_derivation_activity.ttl", format="turtle")
+        activity = next(graph.subjects(URIRef("http://www.w3.org/ns/prov#used"), None))
+        assert read_used_files(graph, activity) == {"http://x/F0": "a" * 64}
+
     def test_corridors_are_typed(self, tmp_path):
         from rdflib import Graph, Namespace
         from rdflib.namespace import RDF

@@ -193,6 +193,7 @@ def write_outputs(
         "seed": 0,
         "material_uri": dataset.material_uri,
         "test_uris": [t.test_uri for t in dataset.tests],
+        "used_files": dataset.used_files() if hasattr(dataset, "used_files") else {},
         "card_uri": f"dyn:{card_id}",
         "bounds_uri": dataset.jc_bounds.source_uri or "",
         "config": config or {},

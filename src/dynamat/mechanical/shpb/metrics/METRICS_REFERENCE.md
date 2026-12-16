@@ -55,7 +55,7 @@ Gating a metric that skipped on a test excludes that test as
 [coverage table](#card-coverage) before gating anything not present everywhere.
 
 **3. The gate runs before the CSV is read.** In `load()`, `_apply_quality_gate`
-precedes `_resolve_csv_path` and `_load_csv`, so a test failing both a gate and
+precedes `_resolve_csv_path` and `_parse_csv`, so a test failing both a gate and
 a data check reports only the gate. Turning gates on will make
 data-availability exclusions appear to vanish; they have only been masked.
 
