@@ -27,7 +27,11 @@ fitness / diagnostic annotations plus every per-stage metric.  Nothing
 restates it in summarised form — a roll-up can disagree with the
 annotations it summarises.  The override checkbox below the card lets
 the user force save through a failing trust gate (records
-``dyn:isAssessmentOverridden``).
+``dyn:isAssessmentOverridden``).  The consensus group below it keeps this
+test out of either consensus it would inform (since 2026-12-10): the
+transmission bar's echo speed (the bar's Consensus and its material's
+``dyn:hasWaveSpeed``) and the pulse shaper's rise time; the values stay
+in the record.
 
 Phase 5f swaps the legacy per-page validation chain for a single
 write-time :class:`InputContract` SHACL gate.
@@ -43,10 +47,18 @@ Ontology Terms
   and linked via ``dyn:hasCalibrationCertificate``
 - ``dyn:isAssessmentOverridden`` — flag set when the user forces a
   save through a failing trust card
-- ``dyn:hasMeasuredWaveSpeed`` — recomputed from the raw signals for
-  elastic tests at export time, replacing the equipment-page value
-- ``dyn:hasPulseRiseTime`` — same recompute pattern, from the incident
-  pulse; any prior value is replaced at export time
+- ``dyn:hasEchoSpeed`` — the transmission bar's free-end echo, measured
+  on the raw transmitted trace at export time and stated on the bar in
+  the test's record; any prior value of the test is replaced
+- ``dyn:hasMeasuredWaveSpeed`` — the 10 % front speed of an elastic test
+  whose transmission bar is ``dyn:isEchoUnusable`` (no echo speed is
+  stated on that bar); any other stored value is dropped at export time
+- ``dyn:hasPulseRiseTime`` — recomputed from the incident pulse; any
+  prior value is replaced at export time
+- ``dyn:isExcludedFromEchoSpeedConsensus`` /
+  ``dyn:isExcludedFromRiseTimeConsensus`` /
+  ``dyn:hasConsensusExclusionReason`` — the consensus group's boxes and
+  reason, written only when a box is checked
 - ``dc:source`` / ``prov:wasGeneratedBy`` — stamped on both recomputed
   QuantityValue nodes: ``"Computed"`` and the test URI.  The five
   equipment-page pulse values arrive stamped with
@@ -103,6 +115,18 @@ _SUPPRESSED_ID_PROPERTIES = (f"{DYN_NS}performedOn",)
 # Left / right split of the export page: review column vs TTL preview.
 _SPLITTER_SIZES = [620, 480]
 
+# The consensus group: one box per consensus a test informs (property,
+# label, tooltip) and the reason the boxes share.
+_CONSENSUS_EXCLUSIONS = (
+    (f"{DYN_NS}isExcludedFromEchoSpeedConsensus", "Exclude echo speed from the consensus",
+     "Keep this test's transmission-bar echo speed out of the bar's echo-speed "
+     "consensus and its material's wave speed. The value stays in the record."),
+    (f"{DYN_NS}isExcludedFromRiseTimeConsensus", "Exclude rise time from the pulse shaper's consensus",
+     "Keep this test's pulse rise time out of its pulse shaper's rise-time "
+     "consensus. The value stays in the record."),
+)
+_EXCLUSION_REASON = f"{DYN_NS}hasConsensusExclusionReason"
+
 # Height floor for the two panes.  QWizard sizes a page to its
 # sizeHint; scroll areas and text edits report tiny hints, so without
 # this the export page renders at roughly half the height of the
@@ -130,8 +154,11 @@ class ExportPage(BaseSHPBPage):
     )
     PROVIDES: tuple[str, ...] = (
         "dyn:isAssessmentOverridden",
+        "dyn:isExcludedFromEchoSpeedConsensus",
+        "dyn:isExcludedFromRiseTimeConsensus",
+        "dyn:hasConsensusExclusionReason",
         "dyn:hasCalibrationCertificate",
-        "dyn:hasMeasuredWaveSpeed",
+        "dyn:hasEchoSpeed",
         "dyn:hasPulseRiseTime",
     )
 
@@ -150,7 +177,10 @@ class ExportPage(BaseSHPBPage):
                                  line, fitness / diagnostic chips, one
                                  group per evaluation stage
       3. Assessment Override   – checkbox + reason
-      4. Output                – destination file path
+      4. Consensus             – one exclusion box per consensus the
+                                 test informs (echo speed, rise time)
+                                 + one reason
+      5. Output                – destination file path
 
     * **Right — TTL preview**: read-only Turtle rendering of the merged
       page graphs after production-ID renaming, refreshed on page entry
@@ -256,7 +286,30 @@ class ExportPage(BaseSHPBPage):
 
         content_layout.addWidget(override_group)
 
-        # ── 4. Output ────────────────────────────────────────────────────────
+        # ── 4. Consensus exclusions ──────────────────────────────────────────
+        consensus_group = self._create_group_box("Consensus")
+        consensus_layout = QVBoxLayout(consensus_group)
+        consensus_layout.setContentsMargins(4, 4, 4, 4)
+        consensus_layout.setSpacing(6)
+        self._exclusion_checks: dict[str, QCheckBox] = {}
+        for prop, text, tip in _CONSENSUS_EXCLUSIONS:
+            check = QCheckBox(text)
+            check.setToolTip(tip)
+            check.stateChanged.connect(self._on_exclusion_changed)
+            consensus_layout.addWidget(check)
+            self._exclusion_checks[prop] = check
+        self._exclusion_reason_label = QLabel("Exclusion Reason:")
+        self._exclusion_reason_label.setVisible(False)
+        consensus_layout.addWidget(self._exclusion_reason_label)
+        self._exclusion_reason = QLineEdit()
+        self._exclusion_reason.setPlaceholderText(
+            "Describe why this test should not inform the consensus..."
+        )
+        self._exclusion_reason.setVisible(False)
+        consensus_layout.addWidget(self._exclusion_reason)
+        content_layout.addWidget(consensus_group)
+
+        # ── 5. Output ────────────────────────────────────────────────────────
         output_group = self._create_group_box("Output")
         output_layout = QGridLayout(output_group)
 
@@ -362,9 +415,11 @@ class ExportPage(BaseSHPBPage):
         self._override_notes_label.setVisible(False)
         self._override_notes.setVisible(False)
         self._override_notes.clear()
+        self._set_exclusions({})
 
         # Restore from previous export
         if getattr(self.state, '_loaded_from_previous', False) and self.state.export_form_data:
+            self._set_exclusions(self.state.export_form_data)
             override_reason = self.state.export_form_data.get(
                 f"{DYN_NS}hasOverrideReason", ""
             )
@@ -401,20 +456,42 @@ class ExportPage(BaseSHPBPage):
     # ── Page graph ────────────────────────────────────────────────────────────
 
     def _collect_export_form_data(self) -> dict:
-        """Read the override checkbox + reason into the export form dict.
+        """Read the override and consensus boxes + reasons into the export form dict.
 
         Returns
         -------
         dict
             ``dyn:isAssessmentOverridden`` always;
-            ``dyn:hasOverrideReason`` only when the box is checked.
+            ``dyn:hasOverrideReason`` only when the box is checked; each
+            consensus exclusion (``True``) only when its box is checked,
+            and ``dyn:hasConsensusExclusionReason`` only then.
         """
         export_data = {}
         is_overriding = self.override_check.isChecked()
         export_data[f"{DYN_NS}isAssessmentOverridden"] = is_overriding
         if is_overriding:
             export_data[f"{DYN_NS}hasOverrideReason"] = self._override_notes.text().strip()
+        excluded = [prop for prop, check in self._exclusion_checks.items() if check.isChecked()]
+        for prop in excluded:
+            export_data[prop] = True
+        if excluded:
+            export_data[_EXCLUSION_REASON] = self._exclusion_reason.text().strip()
         return export_data
+
+    def _set_exclusions(self, form_data: dict) -> None:
+        """Check the consensus boxes *form_data* sets and fill the reason (all clear for ``{}``)."""
+        for prop, check in self._exclusion_checks.items():
+            check.blockSignals(True)
+            check.setChecked(bool(form_data.get(prop, False)))
+            check.blockSignals(False)
+        self._exclusion_reason.setText(str(form_data.get(_EXCLUSION_REASON, "") or ""))
+        self._on_exclusion_changed()
+
+    def _on_exclusion_changed(self, *_args) -> None:
+        """Show the reason field while any consensus box is checked."""
+        visible = any(check.isChecked() for check in self._exclusion_checks.values())
+        self._exclusion_reason_label.setVisible(visible)
+        self._exclusion_reason.setVisible(visible)
 
     def _build_page_graph(self, export_data: Optional[dict] = None) -> Optional[Graph]:
         """Build graph with export metadata, ScienceTrustCard, and sub-instance links.

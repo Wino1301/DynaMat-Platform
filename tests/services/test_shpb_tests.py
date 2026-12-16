@@ -95,7 +95,7 @@ from pathlib import Path
 
 import pytest
 from rdflib import Graph, Literal, URIRef
-from rdflib.namespace import XSD
+from rdflib.namespace import RDF, XSD
 
 DYN = "https://dynamat.utep.edu/ontology#"
 USER = DYN + "User_SvcTester"
@@ -933,6 +933,30 @@ def elastic_csv(tmp_path_factory) -> Path:
     return path
 
 
+_ECHO_SPEED = 4921.3                  # m/s, the transmission bar's (1828.8 mm) in echo_csv
+
+
+@pytest.fixture(scope="module")
+def echo_csv(elastic_csv, tmp_path_factory) -> Path:
+    """The bar-on-bar shot recorded long enough for the transmitted pulse's free-end echo."""
+    import numpy as np
+    import pandas as pd
+
+    frame = pd.read_csv(elastic_csv)
+    n, n_old = 160000, len(frame)
+    rng = np.random.default_rng(4)
+    pad = {name: 0.002 * rng.standard_normal(n - n_old) for name in ("incident", "transmitted")}
+    frame = pd.DataFrame({"time": np.arange(n) * _DT_S * 1e3,
+                          **{name: np.concatenate([frame[name].to_numpy(), pad[name]]) for name in pad}})
+    samples = np.arange(n)
+    pulse = np.clip(np.minimum(samples - (30000 + _LAG), 30000 + _LAG + _PULSE - samples) / 800, 0, 1)
+    lag = 2 * 1.8288 / _ECHO_SPEED / _DT_S
+    frame["transmitted"] += -0.9 * np.interp(samples - lag, samples, pulse, left=0.0, right=0.0)
+    path = tmp_path_factory.mktemp("echo-raw") / "bar_on_bar_echo.csv"
+    frame.to_csv(path, index=False)
+    return path
+
+
 @pytest.fixture
 def elastic_dir(service_data_tree):
     import dynamat.config as _cfg
@@ -1030,7 +1054,7 @@ class TestElasticAnalysis:
         test = URIRef(DYN + ELASTIC_ID)
         cert = URIRef(DYN + f"CalCert_{ELASTIC_ID}")
         assert (test, URIRef(DYN + "hasCalibrationCertificate"), cert) in graph
-        assert (test, URIRef(DYN + "hasMeasuredWaveSpeed"), None) in graph
+        assert (test, URIRef(DYN + "hasMeasuredWaveSpeed"), None) not in graph   # only on a dyn:isEchoUnusable bar
         assert (test, URIRef(DYN + "hasPulseRiseTime"), None) in graph
         assert (test, URIRef(DYN + "hasReflectedDetectionParams"), None) not in graph
         assert (None, URIRef(DYN + "hasReflectedShift"), None) not in graph      # one shift, one box
@@ -1085,6 +1109,49 @@ class TestElasticAnalysis:
         assert graph.value(test, URIRef(DYN + "hasCreatedDate")) == created
         assert (test, URIRef(DYN + "hasCalibrationCertificate"), None) in graph
         assert len(calls) == 1 and calls[0].is_elastic
+
+    def test_the_bars_echo_speed_is_written_and_replaced(self, om, elastic_setup, echo_csv, monkeypatch):
+        """Through the real gate: the record states it on the bar without making the bar its own."""
+        from rdflib.namespace import Namespace
+
+        from dynamat.mechanical.shpb.io import record_writer
+
+        monkeypatch.setattr(record_writer, "trigger_consensus", lambda *a, **k: [])
+        qudt, prov = Namespace("http://qudt.org/schema/qudt/"), Namespace("http://www.w3.org/ns/prov#")
+        bar = URIRef(DYN + ELASTIC_CONDITIONS["hasTransmissionBar"])
+        for _ in range(2):                                   # the second save loads the first one's record
+            result = _save(om, {"hasTestID": ELASTIC_ID}, stage="analysis", mode="edit",
+                           raw=_elastic_raw(echo_csv), dry_run=False, run_search_checks=False)
+            assert result.ok and result.written, _messages(result)
+            graph = Graph().parse(result.ttl_path, format="turtle")
+            nodes = list(graph.objects(bar, URIRef(DYN + "hasEchoSpeed")))
+            assert len(nodes) == 1
+            assert float(graph.value(nodes[0], qudt.numericValue)) == pytest.approx(_ECHO_SPEED, abs=0.5)
+            assert graph.value(nodes[0], prov.wasGeneratedBy) == URIRef(DYN + ELASTIC_ID)
+            assert (bar, RDF.type, None) not in graph
+
+    def test_consensus_exclusions_are_kept_by_a_reanalysis(self, om, elastic_setup, elastic_csv, monkeypatch):
+        """They are the test's: a re-analysis that does not name them keeps them, and False clears one."""
+        from dynamat.mechanical.shpb.io import record_writer
+
+        monkeypatch.setattr(record_writer, "trigger_consensus", lambda *a, **k: [])
+        test = URIRef(DYN + ELASTIC_ID)
+
+        def save(export=None):
+            result = _save(om, {"hasTestID": ELASTIC_ID}, stage="analysis", mode="edit", dry_run=False,
+                           raw=_elastic_raw(elastic_csv), run_search_checks=False,
+                           analysis={"export": export} if export else None)
+            assert result.ok and result.written, _messages(result)
+            graph = Graph().parse(result.ttl_path, format="turtle")
+            return [None if v is None else v.toPython() for v in (graph.value(test, URIRef(DYN + p)) for p in (
+                "isExcludedFromEchoSpeedConsensus", "isExcludedFromRiseTimeConsensus",
+                "hasConsensusExclusionReason"))]
+
+        assert save() == [None, None, None]
+        assert save({"isExcludedFromEchoSpeedConsensus": True, "hasConsensusExclusionReason": " trial shot "}) \
+            == [True, None, "trial shot"]
+        assert save() == [True, None, "trial shot"]
+        assert not save({"isExcludedFromEchoSpeedConsensus": False})[0]
 
 
 # ============================================================================
