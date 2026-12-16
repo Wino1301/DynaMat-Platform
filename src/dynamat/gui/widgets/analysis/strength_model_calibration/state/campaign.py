@@ -58,6 +58,7 @@ Public API
 ----------
 - :func:`export_campaign_member`
 - :func:`build_report_row`
+- :func:`phase1_note`
 - :class:`CampaignExportBlocked`
 """
 
@@ -100,9 +101,44 @@ _SUMMARY_KEYS: tuple[str, ...] = (
     "surface_solver_fast_rmse_ratio",
     "surface_solver_early_rate_trend",
     "surface_solver_late_rate_trend",
+    "surface_phase1_thermal_ratio",
     "RMSE_median",
     "CCC_median",
 )
+
+
+def phase1_note(ratio: float | None, stopped: bool = False) -> str:
+    """Report-row text for a member the Phase-1 check flagged.
+
+    Parameters
+    ----------
+    ratio : float or None
+        The member's Phase-1 temperature-branch ratio
+        (``surface_phase1_thermal_ratio``); ``None`` / NaN when unread.
+    stopped : bool, default False
+        Whether training stopped at the check ("Discard Gate Failures"
+        on) rather than continuing past it.
+
+    Returns
+    -------
+    str
+        Empty when the ratio is unread or at or below
+        ``PHASE1_THERMAL_RATIO_LIMIT``; otherwise one sentence giving
+        the reading, the limit and what happened.
+    """
+    from dynamat.models.calibration.pinn.core.training import (
+        PHASE1_THERMAL_RATIO_LIMIT as limit,
+    )
+
+    if not isinstance(ratio, (int, float)) or not ratio > limit:
+        return ""
+    head = (
+        f"Phase-1 check: temperature branch rose {ratio:.1f}x over the "
+        f"T* box (limit {limit:g})"
+    )
+    if stopped:
+        return f"{head}; training stopped at the end of Phase 1"
+    return f"{head}; trained on (Discard Gate Failures is off)"
 
 
 class CampaignExportBlocked(RuntimeError):
@@ -257,7 +293,9 @@ def build_report_row(
         ``"exported"`` / ``"stopped"`` / ``"train_failed"`` /
         ``"export_blocked"`` / ``"gate_discarded"`` (the member failed
         the surface gate and the campaign was asked to drop such
-        members — a deliberate outcome, not an error).
+        members — a deliberate outcome, not an error) /
+        ``"phase1_discarded"`` (the same request, met earlier: the
+        Phase-1 check flagged the member and training stopped there).
     summary : dict or None
         The member's assessment summary.  The ``surface_`` gate keys
         may be absent ("gate unknown") — quoted as ``None``, never

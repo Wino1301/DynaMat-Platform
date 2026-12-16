@@ -66,6 +66,31 @@ class TestBuildReportRow:
             row[k] is None for k in _FULL_SUMMARY
         )
 
+    def test_phase1_ratio_is_quoted(self):
+        row = cp.build_report_row(
+            7, None, "phase1_discarded",
+            summary={"surface_phase1_thermal_ratio": 77.2},
+        )
+        assert row["surface_phase1_thermal_ratio"] == 77.2
+
+
+class TestPhase1Note:
+
+    @pytest.mark.parametrize("ratio", [None, float("nan"), 1.7, 3.0])
+    def test_silent_when_unread_or_within_the_limit(self, ratio):
+        assert cp.phase1_note(ratio) == ""
+        assert cp.phase1_note(ratio, stopped=True) == ""
+
+    def test_trained_on(self):
+        note = cp.phase1_note(77.23)
+        assert "77.2x" in note and "limit 3" in note
+        assert "Discard Gate Failures is off" in note
+
+    def test_stopped(self):
+        note = cp.phase1_note(3.4, stopped=True)
+        assert "3.4x" in note
+        assert "training stopped at the end of Phase 1" in note
+
 
 # ============================================================================
 # export_campaign_member

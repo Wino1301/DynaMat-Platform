@@ -1566,3 +1566,25 @@ class TestBoundsCardPrompt:
     def test_cancel_neither_trains_nor_derives(self, prompt):
         assert prompt.click("Cancel") is False
         prompt.main_window.open_bounds_derivation.assert_not_called()
+
+
+class TestCampaignRowText:
+    """The per-member log block's headline for each campaign status."""
+
+    def test_phase1_discard_has_its_own_headline(self):
+        text = TrainingConfigPage._campaign_row_text({
+            "seed": 43, "status": "phase1_discarded",
+            "detail": "Phase-1 check: temperature branch rose 77.2x",
+        })
+        assert "DISCARDED AT PHASE 1 — seed 43" in text
+        assert "FAILED" not in text
+        assert "77.2x" in text
+
+    def test_exported_member_shows_its_phase1_warning(self):
+        text = TrainingConfigPage._campaign_row_text({
+            "seed": 44, "status": "exported", "run_name": "JCPINN_X_001",
+            "surface_gate_passed": 0.0,
+            "detail": "Phase-1 check: ...; trained on (Discard Gate Failures is off)",
+        })
+        assert "SUCCESS — seed 44 exported as JCPINN_X_001" in text
+        assert "trained on" in text

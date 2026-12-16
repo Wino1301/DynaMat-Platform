@@ -631,7 +631,9 @@ class TrainingConfigPage(BaseWizardPage):
         A gate DISCARD is its own headline, neither success nor
         failure: the filter the operator asked for did its job, and
         reading it as "FAILED" would make a working campaign look
-        broken for nine rows in ten.
+        broken for nine rows in ten.  A Phase-1 discard is the same
+        filter applied at the end of Phase 1, so it gets its own
+        headline too.
         """
         status = row.get("status")
         gate = row.get("surface_gate_passed")
@@ -649,6 +651,12 @@ class TrainingConfigPage(BaseWizardPage):
             headline = (
                 f"DISCARDED — seed {row.get('seed')} failed the surface "
                 f"gate; artefacts dropped (verdict kept below)"
+            )
+        elif status == "phase1_discarded":
+            headline = (
+                f"DISCARDED AT PHASE 1 — seed {row.get('seed')} was "
+                f"flagged by the Phase-1 check; training stopped, "
+                f"artefacts dropped"
             )
         elif status == "stopped":
             headline = f"STOPPED — seed {row.get('seed')} (user stop)"
@@ -715,6 +723,9 @@ class TrainingConfigPage(BaseWizardPage):
         discarded = sum(
             1 for r in report if r.get("status") == "gate_discarded"
         )
+        phase1 = sum(
+            1 for r in report if r.get("status") == "phase1_discarded"
+        )
         tally = (
             f"Campaign finished: {exported}/{len(report)} exported, "
             f"{passed} passed the surface gate."
@@ -722,6 +733,10 @@ class TrainingConfigPage(BaseWizardPage):
         if discarded:
             tally += (
                 f"  {discarded} gate failure(s) discarded before export."
+            )
+        if phase1:
+            tally += (
+                f"  {phase1} stopped and discarded at the Phase-1 check."
             )
         if payload.get("stopped_early"):
             tally += "  (stopped early — exported members are kept)"

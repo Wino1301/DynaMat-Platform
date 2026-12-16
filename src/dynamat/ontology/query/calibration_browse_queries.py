@@ -159,6 +159,7 @@ _BROWSE_METRIC_MAP: dict[str, str] = {
     "SurfaceSolverFastRMSERatioMetric": "surface_solver_fast_rmse_ratio",
     "SurfaceSolverEarlyRateTrendMetric": "surface_solver_early_rate_trend",
     "SurfaceSolverLateRateTrendMetric": "surface_solver_late_rate_trend",
+    "SurfacePhase1ThermalRatioMetric":  "surface_phase1_thermal_ratio",
     "SurfaceGateMetric":           "surface_gate",
 }
 

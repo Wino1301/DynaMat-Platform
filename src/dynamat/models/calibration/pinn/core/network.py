@@ -481,6 +481,48 @@ class SeparableNetwork(nn.Module):
             rate_anchor, temp_anchor = self._anchor_outputs()
         return float(rate_anchor), float(temp_anchor)
 
+    def temperature_branch_ratio(self) -> float:
+        """``f_T`` at the top of the T* axis over ``f_T`` at its bottom.
+
+        Read across the box the network normalizes over (normalized T*
+        1 against 0), so it needs no strain or rate: ``f_T`` is a 1D
+        branch.  Anchoring divides both ends by the same value, so the
+        raw branch outputs give the same ratio.
+
+        Thermal softening reads below 1 (Johnson-Cook with m = 1 over
+        T* 0-0.15: 0.85).  At the end of Phase 1, which fits the data
+        alone, every Al7075-T6 run read above 1.  The adiabatic T* of
+        an SHPB test rises with its strain, so the data cannot say which
+        branch carries hardening.  Above
+        :data:`~dynamat.models.calibration.pinn.core.training.PHASE1_THERMAL_RATIO_LIMIT`
+        the run almost always ends with delta carrying the stress.
+
+        Returns
+        -------
+        float
+            The ratio; NaN when ``f_T`` at the bottom of the axis is not
+            positive, or either value is not finite.
+
+        Raises
+        ------
+        RuntimeError
+            If :meth:`set_normalization` has not been called.
+        """
+        if self._input_min is None:
+            raise RuntimeError(
+                "SeparableNetwork.set_normalization() must be called before "
+                "temperature_branch_ratio()."
+            )
+        x = torch.tensor(
+            [[0.0], [1.0]], dtype=self._input_min.dtype,
+            device=self._input_min.device,
+        )
+        with torch.no_grad():
+            lo, hi = (float(v) for v in self.branch_Tstar(x).squeeze(-1))
+        if not (math.isfinite(lo) and math.isfinite(hi)) or lo <= 0.0:
+            return float("nan")
+        return hi / lo
+
     # ------------------------------------------------------------------
     # Activation hooks
     # ------------------------------------------------------------------

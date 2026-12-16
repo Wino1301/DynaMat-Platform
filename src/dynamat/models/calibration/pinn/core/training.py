@@ -14,7 +14,10 @@ Curriculum phases (controlled by lambda schedules in
 - **Phase 1** ``[0, phase1_epochs)`` — data-only warm-up; only
   ``L_data`` is active.  Network learns to fit observed stress; JC
   parameters drift only via the bound penalty (which itself is
-  inactive in Phase 1).
+  inactive in Phase 1).  At its end the trainer reads the temperature
+  branch's ratio over the T* box (``_check_phase1_swap``).  Above
+  ``PHASE1_THERMAL_RATIO_LIMIT`` it logs a warning, and it stops when
+  built with ``abort_on_phase1_swap``.
 - **Phase 2** ``[phase2_start, phase3_start)`` — physics ramp.
   ``L_phys``, ``L_jc_direct``, ``L_phys_off`` ramp linearly from 0
   to their full ``cfg`` values.  ``L_bound`` becomes active at
@@ -164,6 +167,18 @@ _CLEAN_MIN_SPREAD = 0.02
 # high-strain rollover).
 _CLEAN_SPREAD_STRAIN = 0.10
 
+#: Phase-1 temperature-branch ratio above which a run is flagged: the
+#: network ended the data-only phase with its temperature branch carrying
+#: the hardening (:meth:`SeparableNetwork.temperature_branch_ratio`).
+#: Set 2026-12-15 on Al7075-T6, campaign 5 (250 runs) and Arm 3 (50).
+#: Above 3, 79 of 83 runs failed the surface gate on delta dominance or
+#: the f_T ratio, and the other 4 failed it too.  No passer read above
+#: 2.69.  Phase 1 is identical across off-trajectory forms for a given
+#: seed, so no later setting changes the reading.  The T* there is the
+#: adiabatic estimate, which rises with strain; re-check the limit on
+#: data with measured or independently varied temperatures.
+PHASE1_THERMAL_RATIO_LIMIT = 3.0
+
 
 def _sustained_rate_box(
     tests,
@@ -294,6 +309,15 @@ class TrainingResult:
         probe passed (rate-monotone + non-degenerate spread); drives the
         ``best_clean`` checkpoint.  ``inf`` when no phase-3 snapshot
         ever probed clean — the checkpoint is then absent.
+    phase1_thermal_ratio : float
+        :meth:`SeparableNetwork.temperature_branch_ratio` at the end of
+        Phase 1.  NaN when the run never reached that epoch (a warm
+        start past it, an earlier stop) or the ratio was undefined.
+    phase1_aborted : bool
+        The run stopped at the end of Phase 1 because the ratio was
+        above :data:`PHASE1_THERMAL_RATIO_LIMIT` and the trainer was
+        built with ``abort_on_phase1_swap=True``.  Nothing was trained
+        past that epoch.
     """
 
     network: SeparableNetwork
@@ -307,6 +331,8 @@ class TrainingResult:
     best_phys_loss: float
     output_dir: Path
     best_clean_loss: float = float("inf")
+    phase1_thermal_ratio: float = float("nan")
+    phase1_aborted: bool = False
 
 
 class PINNTrainer:
@@ -352,6 +378,15 @@ class PINNTrainer:
         material's crystal structure) for the ZA branches — the layer then
         reconstructs absolute temperature from ``dataset.T_room`` /
         ``dataset.melting_point`` via the built ``ModelContext``.
+    abort_on_phase1_swap : bool, default False
+        At the end of Phase 1 the trainer reads
+        :meth:`SeparableNetwork.temperature_branch_ratio`.  Above
+        :data:`PHASE1_THERMAL_RATIO_LIMIT` it always logs a warning;
+        with this set it also stops there and reports
+        ``phase1_aborted``.  A seed campaign sets it from "Discard Gate
+        Failures", whose flagged members would be discarded anyway, so
+        it saves the remaining epochs.  An undefined (NaN) ratio never
+        aborts.
 
     Attributes
     ----------
@@ -410,6 +445,7 @@ class PINNTrainer:
         stop_event: threading.Event | None = None,
         init_params: dict[str, float] | None = None,
         model: ConstitutiveModel = JOHNSON_COOK,
+        abort_on_phase1_swap: bool = False,
     ) -> None:
         if init_params is not None and config.random_constitutive_init:
             raise ValueError(
@@ -424,6 +460,8 @@ class PINNTrainer:
         self.device = torch.device(device)
         self.seed = seed if seed is not None else config.seed
         self.stop_event = stop_event
+        self.abort_on_phase1_swap = bool(abort_on_phase1_swap)
+        self._phase1_thermal_ratio = float("nan")
 
         # Set seeds
         torch.manual_seed(self.seed)
@@ -618,6 +656,7 @@ class PINNTrainer:
         """
         converged = False
         convergence_epoch = None
+        phase1_aborted = False
 
         # If a warm-started trainer has nothing to do (max_epochs already
         # reached), surface the previous-final epoch so the result
@@ -905,6 +944,9 @@ class PINNTrainer:
             # Checkpoints at phase boundaries
             if epoch == self.cfg.phase1_epochs:
                 self._save_checkpoint("phase1_end", epoch)
+                if self._check_phase1_swap(epoch):
+                    phase1_aborted = True
+                    break
             if epoch == (self.cfg.phase2_start + self.cfg.phase3_start) // 2:
                 self._save_checkpoint("phase2_mid", epoch)
             if epoch == self.cfg.phase3_start:
@@ -984,6 +1026,8 @@ class PINNTrainer:
             best_phys_loss=self._best_phys_loss,
             output_dir=self.output_dir,
             best_clean_loss=self._best_clean_loss,
+            phase1_thermal_ratio=self._phase1_thermal_ratio,
+            phase1_aborted=phase1_aborted,
         )
 
     # ------------------------------------------------------------------
@@ -1509,6 +1553,53 @@ class PINNTrainer:
         self._probe_spread_row = int(
             np.argmin(np.abs(strains - _CLEAN_SPREAD_STRAIN))
         )
+
+    def _check_phase1_swap(self, epoch: int) -> bool:
+        """Read the Phase-1 temperature-branch ratio; True means stop here.
+
+        Called once, right after the ``phase1_end`` checkpoint, so the
+        reading describes that checkpoint exactly.  Above
+        :data:`PHASE1_THERMAL_RATIO_LIMIT` the run is logged as a
+        warning whether or not it stops.  The value is kept for
+        :class:`TrainingResult`; the card's copy is re-read from the
+        checkpoint by the assessor, so a re-assessment reproduces it.
+        """
+        try:
+            ratio = self.network.temperature_branch_ratio()
+        except Exception:  # noqa: BLE001 — a diagnostic must not sink training
+            logger.warning(
+                "Phase-1 check at epoch %d: temperature-branch ratio could "
+                "not be read; not checked.", epoch, exc_info=True,
+            )
+            return False
+        self._phase1_thermal_ratio = ratio
+        limit = PHASE1_THERMAL_RATIO_LIMIT
+        if not math.isfinite(ratio):
+            logger.warning(
+                "Phase-1 check at epoch %d: temperature-branch ratio is "
+                "undefined (f_T not positive at the bottom of the T* box); "
+                "not checked.", epoch,
+            )
+            return False
+        if ratio <= limit:
+            logger.info(
+                "Phase-1 check at epoch %d: temperature-branch ratio %.2f "
+                "(limit %.1f).", epoch, ratio, limit,
+            )
+            return False
+        action = (
+            "stopping here: abort_on_phase1_swap is set"
+            if self.abort_on_phase1_swap
+            else "training continues: abort_on_phase1_swap is off, and "
+                 "the ratio is recorded on the run's card"
+        )
+        logger.warning(
+            "Phase-1 check at epoch %d: temperature-branch ratio %.2f is "
+            "above %.1f.  The temperature branch carries the hardening; "
+            "on Al7075-T6 every such run failed the surface gate.  %s.",
+            epoch, ratio, limit, action[0].upper() + action[1:],
+        )
+        return self.abort_on_phase1_swap
 
     def _probe_clean(self) -> bool:
         """One clean-surface probe: is the NN rate-monotone and non-degenerate?
