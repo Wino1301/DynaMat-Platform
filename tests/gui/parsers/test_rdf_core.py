@@ -914,7 +914,8 @@ class TestValidateGraphScope:
 
     The gate validates through ``InputContract`` with type-only stubs for
     referenced catalog URIs and scopes the report to the subjects the
-    caller wrote (URIs and BNodes).  These tests replace the unit tests
+    record owns: its BNodes and the IRIs it types
+    (``input_contract.record_subjects``, since 2026-12-10).  These tests replace the unit tests
     of the former ``_scope_result_to_subjects`` post-filter (removed with
     the H8 convergence): the same contract, pinned end to end through the
     real ontology instead of on a hand-built result.
@@ -949,6 +950,27 @@ class TestValidateGraphScope:
 
         assert all(i.focus_node != str(catalog) for i in scoped.get_all_issues())
         assert scoped.conforms is True
+        assert any(i.focus_node == str(catalog) for i in unscoped.violations)
+
+    def test_catalog_individual_the_record_states_a_value_on_stays_out_of_scope(self, ontology_manager):
+        """A test's echo speed is stated on its catalog transmission bar
+        (``<bar> dyn:hasEchoSpeed [...]``): the record does not type the
+        bar, so the bar's stub-typed shapes (its creation stamps) are not
+        this save's.  The value node itself stays in scope."""
+        g = Graph()
+        x = URIRef(DYN["Probe_StatesOnCatalog"])
+        catalog = URIRef(DYN["Elastic_SS316L"])  # shipped dyn:MaterialModel
+        qv = BNode()
+        g.add((x, RDF.type, URIRef(DYN["Laboratory"])))
+        g.add((x, RDFS.seeAlso, catalog))
+        g.add((catalog, URIRef(DYN["hasOriginalLength"]), qv))
+        g.add((qv, RDF.type, QUDT["QuantityValue"]))
+
+        scoped = rdf_core.validate_graph(g, ontology_manager)
+        unscoped = rdf_core.validate_graph(g, ontology_manager, scope_to_data=False)
+
+        assert all(i.focus_node != str(catalog) for i in scoped.get_all_issues())
+        assert any(i.focus_node == str(qv) for i in scoped.violations)
         assert any(i.focus_node == str(catalog) for i in unscoped.violations)
 
     def test_owned_bnode_violation_reported(self, ontology_manager):

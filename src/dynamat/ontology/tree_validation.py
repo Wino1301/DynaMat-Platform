@@ -21,7 +21,10 @@ The pass is cross-file aware, which a per-file run is not:
 3. Each chunk is validated once by
    :class:`~dynamat.ontology.input_contract.InputContract` (selective
    ``rdfs:subClassOf`` closure, ``inference='none'``, results scoped to
-   the chunk's own subjects), after
+   the chunk's own subjects: its blank nodes and the IRIs it types,
+   :func:`~dynamat.ontology.input_contract.record_subjects`; a test's
+   ``dyn:hasEchoSpeed`` statement about its transmission bar leaves the
+   bar to the catalog chunk), after
    :func:`~dynamat.ontology.input_contract.augment_with_external_types`
    has added ``rdf:type`` stubs for every URI the chunk references but
    does not define, looked up in the ontology graph (catalog
@@ -137,6 +140,7 @@ from dynamat.ontology.input_contract import (
     InputContract,
     ValidationViolation,
     augment_with_external_types,
+    record_subjects,
 )
 from dynamat.ontology.record_stages import incomplete_records, stage_label
 
@@ -743,7 +747,7 @@ def validate_data_tree(
             chunk = Graph()
             for path in chunk_paths:
                 chunk += graphs[path]
-            scope = {str(s) for s in chunk.subjects()}
+            scope = record_subjects(chunk)
             validation = contract.validate_graph(
                 augment_with_external_types(chunk, type_source),
                 merge_ontology=False,

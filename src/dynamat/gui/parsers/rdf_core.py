@@ -1413,12 +1413,16 @@ def validate_graph(
         When ``True``, returns a conforming stub result without
         invoking pyshacl. Default ``False``.
     scope_to_data : bool, optional
-        When ``True`` (default), keep only issues whose focus node (URI
-        or BNode) is a subject of *data_graph* as passed in, before the
-        type stubs are added. Catalog individuals the record references
-        never become in-scope, so their pre-existing data-quality
-        issues, which this save does not own and cannot fix, are not
-        reported. Set ``False`` for audit-style flows that want every
+        When ``True`` (default), keep only issues whose focus node is a
+        subject the record owns, taken from *data_graph* as passed in,
+        before the type stubs are added: a blank node or an IRI typed in
+        *data_graph* (:func:`~dynamat.ontology.input_contract.record_subjects`,
+        the rule of the SHPB export gate and ``dynamat --validate`` too).
+        Catalog individuals the record references never become in-scope,
+        not even one the record states a value on (a test's
+        ``dyn:hasEchoSpeed`` on its transmission bar, 2026-12-10), so
+        their pre-existing data-quality issues, which this save does not
+        own and cannot fix, are not reported. Set ``False`` for audit-style flows that want every
         issue pyshacl reports, including those on the type stubs
         themselves (which carry no properties and so trip ``sh:minCount``).
 
@@ -1447,6 +1451,7 @@ def validate_graph(
     from ...ontology.input_contract import (  # function-local, see Notes
         augment_with_external_types,
         get_cached_contract,
+        record_subjects,
     )
     from ...ontology.validation import (  # function-local, see Notes
         PYSHACL_AVAILABLE,
@@ -1467,11 +1472,11 @@ def validate_graph(
         )
 
     contract = get_cached_contract(ontology_manager)
-    # Scope to the subjects the caller wrote, captured BEFORE the type
+    # Scope to the subjects the record owns, captured BEFORE the type
     # stubs are added so referenced catalog URIs stay out of scope.
     # BNode subjects (QuantityValue / DQV / bounds payloads) are
     # included so intra-record violations survive.
-    scope_subjects = {str(s) for s in data_graph.subjects()}
+    scope_subjects = record_subjects(data_graph)
     augmented = augment_with_external_types(data_graph, contract.ontology_graph)
 
     logger.info("Running SHACL validation on instance graph...")
