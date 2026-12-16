@@ -89,6 +89,7 @@ from PyQt6.QtWidgets import (
 
 from ....analysis import aggregate_by_interp, gating_mask
 from ....config import config
+from ....ontology.payload_checksum import DIFFERS, shorten_names
 from ....ontology.query.comparison_fields import differing_fields
 from ....ontology.query.export_control import export_controlled_names
 from ..base.tasks import TaskRunner, TaskWorker
@@ -319,6 +320,12 @@ class VisualizationWidget(QWidget):
         controls.addWidget(self.export_btn)
         layout.addLayout(controls)
 
+        # Shown only when a plotted file is not the one its record describes.
+        self.file_notice = QLabel()
+        self.file_notice.setWordWrap(True)
+        self.file_notice.hide()
+        layout.addWidget(self.file_notice)
+
         # Deferred — see the module-header note on the plotting import.
         from ..plotting import ColorByLegend, create_plot_widget
 
@@ -545,12 +552,22 @@ class VisualizationWidget(QWidget):
         from ..plotting.color_by import CATEGORY_COLORS
 
         self._sources = sources
+        self._show_file_notice(sources)
         self._index_series(sources)
         self._populate_selectors(self._union_columns(sources))
         self.color_combo.set_fields(differing_fields(
             self.ontology_manager, [source.values for source in sources],
             max_categories=len(CATEGORY_COLORS)))
         self._redraw()
+
+    def _show_file_notice(self, sources: list[ds.PlotDataSource]) -> None:
+        """Say in one line which files changed after their record was written."""
+        changed = [source.path.name for source in sources if source.file_status == DIFFERS]
+        self.file_notice.setVisible(bool(changed))
+        if changed:
+            self.file_notice.setText(
+                f"{len(changed)} of {len(sources)} files changed after their record was written: "
+                f"{shorten_names(changed)}")
 
     def _index_series(self, sources: list[ds.PlotDataSource]) -> None:
         """Rebuild the column -> series-type and column -> owner indexes."""
@@ -918,6 +935,7 @@ class VisualizationWidget(QWidget):
 
         The axis selectors keep their choice for the next tests checked.
         """
+        self.file_notice.hide()
         self._lit = []
         self.color_combo.set_fields([])
         self.color_legend.show_field(None)

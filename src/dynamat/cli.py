@@ -739,6 +739,7 @@ def _run_regenerate(
     from .mechanical.shpb.io import SpecimenLoader
     from .mechanical.shpb.regenerate import regenerate_specimen
     from .ontology import OntologyManager
+    from .ontology.payload_checksum import DIFFERS
 
     selection = _select_regenerate_targets(
         all_=all_, missing=missing, single_runs=single_runs,
@@ -770,6 +771,12 @@ def _run_regenerate(
         for pulse, (detected, stored) in result.window_mismatch.items():
             print(f"  WARN  {specimen_id}: {pulse} window re-detects as {detected}, "
                   f"stored {stored}; the stored window is used")
+        if result.wave_speed_from_catalog:
+            print(f"  WARN  {specimen_id}: the record has no wave speed; today's catalog value is used")
+        if result.raw_status == DIFFERS:
+            print(f"  WARN  {specimen_id}: the raw CSV changed after the record was written")
+        if result.csv_status == DIFFERS:
+            print(f"  WARN  {specimen_id}: the regenerated CSV is not the one the record describes")
         if result.skipped:
             skipped += 1
             if result.gate is not None and result.gate.drifted():

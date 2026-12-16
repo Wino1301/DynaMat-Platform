@@ -38,9 +38,10 @@ which resolves each CSV/parquet column name (``dyn:hasDefaultColumnName``,
 with ``{analysis_method}`` expanded to ``_1w`` / ``_3w`` variants) to its
 ``series_type`` URI, ``unit`` URI, ``quantity_kind`` URI, and
 ``legend_name``.  Reads ``dyn:hasResponseEndIndex`` from the test TTL
-(:mod:`dynamat.mechanical.shpb.io.response_end`), ``dyn:hasMaterial`` and
-``dyn:hasSpecimenBatchID`` from the specimen TTL; for a test's values,
-whatever its records hold.
+(:mod:`dynamat.mechanical.shpb.io.response_end`) and the file's
+``dyn:hasChecksum`` (:mod:`dynamat.ontology.payload_checksum`),
+``dyn:hasMaterial`` and ``dyn:hasSpecimenBatchID`` from the specimen TTL;
+for a test's values, whatever its records hold.
 
 Related Modules
 ---------------
@@ -69,6 +70,7 @@ from ....mechanical.shpb.io.series_config import (
     get_simulation_series_metadata,
 )
 from ....ontology.query.calibration_experiment_loader import CalibrationExperimentLoader
+from ....ontology.payload_checksum import NOT_RECORDED, FileStatus, check_file
 from ....ontology.query.comparison_fields import Record, curve_values, record_values
 
 if TYPE_CHECKING:
@@ -195,6 +197,8 @@ class PlotDataSource:
         What its curves can be colored by; see :func:`test_values`.  The
         same for every source of a test, simulations included, and empty
         for an opened file, which has no record.
+    file_status : {"same", "differs", "not recorded", "missing"}
+        The file against the checksum on the test's record; only reported.
     """
 
     specimen_id: str
@@ -206,6 +210,7 @@ class PlotDataSource:
     run_name: str | None = None
     rel_uncertainty: dict[str, float] = field(default_factory=dict)
     values: Record = field(default_factory=dict)
+    file_status: FileStatus = NOT_RECORDED
 
     @property
     def label(self) -> str:
@@ -519,10 +524,11 @@ def load_source(
     # Per-series relative uncertainty from the saved test TTL (specimen-folder
     # top level, named after the test id), keyed by column name.
     test_ttl = path.parents[1] / f"{test.test_id}.ttl"
+    record = _read_record(test_ttl)
     rel_unc = load_series_uncertainty(test_ttl)
     if kind == "processed":
         # The response the analysis kept (the file holds the whole segment).
-        df = RE.cut_frame(df, RE.read_response_end(_read_record(test_ttl)))
+        df = RE.cut_frame(df, RE.read_response_end(record))
 
     return PlotDataSource(
         specimen_id=test.specimen_id,
@@ -532,6 +538,7 @@ def load_source(
         dataframe=df,
         column_meta=column_meta,
         rel_uncertainty=rel_unc,
+        file_status=check_file(path, record),
     )
 
 

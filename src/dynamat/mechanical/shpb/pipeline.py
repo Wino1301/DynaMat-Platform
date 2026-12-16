@@ -797,8 +797,10 @@ def load_raw_csv(
 
     Each mapped column is converted from the unit it was recorded in to
     its raw series' unit (``dyn:hasSeriesUnit`` of the class's raw
-    series: ms for time, V for the gauges), and the sampling interval is
-    measured off the whole time column and rounded the way the page
+    series: ms for time, V for the gauges) and rounded to the decimals
+    the stored raw CSV keeps
+    (:func:`~dynamat.mechanical.shpb.io.csv_data_handler.round_raw_signals`),
+    and the sampling interval is measured off the whole time column and rounded the way the page
     rounds it (:func:`~dynamat.mechanical.shpb.io.sampling.round_significant`).
 
     Parameters
@@ -829,6 +831,7 @@ def load_raw_csv(
     """
     from dynamat.ontology.core.namespace_manager import NamespaceManager
     from dynamat.ontology.qudt import QUDTConverter
+    from .io.csv_data_handler import round_raw_signals
     from .io.sampling import round_significant
 
     path = Path(csv_path)
@@ -870,6 +873,7 @@ def load_raw_csv(
                 raise ValueError(f"{channel}: {source} does not convert to {target}: {exc}") from exc
         units[channel] = {'unit': target}
 
+    frame = round_raw_signals(frame)
     state.raw_df = frame
     state.csv_file_path = path
     state.column_mapping = columns

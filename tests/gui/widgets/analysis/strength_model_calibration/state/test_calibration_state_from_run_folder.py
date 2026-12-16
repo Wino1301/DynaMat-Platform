@@ -39,6 +39,8 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_s
     CalibrationState,
 )
 
+from dynamat.ontology.payload_checksum import RunInputCheck, write_used_files
+
 PROV = "http://www.w3.org/ns/prov#"
 QUDT = "http://qudt.org/schema/qudt/"
 DQV = "http://www.w3.org/ns/dqv#"
@@ -405,6 +407,29 @@ class TestSingleSeedHappyPath:
         assert state.uncertainty["identifiability_flag_m"] == "OK"
         import numpy as np
         assert isinstance(state.uncertainty["covariance_matrix"], np.ndarray)
+
+    def test_input_files_compared_with_the_recorded(
+        self, single_seed_run_folder, fake_ontology_manager, monkeypatch, caplog,
+    ):
+        """A run compares what it read with what is on disk; one without checksums still loads."""
+        state = CalibrationState.from_run_folder(single_seed_run_folder, fake_ontology_manager)
+        assert state.input_check == RunInputCheck()
+        assert not [r for r in caplog.records if "input files" in r.getMessage()]
+
+        path = single_seed_run_folder / "PINN_A356_001_calibration_activity.ttl"
+        graph = Graph().parse(path, format="turtle")
+        files = {f"{DYN_NS}DYNML_A356_000{i}_SHPBTest_processed_csv": str(i) * 64 for i in (1, 2)}
+        write_used_files(graph, URIRef(f"{DYN_NS}PINN_A356_001_CalibActivity"), files)
+        graph.serialize(destination=str(path), format="turtle")
+        now = dict(files)
+        now[f"{DYN_NS}DYNML_A356_0002_SHPBTest_processed_csv"] = "f" * 64
+        dataset = CalibrationState.from_run_folder(single_seed_run_folder, fake_ontology_manager).dataset
+        dataset.used_files = lambda: now
+
+        state = CalibrationState.from_run_folder(single_seed_run_folder, fake_ontology_manager)
+        assert state.input_check.changed == (f"{DYN_NS}DYNML_A356_0002_SHPBTest_processed_csv",)
+        assert state.training_result is not None
+        assert "1 of 2 input files changed since the saved run: DYNML_A356_0002" in caplog.text
 
     def test_not_ensemble(self, single_seed_run_folder, fake_ontology_manager):
         state = CalibrationState.from_run_folder(

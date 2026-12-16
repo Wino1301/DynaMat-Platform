@@ -283,8 +283,10 @@ def _recompute(
     column's ``relative_uncertainty_<channel>`` scalar, and checks that the
     recomputed gate column reproduces the saved one.
     """
+    from ...ontology.payload_checksum import check_file
     from ...ontology.qudt import QUDTConverter
 
+    check_file(processed, test_graph)
     df = pd.read_parquet(processed) if processed.suffix == ".parquet" else pd.read_csv(processed)
     missing = [c for c in (*_PULSE_COLUMNS.values(), _TIME_COLUMN) if c not in df.columns]
     if missing:

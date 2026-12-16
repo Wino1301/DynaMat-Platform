@@ -91,6 +91,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -481,6 +482,70 @@ class TestAnalysis:
 
         refused = _save(om, mode="edit")
         assert any("is analysed" in e for e in refused.errors)
+
+    def test_files_are_checksummed_and_regenerate_to_the_same_bytes(self, om, setup_record, monkeypatch,
+                                                                    tmp_path):
+        """Also after the catalog's wave speed moved: the record's own is used.
+
+        The recording has more decimals than the stored raw CSV keeps, as
+        an oscilloscope's does.
+        """
+        import numpy as np
+        import pandas as pd
+
+        from dynamat.mechanical.shpb import regenerate as R
+        from dynamat.mechanical.shpb.io import equipment_resolver
+        from dynamat.ontology import payload_checksum as PC
+
+        def resolve(shift):
+            def resolved(**kwargs):
+                equipment = equipment_resolver.resolve_equipment(**kwargs)
+                equipment["incident_bar"]["wave_speed"] += shift
+                return equipment
+            return resolved
+
+        recording = pd.read_csv(RAW_CSV)
+        noise = np.random.default_rng(0).uniform(-4e-7, 4e-7, (len(recording), 2))
+        recording[["incident", "transmitted"]] += noise
+        recording.to_csv(tmp_path / "scope.csv", index=False, float_format="%.9f")
+        raw_input = replace(_raw(), csv=tmp_path / "scope.csv")
+
+        # A catalog value with more digits than rdflib writes.
+        monkeypatch.setattr("dynamat.mechanical.shpb.io.resolve_equipment", resolve(0.000459570298))
+        result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=raw_input,
+                       windows=STORED_WINDOWS, shifts=STORED_SHIFTS, dry_run=False, run_search_checks=False)
+        assert result.written, _messages(result)
+        graph = Graph().parse(result.ttl_path, format="turtle")
+        paths = {kind: setup_record / where for kind, where in (
+            ("raw_csv", f"raw/{TEST_ID}_raw.csv"),
+            ("processed_csv", f"processed/{TEST_ID}_processed.csv"),
+            ("processed_parquet", f"processed/{TEST_ID}_processed.parquet"))}
+        for kind, path in paths.items():
+            assert PC.read_checksums(graph, URIRef(f"{DYN}{TEST_ID}_{kind}")) == {PC.digest_file(path)}
+
+        speeds = list(graph.objects(URIRef(DYN + TEST_ID), URIRef(DYN + "hasPulseSpeed")))
+        assert len(speeds) == 1
+        speed = graph.value(speeds[0], URIRef("http://qudt.org/schema/qudt/numericValue")).toPython()
+        assert f"{speed:.10f}".endswith("3214595703")
+
+        csv = paths["processed_csv"].read_bytes()
+        shutil.rmtree(setup_record / "processed")
+        monkeypatch.setattr(R, "resolve_equipment", resolve(-30.0))
+        again = R.regenerate_specimen(SPECIMEN, om, apply=True, specimens_dir=setup_record.parent)
+        assert again.ok and len(again.written) == 2, again.skipped
+        assert (again.raw_status, again.csv_status) == (PC.SAME, PC.SAME)
+        assert not again.wave_speed_from_catalog
+        assert paths["processed_csv"].read_bytes() == csv
+
+        # Neither a changed raw file nor a record without a speed stops it; both are said.
+        raw = paths["raw_csv"]
+        raw.write_bytes(raw.read_bytes().replace(b"\r\n", b"\n"))
+        ttl = Path(result.ttl_path)
+        ttl.write_text(ttl.read_text(encoding="utf-8").replace("dyn:hasPulseSpeed", "dyn:wasPulseSpeed"),
+                       encoding="utf-8")
+        again = R.regenerate_specimen(SPECIMEN, om, specimens_dir=setup_record.parent, force=True)
+        assert again.ok and again.wave_speed_from_catalog
+        assert (again.raw_status, again.csv_status) == (PC.DIFFERS, PC.DIFFERS)
 
     def test_alignment_output_is_not_a_choice(self, om, setup_record):
         result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),

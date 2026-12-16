@@ -493,6 +493,7 @@ class CalibrationLauncherPage(BaseWizardPage):
             self._selected_summary.run_dir, self._next_target_id,
         )
         wizard.next()
+        wizard._show_input_check()
 
     def _on_fork_clicked(self) -> None:
         """Derive a new calibration from the selected run.

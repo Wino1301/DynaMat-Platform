@@ -160,6 +160,8 @@ def _load_experiment(specimen_dir) -> tuple[np.ndarray, np.ndarray] | None:
         import pandas as pd
 
         from dynamat.mechanical.shpb.io import response_end as RE
+        from dynamat.ontology.payload_checksum import check_saved_file
+        check_saved_file(parquet, RE.test_ttl_of_processed(parquet))
         df = RE.cut_frame(pd.read_parquet(parquet), RE.response_end_for_processed(parquet))
     except Exception as exc:
         logger.warning("Could not read experiment parquet %s: %s", parquet, exc)

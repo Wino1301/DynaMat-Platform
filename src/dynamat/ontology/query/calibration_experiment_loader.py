@@ -28,7 +28,8 @@ Classes:
 - ``dyn:hasAlignmentParams`` / ``dyn:hasResponseEndIndex`` — the
   operator's end of the response: the loading and assessment windows end
   there at the latest (2026-12-10)
-- ``dyn:AnalysisFile`` — processed CSV path resolution
+- ``dyn:AnalysisFile`` — processed CSV path resolution, and its
+  ``dyn:hasChecksum``, compared with the file as it is read
 - ``dyn:SpecimenBatchID`` — optional batch-level filter
 
 Properties:
@@ -77,6 +78,8 @@ Related Modules
   builders consumed by every query method.
 - :mod:`dynamat.ontology.query.quantity_helpers` — canonical
   coercion via :func:`extract_numeric_value`.
+- :mod:`dynamat.ontology.payload_checksum` — the checksum of each CSV
+  read, which the calibration writers record on the run.
 - :mod:`dynamat.ontology.qudt.qudt_converter` — SI conversions for
   density, temperature, time, and stress units.
 - :mod:`dynamat.models.constitutive` — supplies the :class:`ConstitutiveModel`
@@ -86,16 +89,29 @@ Related Modules
   :class:`CalibrationDataset`.
 """
 
+import csv
+import io
 import logging
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
+from rdflib import Graph, URIRef
 
 from dynamat.config import config
 from .binding_helpers import bind_uri, finalize
 from .quantity_helpers import extract_numeric_value
+from dynamat.ontology.payload_checksum import (
+    DIFFERS,
+    DYN,
+    NOT_RECORDED,
+    FileStatus,
+    check_saved_file,
+    compare,
+    digest_bytes,
+    read_checksums,
+)
 from dynamat.ontology.qudt import QUDTConverter
 from dynamat.models.constitutive import (
     JOHNSON_COOK,
@@ -172,6 +188,12 @@ class TestData:
         Per-test weight (placeholder; 1.0 until soft weighting lands).
     dqv_metrics : dict[str, float] or None
         All DQV metric values fetched from the test's trust card.
+    file_uri, file_checksum : str
+        The processed CSV the arrays came from (``dyn:AnalysisFile`` URI)
+        and the SHA-256 of the bytes that were read.
+    file_status : {"same", "differs", "not recorded", "missing"}
+        Those bytes against the checksum on the test's record.  Only
+        reported: a test whose file differs is loaded all the same.
     """
 
     test_uri: str
@@ -205,6 +227,10 @@ class TestData:
     # All DQV quality measurements queried from ScienceTrustCard.
     # Keys are full metric URIs, values are floats.
     dqv_metrics: Optional[Dict[str, float]] = None
+
+    file_uri: str = ""
+    file_checksum: str = ""
+    file_status: FileStatus = NOT_RECORDED
 
     @property
     def assessment_mask(self) -> np.ndarray:
@@ -297,6 +323,9 @@ class TestManifestEntry:
         carry very different weight when a reader audits the run.  Only
         ever set on entries the loader itself included, so a manually
         excluded test is always one that passed every gate.
+    file_uri, file_checksum : str
+        The processed CSV read and its SHA-256, on an included test only:
+        the runs and bounds derivations record what they used.
     """
 
     test_uri: str
@@ -309,6 +338,8 @@ class TestManifestEntry:
     n_points: int = 0
     strain_rate_mean: float = 0.0
     excluded_by_user: bool = False
+    file_uri: str = ""
+    file_checksum: str = ""
 
 
 def _compute_normalisation_ranges(
@@ -617,6 +648,13 @@ class CalibrationDataset:
         """
         return [asdict(e) for e in self.manifest]
 
+    def used_files(self) -> Dict[str, str]:
+        """Map the processed CSV of each included test to its checksum as read.
+
+        What a run records of its inputs; nothing for an excluded test.
+        """
+        return {t.file_uri: t.file_checksum for t in self.tests if t.file_checksum}
+
     def with_exclusions(
         self, test_uris: Optional[Iterable[str]]
     ) -> "CalibrationDataset":
@@ -684,6 +722,8 @@ class CalibrationDataset:
                 included=False,
                 excluded_by_user=True,
                 exclusion_reason=_MANUAL_EXCLUSION_REASON,
+                file_uri="",
+                file_checksum="",
             )
             if (e.included and e.test_uri in drop)
             else e
@@ -1145,8 +1185,11 @@ class CalibrationExperimentLoader:
                     manifest.append(entry)
                     continue
 
-                # Load CSV
-                df = self._load_csv(csv_path)
+                # One read: the bytes that are parsed are the bytes hashed.
+                content = csv_path.read_bytes()
+                df = self._parse_csv(content)
+                file_uri = str(DYN[f"{csv_path.stem}_csv"])
+                checksum = digest_bytes(content)
 
                 # Extract columns
                 stress = df[self.STRESS_COL]
@@ -1225,10 +1268,14 @@ class CalibrationExperimentLoader:
                     assessment_end=a_end,
                     w_test=1.0,
                     dqv_metrics=metrics,
+                    file_uri=file_uri,
+                    file_checksum=checksum,
+                    file_status=self._file_status(csv_path, file_uri, checksum),
                 )
                 tests.append(td)
 
                 entry.included = True
+                entry.file_uri, entry.file_checksum = file_uri, checksum
                 entry.n_points = len(stress)
                 _m = td.assessment_mask
                 entry.strain_rate_mean = (
@@ -2084,19 +2131,31 @@ class CalibrationExperimentLoader:
 
         return None
 
-    def _load_csv(self, csv_path: Path) -> Dict[str, np.ndarray]:
-        """Load a processed CSV into ``{column_name: ndarray}`` via stdlib ``csv``."""
-        import csv
-
-        with open(csv_path, "r") as f:
-            reader = csv.reader(f)
-            headers = next(reader)
-            data = {h.strip(): [] for h in headers}
-            for row in reader:
-                for h, v in zip(headers, row):
-                    data[h.strip()].append(float(v))
+    @staticmethod
+    def _parse_csv(content: bytes) -> Dict[str, np.ndarray]:
+        """Parse a processed CSV into ``{column_name: ndarray}`` via stdlib ``csv``."""
+        reader = csv.reader(io.StringIO(content.decode("utf-8")))
+        headers = next(reader)
+        data = {h.strip(): [] for h in headers}
+        for row in reader:
+            for h, v in zip(headers, row):
+                data[h.strip()].append(float(v))
 
         return {k: np.array(v) for k, v in data.items()}
+
+    def _file_status(self, csv_path: Path, file_uri: str, checksum: str) -> FileStatus:
+        """Compare a processed CSV, as read, with the checksum on its record.
+
+        The shared graph parses each record once per session.  A test
+        analysed again since then has a new record on disk, so a
+        difference is confirmed there before it is reported.
+        """
+        graph: Graph = self.om.loader.graph
+        status = compare(checksum, read_checksums(graph, URIRef(file_uri)))
+        if status != DIFFERS:
+            return status
+        record = csv_path.parents[1] / f"{csv_path.stem.removesuffix('_processed')}.ttl"
+        return check_saved_file(csv_path, record)
 
     def _resolve_model(
         self, family: str, material_uri: str

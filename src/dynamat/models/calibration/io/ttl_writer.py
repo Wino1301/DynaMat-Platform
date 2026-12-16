@@ -71,6 +71,9 @@ Writes:
 - ``rdfs:label``.
 - ``prov:startedAtTime`` / ``prov:endedAtTime`` / ``prov:used`` /
   ``prov:generated`` / ``prov:wasGeneratedBy``.
+- ``prov:qualifiedUsage`` / ``prov:Usage`` / ``prov:entity`` with
+  ``dyn:hasChecksum`` / ``dyn:hasChecksumAlgorithm`` — each input file
+  and its checksum as read (payload ``used_files``).
 - ``qudt:QuantityValue`` / ``qudt:numericValue`` / ``qudt:unit``
   / ``qudt:hasQuantityKind`` / ``qudt:standardUncertainty`` (point
   values, via :mod:`rdf_core`).
@@ -146,6 +149,7 @@ from dynamat.gui.parsers.rdf_core import (
     create_quantity_value,
 )
 from dynamat.models.constitutive import JOHNSON_COOK, ConstitutiveModel
+from dynamat.ontology.payload_checksum import write_used_files
 from dynamat.ontology.query.binding_helpers import bind_literal, bind_uri, finalize
 from dynamat.ontology.value_roles import DETERMINED, SPECIFIED
 
@@ -357,6 +361,9 @@ class CalibrationTTLWriter:
               ``dyn:usedZABounds``).
             - ``material_uri`` : str — full or prefixed URI.
             - ``test_uris`` : list[str] — tests used by this activity.
+            - ``used_files`` : dict[str, str], optional — the processed
+              CSV of each of those tests -> its checksum as read
+              (``CalibrationDataset.used_files``).
             - ``card_uri`` : str — generated parameter card URI.
             - ``bounds_uri`` : str — bounds individual URI.
             - ``config`` : dict — calibration config (thresholds + weighting).
@@ -418,6 +425,7 @@ class CalibrationTTLWriter:
         # PROV-O: used tests
         for test_uri in data.get("test_uris", []):
             g.add((activity_uri, PROV.used, self._uri(test_uri)))
+        write_used_files(g, activity_uri, data.get("used_files", {}))
 
         # PROV-O: generated card
         if "card_uri" in data:

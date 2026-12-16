@@ -332,6 +332,28 @@ dyn:DYNML_SS316_0009 a dyn:Specimen ; dyn:hasMaterial dyn:SS316 .
         assert values["hasStrikerVelocity"] == 21.25
 
 
+class TestLoadSourceFileStatus:
+    """A source says whether its file is the one the record describes (2026-12-15)."""
+
+    def test_status(self, specimen_tree, ontology_manager):
+        from rdflib import Graph, Literal
+
+        from dynamat.ontology import payload_checksum as PC
+
+        (test,) = [t for t in discover_tests() if t.has_processed]
+        assert ds.load_source(test, "processed", ontology_manager).file_status == PC.NOT_RECORDED
+
+        record, node = Graph(), PC.DYN[f"{test.test_id}_processed_csv"]
+        record.add((node, PC.DYN.hasFileName, Literal(test.processed_csv.name)))
+        PC.write_checksum(record, node, PC.digest_file(test.processed_csv))
+        record.serialize(test.processed_csv.parents[1] / f"{test.test_id}.ttl", format="turtle")
+        assert ds.load_source(test, "processed", ontology_manager).file_status == PC.SAME
+
+        test.processed_csv.write_text("true_strain_3w,true_stress_1w\n0,1\n", encoding="utf-8")
+        source = ds.load_source(test, "processed", ontology_manager)
+        assert source.file_status == PC.DIFFERS and len(source.dataframe) == 1
+
+
 class TestLoadSourceResponseEnd:
     """A processed source is read up to the test's response end; raw never (2026-12-10)."""
 

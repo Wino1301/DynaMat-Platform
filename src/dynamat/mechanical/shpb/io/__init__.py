@@ -25,6 +25,8 @@ Six modules wire the SHPB analysis state to and from disk:
   response (``dyn:hasResponseEndIndex``): from a form, a record, or the
   test TTL beside a processed file, and the cut of results and frames
   (imported as a module, not re-exported).
+- :mod:`processed_files` — the bytes of the processed CSV and its Parquet
+  twin, shared by the export and the regeneration (imported as a module).
 
 Ontology Terms
 --------------

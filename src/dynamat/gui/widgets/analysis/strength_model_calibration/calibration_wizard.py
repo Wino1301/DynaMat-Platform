@@ -230,6 +230,13 @@ class CalibrationWizard(QWizard):
             self._initial_run_dir, target,
         )
         self.next()
+        self._show_input_check()
+
+    def _show_input_check(self) -> None:
+        """Say on the page just opened whether the loaded run's input files changed since."""
+        check, page = self.state.input_check, self.currentPage()
+        if check is not None and hasattr(page, "set_status"):
+            page.set_status(check.summary())
 
     def _setup_wizard(self) -> None:
         """Configure wizard appearance."""

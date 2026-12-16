@@ -22,8 +22,9 @@ the same gate, with the same provenance:
    (``dyn:DYNML_SS316_0040_SHPBTest``, ``..._alignment``, ...), blank
    nodes untouched.
 3. **Bundle** (:func:`write_test_bundle`): raw CSV (canonical columns),
-   processed CSV + parquet twin, their ``dyn:AnalysisFile`` metadata,
-   the measured rise time (and wave speed, elastic), the gauge
+   processed CSV + parquet twin, their ``dyn:AnalysisFile`` metadata with
+   the checksum of each file, the bar wave speed the analysis used, the
+   measured rise time (and wave speed, elastic), the gauge
    calibration certificate (elastic), the provenance stamps
    (:mod:`dynamat.ontology.provenance`), all staged under
    ``<save_dir>/.staging``; then the ``InputContract`` gate on the
@@ -52,6 +53,9 @@ Ontology Terms
   / ``dyn:hasReflectedDetectionParams`` -- per-pulse links
 - ``dyn:RawSignal`` / ``dyn:DataSeries`` / ``dyn:AnalysisFile`` --
   series and files (``dyn:hasFilePath`` relative to the bundle)
+- ``dyn:hasChecksum`` / ``dyn:hasChecksumAlgorithm`` -- on each file node
+- ``dyn:hasPulseSpeed`` -- the wave speed the strain series were computed
+  with, unrounded
 - ``dyn:hasPulseRiseTime`` (on the test) / ``dyn:hasEchoSpeed`` (on its
   transmission bar) -- ``dc:source "Computed"`` + ``prov:wasGeneratedBy``
   the test
@@ -79,6 +83,9 @@ Related Modules
 - :mod:`dynamat.services.shpb_tests` -- the headless caller
 - :mod:`dynamat.mechanical.shpb.io.results_graph_builder` -- the
   windowed / processed series graph
+- :mod:`dynamat.mechanical.shpb.io.processed_files` -- the processed
+  files' format, shared with the regenerator
+- :mod:`dynamat.ontology.payload_checksum` -- the checksums
 - :mod:`dynamat.ontology.input_contract` -- the gate
 - :mod:`dynamat.ontology.provenance` -- the stamps
 
@@ -92,10 +99,10 @@ this package: the wizard imports ``io`` during its boot sequence.
 from __future__ import annotations
 
 import logging
-import os
 import shutil
 import tempfile
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -104,6 +111,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from rdflib import BNode, Graph, Literal as RDFLiteral, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
+from . import processed_files
 from .record_setup import TEST_PLACEHOLDER
 
 if TYPE_CHECKING:
@@ -118,6 +126,7 @@ DYN_NS = "https://dynamat.utep.edu/ontology#"
 _DYN = Namespace(DYN_NS)
 _PROV = Namespace("http://www.w3.org/ns/prov#")
 _DQV = Namespace("http://www.w3.org/ns/dqv#")
+_QUDT = Namespace("http://qudt.org/schema/qudt/")
 
 Stage = Literal["setup", "analysis"]
 
@@ -146,9 +155,6 @@ EQUIPMENT_EXCLUDED_PROPERTIES = frozenset({
     # the alignment page's results and search (alignment_graph)
     "hasTransmittedShift", "hasReflectedShift", "hasFrontIndex", "hasShiftSearch",
 })
-
-# Parquet twin of the processed CSV.
-_PARQUET_ROW_GROUP = 10000
 
 
 def detection_placeholder(pulse: str) -> str:
@@ -733,6 +739,58 @@ def assemble_test_graph(
 # ============================================================================
 # Additions at write time
 # ============================================================================
+
+def set_pulse_speed(
+    final: Graph, test_node: URIRef, state: Any, *, ontology_manager: OntologyManager, ns_manager: Any,
+) -> None:
+    """
+    Set ``dyn:hasPulseSpeed`` to the bar wave speed the analysis used, unrounded.
+
+    The form rules fill the property from the same catalog value, rounded
+    for display (4947.171 for 4947.171459...).  The strain, strain-rate and
+    face-velocity series scale with it, so the exact number is what lets
+    :mod:`dynamat.mechanical.shpb.regenerate` rebuild the processed files
+    after the catalog value has moved on.
+
+    Parameters
+    ----------
+    final : rdflib.Graph
+        The test's graph; mutated.
+    test_node : URIRef
+        The test.
+    state : SHPB analysis state
+        Its ``equipment_properties`` hold the incident bar the calculator used.
+    ontology_manager : OntologyManager
+        Supplies the property's unit and kind.
+    ns_manager : NamespaceManager
+        Namespace registry.
+    """
+    from dynamat.gui.parsers import rdf_core
+    from dynamat.ontology.query import extract_numeric_value
+    from dynamat.ontology.types import COMPUTED_SOURCE
+
+    bar = (state.equipment_properties or {}).get('incident_bar', {})
+    speed = extract_numeric_value(bar.get('wave_speed'))
+    if not speed:
+        return
+    qv = {'value': float(speed), 'unit': 'unit:M-PER-SEC', 'quantity_kind': 'qkdv:Velocity',
+          'source': COMPUTED_SOURCE, 'activity': str(test_node)}
+    if bar.get('wave_speed_unc'):
+        qv['uncertainty'] = bar['wave_speed_unc']
+    for rounded in list(final.objects(test_node, _DYN.hasPulseSpeed)):
+        final.remove((test_node, _DYN.hasPulseSpeed, rounded))
+        final.remove((rounded, None, None))
+    node = rdf_core.create_quantity_value(
+        final, qv, property_uri=f"{DYN_NS}hasPulseSpeed",
+        ontology_graph=ontology_manager.graph, ns_manager=ns_manager)
+    final.add((test_node, _DYN.hasPulseSpeed, node))
+
+
+def _pulse_speed_values(final: Graph, test_node: URIRef) -> list[RDFLiteral]:
+    """The number of ``dyn:hasPulseSpeed``, which the record keeps in full."""
+    return [value for node in final.objects(test_node, _DYN.hasPulseSpeed)
+            for value in final.objects(node, _QUDT.numericValue)]
+
 
 def add_measured_pulse_properties(
     final: Graph, test_node: URIRef, state: Any, *, ontology_manager: OntologyManager, ns_manager: Any,
@@ -1364,6 +1422,7 @@ def write_test_bundle(
 
         if stage == "analysis":
             _stage_files(state, final, staging_dir, clean, ns, timestamp)
+            set_pulse_speed(final, test_node, state, ontology_manager=ontology_manager, ns_manager=ns)
             add_measured_pulse_properties(final, test_node, state, ontology_manager=ontology_manager,
                                           ns_manager=ns)
             add_calibration_certificate(final, state, clean)
@@ -1389,7 +1448,7 @@ def write_test_bundle(
         for s, o in list(final.subject_objects(RDF.type)):
             if not set(final.predicates(s)) - {RDF.type}:
                 final.remove((s, RDF.type, o))
-        rdf_core.save_graph(final, staging_dir / f"{clean}.ttl")
+        rdf_core.save_graph(final, staging_dir / f"{clean}.ttl", exact=_pulse_speed_values(final, test_node))
         files = promote_staging(staging_dir, save_dir)
         promoted = True
         state.exported_file_path = str(target_ttl)
@@ -1429,13 +1488,8 @@ def _stage_files(state: Any, final: Graph, staging_dir: Path, clean: str, ns: An
     handler.validate_structure()
     csv_path = raw_dir / f"{clean}_raw.csv"
     handler.save_to_csv(csv_path)
-    raw_node = rdf_core.create_instance_uri(f"{clean}_raw_csv", ns)
-    for prop in (_DYN.hasFilePath, _DYN.hasFileName, _DYN.hasFileSize, _DYN.hasCreatedDate):
-        final.remove((raw_node, prop, None))
-    final.add((raw_node, _DYN.hasFilePath, lit(csv_path.relative_to(staging_dir).as_posix())))
-    final.add((raw_node, _DYN.hasFileName, lit(csv_path.name)))
-    final.add((raw_node, _DYN.hasFileSize, lit(os.path.getsize(csv_path))))
-    final.add((raw_node, _DYN.hasCreatedDate, lit(timestamp)))
+    _describe_file(final, rdf_core.create_instance_uri(f"{clean}_raw_csv", ns), csv_path,
+                   staging_dir, timestamp, lit)
 
     if not state.calculation_results:
         return
@@ -1446,42 +1500,42 @@ def _stage_files(state: Any, final: Graph, staging_dir: Path, clean: str, ns: An
     series = {k: v for k, v in state.calculation_results.items() if hasattr(v, '__len__')}
     frame = pd.DataFrame(series)
     processed_path = processed_dir / f"{clean}_processed.csv"
-    frame.to_csv(processed_path, index=False, float_format='%.6e')
+    processed_path.write_bytes(processed_files.csv_bytes(frame))
     processed_node = rdf_core.create_instance_uri(f"{clean}_processed_csv", ns)
-    for prop in (_DYN.hasFilePath, _DYN.hasFileName, _DYN.hasFileSize, _DYN.hasColumnCount, _DYN.hasCreatedDate):
-        final.remove((processed_node, prop, None))
-    final.add((processed_node, _DYN.hasFilePath, lit(processed_path.relative_to(staging_dir).as_posix())))
-    final.add((processed_node, _DYN.hasFileName, lit(processed_path.name)))
-    final.add((processed_node, _DYN.hasFileSize, lit(os.path.getsize(processed_path))))
-    final.add((processed_node, _DYN.hasCreatedDate, lit(timestamp)))
+    final.remove((processed_node, _DYN.hasColumnCount, None))
+    _describe_file(final, processed_node, processed_path, staging_dir, timestamp, lit)
 
-    parquet_path = processed_dir / f"{clean}_processed.parquet"
-    try:
-        frame.to_parquet(parquet_path, engine="pyarrow", compression="snappy",
-                         row_group_size=_PARQUET_ROW_GROUP, index=False)
-    except ImportError:
-        logger.warning("pyarrow not installed — skipping the Parquet twin")
+    parquet = processed_files.parquet_bytes(frame)
+    if parquet is None:
         return
+    parquet_path = processed_dir / f"{clean}_processed.parquet"
+    parquet_path.write_bytes(parquet)
     parquet_node = rdf_core.create_instance_uri(f"{clean}_processed_parquet", ns)
-    for prop in (_DYN.hasFilePath, _DYN.hasFileName, _DYN.hasFileFormat, _DYN.hasFileSize,
-                 _DYN.hasDataPointCount, _DYN.hasColumnCount, _DYN.hasCompression,
-                 _DYN.hasRowGroupSize, _DYN.hasCreatedDate):
-        final.remove((parquet_node, prop, None))
     final.add((parquet_node, RDF.type, _DYN.AnalysisFile))
-    final.add((parquet_node, _DYN.hasFilePath, lit(parquet_path.relative_to(staging_dir).as_posix())))
-    final.add((parquet_node, _DYN.hasFileName, lit(parquet_path.name)))
-    final.add((parquet_node, _DYN.hasFileFormat, lit("parquet")))
-    final.add((parquet_node, _DYN.hasFileSize, lit(os.path.getsize(parquet_path))))
-    final.add((parquet_node, _DYN.hasDataPointCount, lit(len(frame))))
-    final.add((parquet_node, _DYN.hasColumnCount, lit(len(frame.columns))))
-    final.add((parquet_node, _DYN.hasCompression, lit("snappy")))
-    final.add((parquet_node, _DYN.hasRowGroupSize, lit(_PARQUET_ROW_GROUP)))
-    final.add((parquet_node, _DYN.hasCreatedDate, lit(timestamp)))
+    _describe_file(final, parquet_node, parquet_path, staging_dir, timestamp, lit)
+    final.set((parquet_node, _DYN.hasFileFormat, lit("parquet")))
+    final.set((parquet_node, _DYN.hasDataPointCount, lit(len(frame))))
+    final.set((parquet_node, _DYN.hasColumnCount, lit(len(frame.columns))))
+    final.set((parquet_node, _DYN.hasCompression, lit(processed_files.PARQUET_COMPRESSION)))
+    final.set((parquet_node, _DYN.hasRowGroupSize, lit(processed_files.PARQUET_ROW_GROUP)))
     test_node = rdf_core.create_instance_uri(clean, ns)
     final.add((test_node, _DYN.hasAnalysisFile, parquet_node))
     # Every series in the CSV is in the parquet twin too.
     for series_node in list(final.subjects(_DYN.hasDataFile, processed_node)):
         final.add((series_node, _DYN.hasDataFile, parquet_node))
+
+
+def _describe_file(
+    final: Graph, node: URIRef, path: Path, staging_dir: Path, timestamp: str, lit: Callable[[Any], Any],
+) -> None:
+    """Set where a staged file is, its size, date and checksum on its ``dyn:AnalysisFile`` *node*."""
+    from dynamat.ontology.payload_checksum import digest_file, write_checksum
+
+    final.set((node, _DYN.hasFilePath, lit(path.relative_to(staging_dir).as_posix())))
+    final.set((node, _DYN.hasFileName, lit(path.name)))
+    final.set((node, _DYN.hasFileSize, lit(path.stat().st_size)))
+    final.set((node, _DYN.hasCreatedDate, lit(timestamp)))
+    write_checksum(final, node, digest_file(path))
 
 
 def _log_duplicates(final: Graph) -> None:

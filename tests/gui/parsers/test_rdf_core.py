@@ -528,6 +528,20 @@ class TestSaveGraph:
         g2.parse(out, format='turtle')
         assert (subj, RDF.type, URIRef(DYN["TestClass"])) in g2
 
+    def test_exact_doubles_keep_every_digit(self, tmp_path):
+        """rdflib writes 7 significant digits; only the doubles asked for keep the rest."""
+        g = Graph()
+        rdf_core.setup_namespaces(g)
+        values = {name: Literal(v, datatype=XSD.double) for name, v in (
+            ("Exact", 4923.970707188033), ("Small", 1.23456789012e-7), ("Other", 4947.171459570298))}
+        for name, value in values.items():
+            g.add((URIRef(DYN[name]), URIRef(DYN["hasValue"]), value))
+        out = tmp_path / "exact.ttl"
+        rdf_core.save_graph(g, out, exact=[values["Exact"], values["Small"]])
+        g2 = Graph().parse(out, format="turtle")
+        read = {name: g2.value(URIRef(DYN[name]), URIRef(DYN["hasValue"])).toPython() for name in values}
+        assert read == {"Exact": 4923.970707188033, "Small": 1.23456789012e-7, "Other": 4947.171}
+
     def test_decimal_inside_string_literal_not_promoted(self, tmp_path):
         # Regression: the xsd:double promotion regexes run on the raw
         # serialized text and must NOT edit a decimal that lives inside a

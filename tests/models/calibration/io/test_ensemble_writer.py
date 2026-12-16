@@ -82,6 +82,16 @@ def writer(ontology_manager):
 
 class TestWriteEnsembleActivity:
 
+    def test_used_files(self, writer, tmp_path):
+        from dynamat.ontology.payload_checksum import read_used_files
+
+        files = {
+            "https://dynamat.utep.edu/ontology#DYNML_A356_0001_SHPBTest_processed_csv": "a" * 64}
+        out = tmp_path / "act.ttl"
+        writer.write_ensemble_activity({"created_by": _CREATOR, "activity_id": "EnsembleAct_Files",
+                                        "ensemble_size": 3, "used_files": files}, out)
+        assert read_used_files(Graph().parse(out, format="turtle"), writer._ns.DYN["EnsembleAct_Files"]) == files
+
     def test_returns_same_path(self, writer, tmp_path):
         out = tmp_path / "ensemble_activity.ttl"
         data = {"created_by": _CREATOR,

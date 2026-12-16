@@ -28,6 +28,11 @@ How it stays faithful
 - **Every other parameter comes off the TTL too**, through the one
   :class:`TestTTLLoader` the wizard uses, so a regenerated file reflects the
   analysis that was actually performed rather than current defaults.
+- **The bar wave speed is the record's** (``dyn:hasPulseSpeed``), not
+  today's catalog value.  The catalog value is a consensus of the elastic
+  tests and moves as they come in, and every strain, strain-rate and
+  face-velocity column scales with it.  A record without one falls back to
+  the catalog and says so (:attr:`RegenerateResult.wave_speed_from_catalog`).
 - **Windows are re-detected and checked against the stored indices**
   (the stored computed ``dyn:PulseWindow``, else the stored window, legacy
   ``dyn:hasStartIndex`` / ``dyn:hasEndIndex``).  A difference is reported
@@ -56,6 +61,15 @@ with no ``processed/`` output — the fresh-clone case), or ``--single-runs
 ID [ID ...]``.  Sweeping everything on every invocation re-derives work
 already on disk and re-opens the gate on archives nobody asked to touch.
 
+Checksums
+---------
+A record holds the checksum of the processed CSV it was written with
+(``dyn:hasChecksum``).  The regenerated CSV is compared with it
+(:attr:`RegenerateResult.csv_status`), also when there is no processed file
+on disk to compare with; so is the raw CSV it was computed from
+(:attr:`RegenerateResult.raw_status`).  Both are only reported: the write
+goes on, and the record is not touched, so the mismatch stays visible.
+
 Reproducibility gate
 --------------------
 When a ``processed/`` file is already present, ``--regenerate`` compares
@@ -78,6 +92,8 @@ Ontology Terms
 - ``dyn:PulseDetectionParams`` / ``dyn:SegmentationParams`` /
   ``dyn:AlignmentParams`` — the per-stage parameters replayed
 - ``dyn:performedOn`` — links the test to its specimen
+- ``dyn:hasPulseSpeed`` — the bar wave speed the analysis used
+- ``dyn:hasChecksum`` — of the raw and processed CSV, compared
 
 Related Modules
 ---------------
@@ -86,6 +102,9 @@ Related Modules
   resolver
 - :mod:`dynamat.mechanical.shpb.pipeline` — the state and the stages
 - :mod:`dynamat.mechanical.shpb.core.pulse_alignment` — ``apply_shifts``
+- :mod:`dynamat.mechanical.shpb.io.processed_files` — the files' format,
+  shared with the export
+- :mod:`dynamat.ontology.payload_checksum` — the comparison
 - :mod:`dynamat.mechanical.shpb.reprocess` — the uncertainty reprocessor
 - :mod:`dynamat.cli` — exposes this via ``dynamat --regenerate``
 """
@@ -101,9 +120,17 @@ import pandas as pd
 from rdflib import Graph, Namespace
 from rdflib.namespace import RDF
 
+from dynamat.ontology.payload_checksum import (
+    NOT_RECORDED,
+    FileStatus,
+    compare,
+    digest_bytes,
+    read_checksums,
+)
+
 from . import pipeline
 from .core import PulseAligner  # noqa: F401  (tests patch regenerate.PulseAligner)
-from .io import TestTTLLoader, resolve_equipment
+from .io import TestTTLLoader, processed_files, resolve_equipment
 from .io.specimen_loader import SpecimenLoader
 from .pipeline import (
     PULSE_SOURCE_CHANNEL,
@@ -180,6 +207,12 @@ class RegenerateResult:
     """Reason the specimen was skipped, or ``None`` when it was processed."""
     window_mismatch: dict[str, tuple] = field(default_factory=dict)
     """Pulse -> (re-detected, stored) window, for each that differs."""
+    wave_speed_from_catalog: bool = False
+    """True when the record has no wave speed, so today's catalog value was used."""
+    raw_status: FileStatus = NOT_RECORDED
+    """The raw CSV against the record's checksum."""
+    csv_status: FileStatus = NOT_RECORDED
+    """The regenerated processed CSV against the record's checksum."""
 
     @property
     def ok(self) -> bool:
@@ -521,6 +554,7 @@ def regenerate_specimen(
         if state.raw_df is None:
             result.skipped = "raw signal CSV not found"
             return result
+        result.raw_status = loader.raw_file_status
 
         graph = Graph()
         graph.parse(str(test_ttl), format="turtle")
@@ -553,6 +587,7 @@ def regenerate_specimen(
         if state.equipment_properties is None:
             result.skipped = "equipment could not be resolved"
             return result
+        result.wave_speed_from_catalog = not _use_recorded_wave_speed(state)
 
         pulses = ('incident', 'transmitted') if state.is_elastic else (
             'incident', 'transmitted', 'reflected'
@@ -580,6 +615,9 @@ def regenerate_specimen(
     processed_dir = specimen_dir / "processed"
     csv_path = processed_dir / f"{test_id}_processed.csv"
     parquet_path = processed_dir / f"{test_id}_processed.parquet"
+    csv = processed_files.csv_bytes(frame)
+    result.csv_status = compare(
+        digest_bytes(csv), read_checksums(graph, _DYN[f"{test_id}_processed_csv"]))
 
     reference = parquet_path if parquet_path.exists() else (
         csv_path if csv_path.exists() else None
@@ -595,17 +633,23 @@ def regenerate_specimen(
         return result
 
     processed_dir.mkdir(parents=True, exist_ok=True)
-    frame.to_csv(csv_path, index=False, float_format='%.6e')
+    csv_path.write_bytes(csv)
     result.written.append(csv_path)
-    try:
-        frame.to_parquet(
-            parquet_path, engine="pyarrow", compression="snappy",
-            row_group_size=10000, index=False,
-        )
+    parquet = processed_files.parquet_bytes(frame)
+    if parquet is not None:
+        parquet_path.write_bytes(parquet)
         result.written.append(parquet_path)
-    except ImportError:
-        logger.warning("pyarrow not installed — Parquet twin skipped")
     return result
+
+
+def _use_recorded_wave_speed(state: AnalysisState) -> bool:
+    """Give the incident bar the wave speed of the record; ``False`` when it has none."""
+    speed = form_number(state.equipment_form_data, 'hasPulseSpeed')
+    if not speed:
+        return False
+    bar = state.equipment_properties['incident_bar']
+    state.equipment_properties['incident_bar'] = {**bar, 'wave_speed': float(speed)}
+    return True
 
 
 def _is_elastic(graph: Graph) -> bool:

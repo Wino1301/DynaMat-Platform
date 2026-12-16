@@ -48,9 +48,10 @@ import pandas as pd
 from rdflib import Graph, Namespace, URIRef
 from rdflib.namespace import RDF
 
-from dynamat.mechanical.shpb.io.response_end import response_end_for_processed
+from dynamat.mechanical.shpb.io.response_end import response_end_for_processed, test_ttl_of_processed
 from dynamat.ontology.consensus.measured_tests import MeasuredTestIndex
 from dynamat.ontology.core.namespace_manager import NamespaceManager
+from dynamat.ontology.payload_checksum import check_saved_file
 
 from .catalog import Family, MissingCatalogValue, bar_family, read_bar, read_si
 from .launch import LaunchShot
@@ -133,6 +134,7 @@ def _read_signals(
     om: "OntologyManager", path: Path, columns: Sequence[str] = (),
 ) -> tuple[np.ndarray, np.ndarray, pd.DataFrame]:
     """Time in seconds, incident strain and *columns* of a processed file."""
+    check_saved_file(path, test_ttl_of_processed(path))
     wanted = [_TIME_COLUMN, _INCIDENT_COLUMN, *columns]
     frame = (pd.read_parquet(path, columns=wanted) if path.suffix == ".parquet"
              else pd.read_csv(path, usecols=wanted))
