@@ -149,6 +149,10 @@ class _StubVisualizationWidget(QWidget):
         super().__init__(parent)
         self.ontology_manager = ontology_manager
         self.main_window = main_window
+        self.refresh_calls: int = 0
+
+    def refresh(self):
+        self.refresh_calls += 1
 
 
 class _StubTtlInspector(QWidget):
@@ -438,6 +442,18 @@ class TestActivitySwitching:
         # widget cached.
         window._switch_activity("not_a_real_activity")
         assert window.current_activity == "not_a_real_activity"
+
+
+class TestVisualizeRefresh:
+
+    def test_looks_for_new_tests_on_every_later_visit(self, window):
+        window._switch_activity("visualize")
+        widget = window.activity_widgets["visualize"]
+        assert widget.refresh_calls == 0    # its constructor has just looked
+        window._switch_activity("inspect")
+        window._switch_activity("visualize")
+        assert window.activity_widgets["visualize"] is widget
+        assert widget.refresh_calls == 1
 
 
 # ============================================================================

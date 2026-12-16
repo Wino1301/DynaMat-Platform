@@ -1,10 +1,17 @@
 """Tests for dynamat.gui.widgets.visualization.visualization_widget.
 
-Pins the pure grouping logic behind the aggregate overlay — exercised without
-a live widget by calling the static :meth:`VisualizationWidget._aggregate_groups`
-directly.
+The loading tests check rows of a live widget whose files are made up; the
+grouping logic behind the aggregate overlay is exercised without a widget by
+calling the static :meth:`VisualizationWidget._aggregate_groups` directly.
 
 Validates that:
+- Checking a test reads only that test, off the GUI thread; unchecking reads
+  nothing, and stops a read that has not started.
+- A file that cannot be read is reported and leaves the others drawn.
+- Opening the tab again reads the checked tests whose files changed, only.
+- An opened file stays until a test is checked; the axis choice outlives an
+  empty table.
+- The selected row's curves stand out; ticking a box draws no emphasis.
 - Experiment (raw / processed) and simulation sources of the same material
   form *separate* aggregate groups, so each reduces to its own band and a
   group never mixes the experiment / sim column schemas (the mix is what
@@ -12,14 +19,16 @@ Validates that:
 - Different materials stay in different groups; first-seen order is preserved.
 - "Color by" offers what differs between the loaded tests, colors the
   curves by it and names it on them; a test's simulation shares its color,
-  Y columns differ by line style, and the plot's own legend stays away
-  above a few curves.
+  Y columns differ by line style.  The plot's own legend stays away above a
+  few curves, with or without a value to color by.
 - The export-controlled materials named before a data export come from the
   loaded specimens; a file opened from the restricted tree counts by itself.
 """
 
 from __future__ import annotations
 
+import threading
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -45,6 +54,213 @@ def _src(specimen_id: str, kind: str) -> PlotDataSource:
     )
 
 
+def _finish(qtbot, widget) -> None:
+    """Wait until the widget's worker has nothing left to do."""
+    qtbot.waitUntil(lambda: not widget.runner.is_busy, timeout=10_000)
+
+
+class _Files:
+    """Four made-up tests; counts what is read and can fail or wait."""
+
+    def __init__(self):
+        self.tests = [
+            widget_module.ds.TestFiles(
+                f"DYNML-A-{i:04d}", f"T{i}", raw_csv=Path(f"r{i}"),
+                processed_csv=Path(f"p{i}"), stamp=(1,))
+            for i in range(1, 5)
+        ]
+        self.read: list[str] = []
+        self.threads: set[int] = set()
+        self.unreadable: set[str] = set()
+        self.gate = threading.Event()
+        self.gate.set()
+        self.reading = threading.Event()
+
+    def load(self, request, _om):
+        self.reading.set()
+        self.gate.wait(10)
+        self.read.append(f"{request.test.test_id} {request.kind}")
+        self.threads.add(threading.get_ident())
+        if request.test.test_id in self.unreadable:
+            raise ValueError("no columns")
+        source = _src(request.test.specimen_id, request.kind)
+        source.test_id = request.test.test_id
+        source.dataframe = pd.DataFrame({"x": [0.0, 1.0], "a": [0.0, 1.0], "b": [0.0, 2.0]})
+        return source
+
+
+class TestLoading:
+
+    @pytest.fixture
+    def files(self, monkeypatch):
+        files = _Files()
+        monkeypatch.setattr(widget_module.ds, "discover_tests", lambda: list(files.tests))
+        monkeypatch.setattr(widget_module.ds, "load_request", files.load)
+        monkeypatch.setattr(widget_module.ds, "test_values", lambda _test, _om: {})
+        return files
+
+    @pytest.fixture
+    def widget(self, qtbot, ontology_manager, files):
+        widget = VisualizationWidget(ontology_manager)
+        qtbot.addWidget(widget)
+        _finish(qtbot, widget)
+        yield widget
+        files.gate.set()
+        widget.runner.shutdown()
+
+    @staticmethod
+    def _check(widget, files, *numbers, checked=True):
+        widget.table._set_checked([files.tests[n - 1] for n in numbers], checked)
+
+    @staticmethod
+    def _drawn(widget):
+        return [source.test_id for source in widget._sources]
+
+    def test_opens_with_nothing_checked(self, widget, files):
+        assert len(widget.table.shown_tests()) == 4
+        assert files.read == [] and widget._sources == []
+
+    def test_reads_only_what_is_new(self, qtbot, widget, files):
+        self._check(widget, files, 2)
+        _finish(qtbot, widget)
+        self._check(widget, files, 4, 1)
+        _finish(qtbot, widget)
+        assert files.read == ["T2 processed", "T1 processed", "T4 processed"]
+        assert self._drawn(widget) == ["T1", "T2", "T4"]
+        assert threading.get_ident() not in files.threads
+
+    def test_unchecking_redraws_at_once(self, qtbot, widget, files):
+        self._check(widget, files, 1, 2)
+        _finish(qtbot, widget)
+        self._check(widget, files, 1, checked=False)
+        assert self._drawn(widget) == ["T2"] and len(files.read) == 2
+        self._check(widget, files, 2, checked=False)
+        assert self._drawn(widget) == [] and widget.plot.figure.axes[0].lines[:] == []
+
+    def test_unchecking_stops_a_read_that_has_not_started(self, qtbot, widget, files):
+        files.gate.clear()
+        self._check(widget, files, 1, 2, 3)
+        assert files.reading.wait(10)
+        self._check(widget, files, 3, checked=False)
+        files.gate.set()
+        _finish(qtbot, widget)
+        assert files.read == ["T1 processed", "T2 processed"]
+        assert self._drawn(widget) == ["T1", "T2"]
+
+    def test_checking_more_while_reading(self, qtbot, widget, files):
+        files.gate.clear()
+        for number in (1, 2, 3, 4):
+            self._check(widget, files, number)
+        files.gate.set()
+        _finish(qtbot, widget)
+        assert sorted(files.read) == [f"T{n} processed" for n in (1, 2, 3, 4)]
+        assert self._drawn(widget) == ["T1", "T2", "T3", "T4"]
+        assert widget.load_label.text() == ""
+
+    def test_another_kind_adds_its_files(self, qtbot, widget, files):
+        self._check(widget, files, 1)
+        _finish(qtbot, widget)
+        widget.raw_check.setChecked(True)
+        _finish(qtbot, widget)
+        assert files.read == ["T1 processed", "T1 raw"]
+        widget.processed_check.setChecked(False)
+        assert [source.kind for source in widget._sources] == ["raw"]
+
+    def test_an_unreadable_file_is_reported(self, qtbot, widget, files):
+        files.unreadable = {"T2"}
+        self._check(widget, files, 1, 2)
+        _finish(qtbot, widget)
+        assert self._drawn(widget) == ["T1"]
+        assert widget.load_label.text().startswith("1 of 2 files could not be read")
+        self._check(widget, files, 3)
+        _finish(qtbot, widget)
+        assert files.read.count("T2 processed") == 1    # not tried again while checked
+
+    def test_an_unexpected_failure_keeps_what_was_read(self, qtbot, widget, files, monkeypatch):
+        def values(test, _om):
+            if test.test_id == "T2":
+                raise RuntimeError("graph changed")
+            return {}
+
+        monkeypatch.setattr(widget_module.ds, "test_values", values)
+        self._check(widget, files, 1, 2)
+        _finish(qtbot, widget)
+        assert self._drawn(widget) == ["T1"]
+        assert "graph changed" in widget.load_label.text()
+
+    def test_refresh_reads_changed_tests_again(self, qtbot, widget, files):
+        self._check(widget, files, 1, 2)
+        _finish(qtbot, widget)
+        widget.refresh()
+        _finish(qtbot, widget)
+        assert len(files.read) == 2
+        files.tests[1] = replace(files.tests[1], stamp=(2,))
+        files.tests.append(widget_module.ds.TestFiles(
+            "DYNML-A-0005", "T5", processed_csv=Path("p5")))
+        widget.refresh()
+        _finish(qtbot, widget)
+        assert files.read[2:] == ["T2 processed"]
+        assert self._drawn(widget) == ["T1", "T2"] and len(widget.table.shown_tests()) == 5
+
+    def test_an_opened_file_stays_until_a_test_is_checked(
+        self, qtbot, widget, files, monkeypatch,
+    ):
+        self._check(widget, files, 1)
+        _finish(qtbot, widget)
+        opened = _src("curve", "processed")
+        monkeypatch.setattr(
+            widget_module.QFileDialog, "getOpenFileName", lambda *_a: ("curve.csv", ""))
+        monkeypatch.setattr(widget_module.ds, "load_source", lambda *_a: opened)
+        widget._on_open_file()
+        files.tests.pop()
+        widget.refresh()
+        _finish(qtbot, widget)
+        assert widget._sources == [opened] and widget.table.checked_tests() == []
+        self._check(widget, files, 2)
+        _finish(qtbot, widget)
+        assert self._drawn(widget) == ["T2"]
+
+    def test_a_file_opened_while_tests_are_read_stays(self, qtbot, widget, files, monkeypatch):
+        opened = _src("curve", "processed")
+        monkeypatch.setattr(
+            widget_module.QFileDialog, "getOpenFileName", lambda *_a: ("curve.csv", ""))
+        monkeypatch.setattr(widget_module.ds, "load_source", lambda *_a: opened)
+        files.gate.clear()
+        self._check(widget, files, 1, 2)
+        assert files.reading.wait(10)
+        widget._on_open_file()
+        files.gate.set()
+        _finish(qtbot, widget)
+        assert files.read == ["T1 processed"] and widget._sources == [opened]
+
+    def test_the_axes_outlive_an_empty_table(self, qtbot, widget, files):
+        self._check(widget, files, 1)
+        _finish(qtbot, widget)
+        widget.x_combo.setCurrentIndex(widget.x_combo.findData("b"))
+        widget.y_list.item(0).setCheckState(Qt.CheckState.Checked)
+        self._check(widget, files, 1, checked=False)
+        self._check(widget, files, 2)
+        _finish(qtbot, widget)
+        assert widget.x_combo.currentData() == "b" and widget._selected_y_columns() == ["x"]
+
+    def test_the_selected_row_stands_out(self, qtbot, widget, files):
+        self._check(widget, files, 1, 2)
+        _finish(qtbot, widget)
+        widget.x_combo.setCurrentIndex(widget.x_combo.findData("x"))
+        widget.y_list.item(1).setCheckState(Qt.CheckState.Checked)
+
+        def alphas():
+            return [line.get_alpha() for line in widget.plot.figure.axes[0].lines]
+
+        assert alphas() == [1.0, 1.0]
+        colors = [line.get_color() for line in widget.plot.figure.axes[0].lines]
+        widget.table.view.selectRow(1)
+        assert alphas() == [0.2, 1.0]
+        assert [line.get_color() for line in widget.plot.figure.axes[0].lines] == colors
+        widget.table.view.selectRow(3)      # not plotted: nothing to point at
+        assert alphas() == [1.0, 1.0]
+
+
 class TestColorBy:
 
     _VELOCITY = ("Test", "https://dynamat.utep.edu/ontology#hasStrikerVelocity")
@@ -55,6 +271,7 @@ class TestColorBy:
         monkeypatch.setattr(widget_module.ds, "discover_tests", lambda: [])
         widget = VisualizationWidget(ontology_manager)
         qtbot.addWidget(widget)
+        _finish(qtbot, widget)
         return widget
 
     def _source(self, specimen_id, kind="processed", **values):
@@ -109,7 +326,7 @@ class TestColorBy:
         axes = self._show(widget, sources, "Striker Velocity (m/s)")
         assert axes.get_legend() is None
         widget.color_combo.setCurrentIndex(0)
-        assert axes.get_legend() is not None
+        assert axes.get_legend() is None
 
     def test_plain_by_default(self, widget):
         widget._show_sources([
