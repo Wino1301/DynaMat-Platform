@@ -22,6 +22,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from dynamat.mechanical.shpb.core.incident_pulse import trap_share
 from dynamat.models.calibration.pinn.forward.inputs import (
     MaterialProperties, SpecimenGeometry,
 )
@@ -33,7 +34,6 @@ from .catalog import (
 )
 from .history import LaunchHistory
 from .launch import PulseRamps, fit_launch, typical_ramps
-from .pulse import trap_share
 from .shot import ShotSetup
 
 if TYPE_CHECKING:

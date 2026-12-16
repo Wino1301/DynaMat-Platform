@@ -42,7 +42,7 @@ by that test.
 
 **A recorded shot is measured as the launch history measures it**: the
 velocity is ``2 c eps / share`` from the plateau of the incident pulse
-(:func:`.pulse.measure_incident_pulse`), the incident stress
+(:func:`~dynamat.mechanical.shpb.core.incident_pulse.measure_incident_pulse`), the incident stress
 ``rho c^2 eps``, the same as a plan's ``share rho c V / 2``, its bar-end
 travel integrated as a plan's (:func:`.pulse.bar_end_travel`).  Its bar
 pulses are turned positive-compressive, the solver's sign.
@@ -68,6 +68,9 @@ import numpy as np
 import pandas as pd
 from scipy.integrate import cumulative_trapezoid
 
+from dynamat.mechanical.shpb.core.incident_pulse import (
+    measure_incident_pulse, striker_velocity, trap_share,
+)
 from dynamat.models.calibration.pinn._elastic import elastic_cap_array
 from dynamat.models.calibration.pinn.forward.inputs import (
     BarConfig, MaterialProperties, MeasuredPulse, SpecimenGeometry,
@@ -79,7 +82,7 @@ from dynamat.models.constitutive import StressSource
 
 from .catalog import read_bar
 from .history import LaunchHistory, RecordedTest
-from .pulse import BarEndTravel, bar_end_travel, measure_incident_pulse, trap_share
+from .pulse import BarEndTravel, bar_end_travel
 from .setup import prepare_setup
 from .shot import Shot, flowing, mean_flow_rate, plan_shot
 from .specimens import read_specimen
@@ -322,7 +325,7 @@ def read_recorded_shot(
     if pulse is None:
         warnings.append("The incident pulse has no plateau to read the velocity from.")
     else:
-        velocity = 2.0 * bar.wave_speed * pulse.strain / trap_share(test.trap)
+        velocity = striker_velocity(pulse.strain, bar.wave_speed, trap_share(test.trap))
         stress = bar.density * bar.wave_speed ** 2 * pulse.strain
         applied = stress * bar.area / specimen.area
         travel = bar_end_travel(loading.time, loading.strain, bar.wave_speed)

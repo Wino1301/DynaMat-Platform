@@ -25,7 +25,7 @@ Three stresses are kept apart:
 
 - **incident stress** ``rho c V / 2`` — the amplitude of the pulse in the
   incident bar (``dyn:hasPulseStressAmplitude``); two thirds of it when
-  the momentum trap is closed at impact (:func:`.pulse.trap_share`);
+  the momentum trap is closed at impact (:func:`~dynamat.mechanical.shpb.core.incident_pulse.trap_share`);
 - **applied stress** ``incident * A_bar / A_specimen`` — the same force on
   the specimen's original area, what the pulse could apply to it;
 - **specimen stress** — the predicted flow stress, in :attr:`Shot.response`.
@@ -112,7 +112,7 @@ class ShotSetup:
         Yield strength of the bars, Pa; ``None`` skips that warning.
     pulse_share : float
         Share of the striker's pulse that enters the bar, from
-        :func:`.pulse.trap_share`.
+        :func:`~dynamat.mechanical.shpb.core.incident_pulse.trap_share`.
     """
 
     bar: BarConfig
