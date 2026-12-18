@@ -1611,7 +1611,7 @@ class TestCheckpointSelectionRules:
         for prop, value in self._RULES.items():
             vals = list(g.objects(bnode, DYN[prop]))
             assert len(vals) == 1 and vals[0].toPython() == value, prop
-        assert [v.toPython() for v in g.objects(bnode, DYN.hasStopAtPhase1Swap)] == [False]
+        # The stop flag is a campaign field: TestRuleHiddenFieldsAreNotWritten.
 
     def test_no_limit_writes_nothing(self, writer):
         """``None`` (not checked) has no on-disk spelling, like a pre-check run."""
@@ -1620,3 +1620,58 @@ class TestCheckpointSelectionRules:
             writer, TrainingConfig(phase1_thermal_ratio_limit=None),
         )
         assert list(g.objects(bnode, DYN.hasPhase1ThermalRatioLimit)) == []
+
+
+class TestRuleHiddenFieldsAreNotWritten:
+    """The writer stores what the form would: no field a ``gui:`` rule hides.
+
+    ``gui:calibration_c001`` / ``c002`` hide the campaign size, Discard
+    and the Phase-1 stop while the campaign toggle is off.  The config
+    is written from the dataclass, which always holds all three, and the
+    save gate refused every single-seed export over them (found
+    2026-12-17; the gate has enforced the rules since 2026-10-09).
+    """
+
+    _CAMPAIGN = ("hasEnsembleMemberCount", "hasDiscardFailingMembers",
+                 "hasStopAtPhase1Swap")
+
+    def _bnode(self, writer, cfg):
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        writer._write_hyperparameter_config(g, activity, cfg, method="PINN")
+        return g, DYN, next(g.objects(activity, DYN.hasHyperparameterConfig))
+
+    def test_single_seed_drops_the_campaign_fields(self, writer):
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
+        g, DYN, bnode = self._bnode(writer, TrainingConfig(ensemble_enabled=False))
+        for prop in self._CAMPAIGN:
+            assert list(g.objects(bnode, DYN[prop])) == [], prop
+        # The toggle itself, and everything else, stays.
+        assert [v.toPython() for v in g.objects(bnode, DYN.hasEnsembleEnabled)] == [False]
+        assert list(g.objects(bnode, DYN.hasMaxEpochs))
+        assert list(g.objects(bnode, DYN.hasPhase1ThermalRatioLimit))
+
+    def test_campaign_keeps_them(self, writer):
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
+        cfg = TrainingConfig(ensemble_enabled=True, ensemble_size=7,
+                             discard_failing_members=True, stop_at_phase1_swap=True)
+        g, DYN, bnode = self._bnode(writer, cfg)
+        got = {p: [v.toPython() for v in g.objects(bnode, DYN[p])] for p in self._CAMPAIGN}
+        assert got == {"hasEnsembleMemberCount": [7],
+                       "hasDiscardFailingMembers": [True],
+                       "hasStopAtPhase1Swap": [True]}
+
+    def test_unevaluable_rules_leave_the_record_as_written(self, writer, monkeypatch):
+        """The gate reports a rule failure; the writer never guesses."""
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
+        from dynamat.ontology.rules import rule_evaluator as re_mod
+
+        def _boom(self, class_uri, values):
+            raise RuntimeError("rules unavailable")
+
+        monkeypatch.setattr(re_mod.RuleEvaluator, "evaluate", _boom)
+        writer._rule_evaluator = None
+        g, DYN, bnode = self._bnode(writer, TrainingConfig(ensemble_enabled=False))
+        assert list(g.objects(bnode, DYN.hasEnsembleMemberCount))

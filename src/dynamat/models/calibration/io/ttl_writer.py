@@ -308,6 +308,9 @@ class CalibrationTTLWriter:
         Per-method hyperparameter schema cache keyed by class local
         name.  Populated lazily by :meth:`_load_hyperparameter_schema`
         on first use.
+    _rule_evaluator : RuleEvaluator or None
+        The ``gui:`` form rules, built on first use by
+        :meth:`_drop_rule_hidden_fields`.
     """
 
     #: Datatype map for full-URI form-data keys emitted from the
@@ -365,6 +368,7 @@ class CalibrationTTLWriter:
         self.om = ontology_manager
         self._ns = ontology_manager.namespace_manager
         self._schema_cache: dict[str, list[tuple[str, str, URIRef]]] = {}
+        self._rule_evaluator = None
 
     def write_activity(
         self,
@@ -1001,6 +1005,53 @@ class CalibrationTTLWriter:
                 continue
             graph.add((hp_bnode, DYN[prop_local],
                        Literal(converter(value), datatype=range_uri)))
+
+        self._drop_rule_hidden_fields(graph, hp_bnode, DYN[spec.class_local_name])
+
+    def _drop_rule_hidden_fields(
+        self,
+        graph: Graph,
+        node: BNode,
+        class_uri: URIRef,
+    ) -> None:
+        """Remove the fields the ``gui:`` form rules hide for this record.
+
+        The config is written from the dataclass, which holds every field
+        whatever the rules say.  A single-seed PINN run still carries a
+        campaign size, a Discard flag and a Phase-1 stop flag, all of
+        which ``gui:calibration_c001`` / ``c002`` hide while the campaign
+        toggle is off.  The form never saves a hidden field, and the save
+        gate's rule-conformance check (:mod:`dynamat.ontology.rule_conformance`)
+        reports a stored one as a violation, so every single-seed export
+        was refused.  This evaluates the same rules on the values just
+        written, through the same :func:`record_values` reading the gate
+        uses, and drops what they hide, so the writer and the gate agree
+        by construction and no field list is kept here.
+
+        A rule that cannot be evaluated leaves the record as written: the
+        gate then reports the failure, which is better than a writer that
+        silently drops fields.
+        """
+        from dynamat.ontology.rules.rule_evaluator import (  # lazy: form metadata
+            RuleEvaluator, record_values,
+        )
+
+        try:
+            if self._rule_evaluator is None:
+                self._rule_evaluator = RuleEvaluator(self.om)
+            outcome = self._rule_evaluator.evaluate(
+                str(class_uri), record_values(graph, node),
+            )
+        except Exception:  # noqa: BLE001 — the gate reports it instead
+            logger.warning(
+                "Form rules for %s could not be evaluated; the "
+                "hyperparameter config is written with every field.",
+                class_uri, exc_info=True,
+            )
+            return
+        for prop in set(graph.predicates(node)):
+            if outcome.is_hidden(str(prop)):
+                graph.remove((node, prop, None))
 
     def _resolve_choice_individual(
         self,
