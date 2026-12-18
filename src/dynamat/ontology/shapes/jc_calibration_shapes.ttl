@@ -717,9 +717,8 @@ dyn:BoundsDerivationActivityShape a sh:NodeShape ;
         sh:name "Proposal Sigma Multiplier" ;
     ] ;
 
-    # Creation stamps: dyn:ProvenanceStampShape (core_shapes.ttl) targets
-    # this class explicitly. Operator: dyn:ActivityShape (core_shapes.ttl)
-    # does too, since the class sits outside the dyn:Activity tree.
+    # Creation stamps and operator: inherited, as a dyn:Activity
+    # (dyn:ProvenanceStampShape, dyn:ActivityShape; core_shapes.ttl).
     .
 
 

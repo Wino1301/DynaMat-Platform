@@ -67,7 +67,7 @@ dyn:ModelInstance rdf:type owl:Class ;
     rdfs:comment "Per-specimen realisation of a GeometryDesign — the target for FEA and similar downstream-analysis flows. Family (lattice vs monolithic) is carried by the linked design (dyn:usedDesign); the instance class itself is family-agnostic, matching the GUI flow where the user picks a specimen and design without committing to a topology label up front. Geometry derived from the linked Specimen (dyn:hasOriginalLength/Width/Height + dyn:hasShape). Carries porosity knobs (interface + bulk per phase) seeded for stochastic realisation; the pipeline ignores the interface / phase-2 knobs when the design is monolithic. Multiple ModelInstances per specimen support sensitivity sweeps."@en .
 
 dyn:SymmetryMode rdf:type owl:Class ;
-    rdfs:subClassOf dyn:Entity ;
+    rdfs:subClassOf dyn:Entity , prov:Entity ;
     rdfs:label "Symmetry Mode"@en ;
     rdfs:comment "Symmetry crop applied to the voxel grid before mesh / k-file export. Geometry-only crop (boundary conditions not emitted). Individuals: dyn:SymmetryFull, dyn:SymmetryHalfX, dyn:SymmetryHalfY, dyn:SymmetryHalfZ, dyn:SymmetryQuarterXY, dyn:SymmetryOctant — see Phase 2 A-Box."@en .
 

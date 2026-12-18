@@ -85,11 +85,10 @@ dyn:EntityShape a sh:NodeShape ;
 # transitive rdf:type closure) plus the calibration records declared with
 # no dyn: superclass, which a dyn:Entity target never reaches:
 # dyn:JCParameterCard, dyn:ZAParameterCard (and so their ensemble
-# subclasses), the bounds cards dyn:JCParameterBounds /
-# dyn:ZAParameterBounds (owner ruling 2026-09-30) and
-# dyn:BoundsDerivationActivity. dyn:GaugeCalibrationCertificate,
-# dyn:AnalysisFile and the artifact classes are deliberately out of
-# scope.
+# subclasses) and the bounds cards dyn:JCParameterBounds /
+# dyn:ZAParameterBounds (owner ruling 2026-09-30).
+# dyn:GaugeCalibrationCertificate, dyn:AnalysisFile and the artifact
+# classes are deliberately out of scope: prov:Entity, not dyn:Entity.
 #
 # Two shapes, split for cost (measured 2026-09-30: per-node SPARQL
 # constraints re-parsed their query for every focus node, ~0.07 s each,
@@ -125,8 +124,7 @@ dyn:ProvenanceStampShape a sh:NodeShape ;
         dyn:JCParameterCard ,
         dyn:ZAParameterCard ,
         dyn:JCParameterBounds ,
-        dyn:ZAParameterBounds ,
-        dyn:BoundsDerivationActivity ;
+        dyn:ZAParameterBounds ;
     rdfs:comment "Caps each creation stamp (dyn:hasCreatedBy, dyn:hasCreatedDate, dyn:hasAppVersion) at one well-typed value on every stamp-scope record, exempt ones included. Presence is dyn:ProvenanceStampRequiredShape." ;
     sh:property [
         sh:path dyn:hasCreatedBy ;
@@ -161,8 +159,7 @@ dyn:ProvenanceStampRequiredShape a sh:NodeShape ;
         sh:select """
             SELECT DISTINCT ?this WHERE {
                 VALUES ?scope { dyn:Entity dyn:JCParameterCard dyn:ZAParameterCard
-                                dyn:JCParameterBounds dyn:ZAParameterBounds
-                                dyn:BoundsDerivationActivity }
+                                dyn:JCParameterBounds dyn:ZAParameterBounds }
                 ?this rdf:type ?scope .
                 FILTER isIRI(?this)
                 FILTER NOT EXISTS { ?this rdf:type dyn:User }
@@ -258,12 +255,10 @@ dyn:InformationObjectShape a sh:NodeShape ;
 # Every activity names its operator with dyn:hasUser (subproperty of
 # prov:wasAssociatedWith; several users allowed). This is the one
 # operator predicate and the one place the requirement lives (H8,
-# 2026-09-30): tests, calibration runs, model generation and SHPB
-# simulation inherit it. dyn:BoundsDerivationActivity is declared with no
-# dyn: superclass, so it is targeted explicitly.
+# 2026-09-30): tests, calibration runs, bounds derivations, model
+# generation and SHPB simulation inherit it.
 dyn:ActivityShape a sh:NodeShape ;
-    sh:targetClass dyn:Activity ,
-        dyn:BoundsDerivationActivity ;
+    sh:targetClass dyn:Activity ;
     sh:property [
         sh:path dyn:hasUser ;
         sh:minCount 1 ;
@@ -282,6 +277,33 @@ dyn:ActivityShape a sh:NodeShape ;
         sh:maxCount 1 ;
         sh:name "Date" ;
         sh:description "Date of the activity" ;
+    ] .
+
+# What a computation records about the code it ran with. Nothing here is
+# required: runs saved before 2026-12 have no commit and cannot be given
+# one, and code outside a git checkout has none to state.
+dyn:ComputationalActivityShape a sh:NodeShape ;
+    sh:targetClass dyn:ComputationalActivity ;
+    sh:property [
+        sh:path dyn:hasAppCommit ;
+        sh:datatype xsd:string ;
+        sh:pattern "^[0-9a-f]{40}$" ;
+        sh:maxCount 1 ;
+        sh:name "App Commit" ;
+        sh:message "App Commit must be one full git commit hash (40 lowercase hexadecimal characters): the code the computation ran with." ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasUncommittedChanges ;
+        sh:in ( true ) ;
+        sh:maxCount 1 ;
+        sh:name "Uncommitted Changes" ;
+        sh:message "Uncommitted Changes is written only as true: leave it out when the code was clean or its state is not known." ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasSoftware ;
+        sh:class dyn:SoftwareModel ;
+        sh:name "Software" ;
+        sh:description "Programs that ran the computation" ;
     ] .
 
 # MechanicalTest Shape — see mechanical_testing_shapes.ttl for full definition

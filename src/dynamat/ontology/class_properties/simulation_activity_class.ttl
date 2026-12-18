@@ -20,7 +20,7 @@
 # from DynaMat_core.ttl 2026-09-22.
 #
 # Architecture:
-#   SHPBSimulationActivity (subClassOf dyn:Activity, prov:Activity) — one
+#   SHPBSimulationActivity (subClassOf dyn:ComputationalActivity) — one
 #     per specimen run, initiated by the FEA Batch Runner over a batch.
 #     prov:used         → the FEA mesh dyn:ModelInstance (which mesh solved)
 #     prov:used         → the dyn:JCParameterCard (calibrated material card)
@@ -64,12 +64,12 @@
 #################################################################
 
 dyn:SHPBSimulationActivity rdf:type owl:Class ;
-    rdfs:subClassOf dyn:Activity ;
+    rdfs:subClassOf dyn:ComputationalActivity ;
     rdfs:label "SHPB Simulation Activity"@en ;
     rdfs:comment "One LS-DYNA SHPB simulation run of a single specimen — a specimen-only, BC-driven model where the measured incident velocity is applied as a prescribed motion on the loading (max-Z) face and transmitted force is the reaction on the fixed (min-Z) face. prov:used the FEA mesh ModelInstance + the JCParameterCard + the source SHPB test; prov:wasInformedBy the SpecimenBatchID that launched the campaign; prov:generated the SHPBSimulationResult; dyn:hasAnalysisFile attaches each emitted SHPBSimulationArtifact (k-file, binout, d3plot, incident-velocity curve). Stored under the specimen folder even though the run is initiated from the batch. Inherits the Identification (dyn:performedOn) and UserSelection (dyn:hasUser) form groups from dyn:Activity. The writer records the operator as dyn:hasUser (and the same user as dyn:hasCreatedBy), so UserSelection applies; the run reaches its specimen through the prov:used mesh and source test, not dyn:performedOn, so any form built for this class must leave Identification out (exclude_groups={'Identification'}). No page builds such a form as of 2026-09-30."@en .
 
 dyn:SHPBSimulationResult rdf:type owl:Class ;
-    rdfs:subClassOf dyn:Entity ;
+    rdfs:subClassOf dyn:Entity , prov:Entity ;
     rdfs:label "SHPB Simulation Result"@en ;
     rdfs:comment "The curated output of one SHPBSimulationActivity: the post-processed stress-strain curve derived from the binout (mean loading-face displacement + summed fixed-face force). prov:wasGeneratedBy the activity; dyn:hasAnalysisFile points at the processed CSV artifact. Summary scalars may attach in a later pass."@en .
 

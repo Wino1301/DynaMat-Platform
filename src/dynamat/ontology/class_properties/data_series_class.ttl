@@ -30,6 +30,7 @@
 
 ###  https://dynamat.utep.edu/ontology#AnalysisFile
 dyn:AnalysisFile rdf:type owl:Class ;
+                 rdfs:subClassOf prov:Entity ;
                  rdfs:label "Analysis File"@en ;
                  rdfs:comment "Container for analysis result data files with processing metadata"@en .
 
@@ -215,6 +216,7 @@ dyn:hasDataSeries rdf:type owl:ObjectProperty ;
 
 ###  https://dynamat.utep.edu/ontology#derivedFrom
 dyn:derivedFrom rdf:type owl:ObjectProperty ;
+                rdfs:subPropertyOf prov:wasDerivedFrom ;
                 rdfs:domain dyn:DataSeries ;
                 rdfs:range dyn:DataSeries ;
                 rdfs:comment "Raw data series used to calculate this processed data"@en ;

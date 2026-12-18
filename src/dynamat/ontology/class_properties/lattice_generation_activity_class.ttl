@@ -17,7 +17,7 @@
 # lattice_generation Python pipeline (lattice + monolithic, MFG + FEA).
 #
 # Architecture (renamed from the original "lattice"-flavoured pass):
-#   ModelGenerationActivity (subClassOf dyn:Activity, prov:Activity)
+#   ModelGenerationActivity (subClassOf dyn:ComputationalActivity)
 #     prov:used       → GeometryDesign  (the design driving this run)
 #     prov:wasInformedBy → SpecimenBatchID  (optional, links MFG bundles to a batch)
 #     prov:generated  → SpecimenModel  (the primary output: a Lattice/Monolithic
@@ -49,7 +49,7 @@
 #################################################################
 
 dyn:ModelGenerationActivity rdf:type owl:Class ;
-    rdfs:subClassOf dyn:Activity ;
+    rdfs:subClassOf dyn:ComputationalActivity ;
     rdfs:label "Model Generation Activity"@en ;
     rdfs:comment "One execution of the lattice_generation Python pipeline (lattice or monolithic, manufacturing or FEA) producing a SpecimenModel instance plus on-disk artifact files. prov:used the GeometryDesign, prov:generated the SpecimenModel, prov:wasInformedBy the SpecimenBatchID (manufacturing only), dyn:hasAnalysisFile attaches each emitted ModelGenArtifact (npz / stl / obj / k file). Wall-clock duration, operator, and runtime knobs (max workers) recorded inline. Inherits the Identification (dyn:performedOn) and UserSelection (dyn:hasUser) form groups from dyn:Activity. The writer records the operator as dyn:hasUser (and the same user as dyn:hasCreatedBy), so UserSelection applies; the run is not performed on a specimen, so any form built for this class must leave Identification out (exclude_groups={'Identification'}). No page builds such a form as of 2026-09-30."@en .
 
@@ -59,7 +59,7 @@ dyn:ModelGenArtifact rdf:type owl:Class ;
     rdfs:comment "An on-disk file emitted by a ModelGenerationActivity. One ModelGenArtifact per output file (npz voxel bundle, stl mesh per phase, obj mesh per phase, ls-dyna k-file). Inherits AnalysisFile vocabulary: dyn:hasFilePath (activity-folder relative), dyn:hasFileFormat, dyn:hasFileName, dyn:hasFileSize. Carries an optional dyn:appliesToPhase link for per-phase files (STL / OBJ). prov:wasGeneratedBy back-links to the source ModelGenerationActivity."@en .
 
 dyn:LatticeExportFormat rdf:type owl:Class ;
-    rdfs:subClassOf dyn:Entity ;
+    rdfs:subClassOf dyn:Entity , prov:Entity ;
     rdfs:label "Lattice Export Format"@en ;
     rdfs:comment "User-facing output-format selector on a SpecimenModel instance's dyn:hasOutputFormat. Distinct from the per-file dyn:hasFileFormat string written on each ModelGenArtifact: hasOutputFormat is what the user requested, hasFileFormat records what each emitted file actually contains. Individuals: dyn:KFileFormat (LS-DYNA solid keyword), dyn:STLFormat (per-phase surface mesh), dyn:OBJFormat (per-phase surface mesh), dyn:NPZFormat (compressed voxel round-trip)."@en .
 
@@ -105,12 +105,12 @@ dyn:hasMaxWorkers rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
 #################################################################
 
 dyn:FEAMeshDescriptor rdf:type owl:Class ;
-    rdfs:subClassOf dyn:Entity ;
+    rdfs:subClassOf dyn:Entity , prov:Entity ;
     rdfs:label "FEA Mesh Descriptor"@en ;
     rdfs:comment "Per-artifact mesh statistics block for a solid-element FEA mesh (typically an LS-DYNA k-file).  Carries the realised element count, node count, mean element size, and element type.  Attached to its source ModelGenArtifact via dyn:hasMeshDescriptor.  Mean element size is a QuantityValue (typically equal to the voxel pitch for hex meshes minted one-element-per-voxel)."@en .
 
 dyn:ElementType rdf:type owl:Class ;
-    rdfs:subClassOf dyn:Entity ;
+    rdfs:subClassOf dyn:Entity , prov:Entity ;
     rdfs:label "FEA Element Type"@en ;
     rdfs:comment "Finite-element shape carried by a FEAMeshDescriptor.  Individuals: dyn:HexElement (8-node solid hexahedron, default for voxel-built meshes), dyn:TetElement (4-node solid tetrahedron, for tet remeshes), dyn:ShellElement (4-node quadrilateral shell, for thin-walled exports)."@en .
 

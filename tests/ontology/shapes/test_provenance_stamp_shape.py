@@ -5,16 +5,17 @@ Pins the two record-wide rules in ``core_shapes.ttl``:
 - ``dyn:ProvenanceStampShape`` caps ``dyn:hasCreatedBy`` (a
   ``dyn:User``), ``dyn:hasCreatedDate`` and ``dyn:hasAppVersion`` at one
   value, and ``dyn:ProvenanceStampRequiredShape`` requires each of them,
-  on every ``dyn:Entity`` and on the calibration records outside that
-  tree (parameter cards and their ensemble subclasses, bounds cards,
-  ``dyn:BoundsDerivationActivity``). Each missing stamp gets its own
+  on every ``dyn:Entity`` (activities included, since 2026-12-16
+  ``dyn:BoundsDerivationActivity`` too) and on the calibration cards
+  outside that tree (parameter cards and their ensemble subclasses,
+  bounds cards). Each missing stamp gets its own
   message and path. ``dyn:User``, ``dyn:Laboratory``, ``dyn:DataSeries``
   (and subclasses), ``dyn:SHPBSimulationResult`` and blank nodes are
   exempt from the presence rule (the required shape's SPARQL target
   never selects them); ``dyn:GaugeCalibrationCertificate`` and
   ``dyn:AnalysisFile`` are out of scope.
 - ``dyn:ActivityShape`` requires at least one ``dyn:hasUser`` on every
-  activity, including ``dyn:BoundsDerivationActivity``.
+  activity, ``dyn:BoundsDerivationActivity`` included by inheritance.
 
 Validation runs the production engine: the session ontology through
 :func:`~dynamat.ontology.input_contract.get_cached_contract`,
@@ -95,7 +96,7 @@ def _record(cls_local: str, local: str = "Rec_1") -> tuple[Graph, URIRef]:
 # rdf:type closure is what makes depth irrelevant).
 _STAMP_SCOPE = [
     "Specimen",                    # Specimen -> PhysicalObject -> Entity (depth 2)
-    "SHPBCompression",             # -> DynamicTest -> MechanicalTest -> Activity -> Entity (depth 4)
+    "SHPBCompression",             # -> DynamicTest -> MechanicalTest -> LaboratoryActivity -> Activity -> Entity (depth 5)
     "MonolithicManufacturingInstance",
     "SpecimenBatchID",
     "JCParameterCard",             # outside dyn:Entity: explicit target
@@ -104,7 +105,7 @@ _STAMP_SCOPE = [
     "ZAEnsembleParameterCard",
     "JCParameterBounds",           # bounds cards: owner ruling 2026-09-30
     "ZAParameterBounds",
-    "BoundsDerivationActivity",
+    "BoundsDerivationActivity",    # -> ComputationalActivity -> Activity -> Entity (depth 3)
 ]
 
 _ACTIVITIES = [
