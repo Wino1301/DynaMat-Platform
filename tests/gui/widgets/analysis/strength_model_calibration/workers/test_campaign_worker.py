@@ -286,12 +286,18 @@ class TestDiscardFailingMembers:
 
 
 class TestPhase1Check:
-    """The same toggle, applied at the end of Phase 1."""
+    """Page 3's "Stop at Phase-1 Swap" toggle, at the end of Phase 1."""
 
-    def test_abort_is_armed_by_the_discard_flag(self, worker, state, stubs):
-        state.discard_failing_members = True
+    def test_abort_is_armed_by_the_stop_flag(self, worker, state, stubs):
+        state.stop_at_phase1_swap = True
         worker._run_campaign()
         assert stubs.abort_flags == [True, True, True]
+
+    def test_discard_alone_does_not_arm_it(self, worker, state, stubs):
+        """A new material with the discard on must not lose every member."""
+        state.discard_failing_members = True
+        worker._run_campaign()
+        assert stubs.abort_flags == [False, False, False]
 
     def test_abort_is_off_by_default(self, worker, stubs):
         worker._run_campaign()
@@ -300,7 +306,7 @@ class TestPhase1Check:
     def test_stopped_member_is_discarded_and_the_campaign_goes_on(
         self, worker, state, stubs,
     ):
-        state.discard_failing_members = True
+        state.stop_at_phase1_swap = True
         stubs.phase1_ratio = {43: 77.2}
         payload = worker._run_campaign()
         statuses = {r["seed"]: r["status"] for r in payload["report"]}
@@ -323,7 +329,7 @@ class TestPhase1Check:
         rows = {r["seed"]: r for r in payload["report"]}
         assert [r["status"] for r in rows.values()] == ["exported"] * 3
         assert rows[43]["surface_phase1_thermal_ratio"] == 77.2
-        assert "Discard Gate Failures is off" in rows[43]["detail"]
+        assert "Stop at Phase-1 Swap is off" in rows[43]["detail"]
         # Below the limit: the value is reported, with no warning.
         assert rows[44]["surface_phase1_thermal_ratio"] == 1.7
         assert rows[44]["detail"] == ""
@@ -331,6 +337,7 @@ class TestPhase1Check:
     def test_warning_rides_along_a_gate_discard(self, worker, state, stubs):
         """An armed member below the limit can still fail the gate."""
         state.discard_failing_members = True
+        state.stop_at_phase1_swap = True
         stubs.phase1_ratio = {43: 2.0}
         stubs.discard_seeds = {43}
         payload = worker._run_campaign()
@@ -338,6 +345,17 @@ class TestPhase1Check:
         assert row["status"] == "gate_discarded"
         assert row["detail"].startswith("surface gate:")
         assert "Phase-1" not in row["detail"]
+
+    def test_note_quotes_the_members_limit(self, worker, state, stubs):
+        """The report judges a member by the limit its config records."""
+        state.training_config = TrainingConfig(
+            seed=42, root_seed=42, phase1_thermal_ratio_limit=100.0,
+        )
+        stubs.phase1_ratio = {43: 77.2}
+        payload = worker._run_campaign()
+        row = [r for r in payload["report"] if r["seed"] == 43][0]
+        assert row["surface_phase1_thermal_ratio"] == 77.2
+        assert row["detail"] == ""
 
 
 class TestStop:

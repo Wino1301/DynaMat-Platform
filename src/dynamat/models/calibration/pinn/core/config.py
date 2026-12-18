@@ -56,6 +56,7 @@ Public API
 - :func:`spawn_seeds` / :func:`sequential_seeds`
 - :data:`SEED_MAX` / :data:`MIN_ENSEMBLE_MEMBERS` /
   :data:`MIN_CAMPAIGN_SIZE`
+- :data:`PHASE1_THERMAL_RATIO_LIMIT` (re-exported by ``training``)
 """
 
 import math
@@ -65,6 +66,57 @@ from dataclasses import dataclass
 #: Accepted ``TrainingConfig.off_trajectory_form`` values: ``"value"``
 #: matches the model's stress, ``"scaling"`` its rate/T* scaling.
 _OFF_TRAJECTORY_FORMS = ("value", "scaling")
+
+# ----------------------------------------------------------------------
+# Checkpoint-selection rules — the defaults of the TrainingConfig fields
+# of the same names.  Each run records the values it used, so changing a
+# default here leaves older records saying what they were judged by.
+# The trainer re-exports these names; the surface gate shares the three
+# it reads (strain floor, spread strain, minimum spread).
+# ----------------------------------------------------------------------
+
+# Clean-surface probe geometry: strain levels x geomspaced rates the
+# phase-3 monotonicity probe evaluates (48 points, one no_grad forward
+# per probe — negligible against an epoch's batched pass).
+_CLEAN_PROBE_STRAINS = 6
+_CLEAN_PROBE_RATES = 8
+
+# Probe strains start here rather than at the window's min_strain: the
+# elastic toe below ~0.02 is covered by the export-side elastic cap, so
+# requiring monotonicity there would gate the latch on a region the
+# deliverable never reads raw.  0.02 keeps most of the corrupted
+# low-strain band in scope (run 051 showed cleanliness there is
+# reachable).
+_CLEAN_PROBE_STRAIN_FLOOR = 0.02
+
+# Stress decrease (MPa) across adjacent probe rates below which the drop
+# is numerical noise, not an inversion — same magnitude as the
+# assessment battery's monotone tolerance (run_battery._MONOTONE_TOL_MPA).
+_CLEAN_MONO_TOL_MPA = 1e-3
+
+# Minimum relative rate spread sigma(rate_hi)/sigma(rate_lo) - 1 at the
+# reference strain for a snapshot to count as clean.  Rejects rate-flat
+# degenerate surfaces (runs 025/035), which are trivially monotone: SS316
+# data shows 5-10% over the tested decade, so 2% separates "weak but
+# real" from "dead rate response".
+_CLEAN_MIN_SPREAD = 0.02
+
+# Strain at which the spread floor is read — the campaign's canonical
+# probe strain (mid-window, clear of both the corrupted toe and the
+# high-strain rollover).
+_CLEAN_SPREAD_STRAIN = 0.10
+
+#: Phase-1 temperature-branch ratio above which a run is flagged: the
+#: network ended the data-only phase with its temperature branch carrying
+#: the hardening (:meth:`SeparableNetwork.temperature_branch_ratio`).
+#: Set 2026-12-15 on Al7075-T6, campaign 5 (250 runs) and Arm 3 (50).
+#: Above 3, 79 of 83 runs failed the surface gate on delta dominance or
+#: the f_T ratio, and the other 4 failed it too.  No passer read above
+#: 2.69.  Phase 1 is identical across off-trajectory forms for a given
+#: seed, so no later setting changes the reading.  The T* there is the
+#: adiabatic estimate, which rises with strain; re-check the limit on
+#: data with measured or independently varied temperatures.
+PHASE1_THERMAL_RATIO_LIMIT = 3.0
 
 
 @dataclass
@@ -256,6 +308,24 @@ class TrainingConfig:
     seed : int
         Reproducibility seed for ``torch.manual_seed`` and
         ``numpy.random.seed``.
+    stop_at_phase1_swap : bool, default False
+        Whether a seed campaign stops members the Phase-1 check flags
+        (GUI: *Stop at Phase-1 Swap*).  Recorded, not acted on here: the
+        campaign worker reads it off the wizard state.
+    phase1_thermal_ratio_limit : float or None, default 3.0
+        Temperature-branch ratio above which the Phase-1 check flags the
+        run.  ``None`` means the run was not checked.  Not on the form.
+    clean_probe_strains, clean_probe_rates : int, default 6, 8
+        Mesh of the phase-3 clean-surface probe behind ``best_clean``.
+        Not on the form, like the four below.
+    clean_probe_strain_floor : float, default 0.02
+        Lowest probe strain.
+    clean_mono_tol_mpa : float, default 1e-3
+        Stress drop (MPa) across adjacent probe rates tolerated as noise.
+    clean_min_spread : float, default 0.02
+        Minimum relative rate spread at ``clean_spread_strain``.
+    clean_spread_strain : float, default 0.10
+        Strain at which the spread is read (nearest probe strain).
 
     Notes
     -----
@@ -394,6 +464,23 @@ class TrainingConfig:
     #: are MISSING from a campaign's numbering were discarded or never
     #: existed.
     discard_failing_members: bool = False
+    #: Whether the campaign stopped members the Phase-1 check flagged
+    #: (``dyn:hasStopAtPhase1Swap``).  Recorded rather than acted on here,
+    #: like ``discard_failing_members``: the campaign worker reads it off
+    #: the wizard state and arms the trainer's ``abort_on_phase1_swap``.
+    stop_at_phase1_swap: bool = False
+
+    # Checkpoint-selection rules.  Not on the form: the trainer reads them
+    # from here, so the values a run records are the values it used.
+    #: ``None`` = not checked.  A run recorded before the check existed
+    #: reads back as ``None``; the run-folder loader sees to that.
+    phase1_thermal_ratio_limit: float | None = PHASE1_THERMAL_RATIO_LIMIT
+    clean_probe_strains: int = _CLEAN_PROBE_STRAINS
+    clean_probe_rates: int = _CLEAN_PROBE_RATES
+    clean_probe_strain_floor: float = _CLEAN_PROBE_STRAIN_FLOOR
+    clean_mono_tol_mpa: float = _CLEAN_MONO_TOL_MPA
+    clean_min_spread: float = _CLEAN_MIN_SPREAD
+    clean_spread_strain: float = _CLEAN_SPREAD_STRAIN
 
     def __post_init__(self) -> None:
         """Validate field constraints; raise ``ValueError`` on violation.
@@ -561,6 +648,26 @@ class TrainingConfig:
                 f"ensemble_enabled; got {self.ensemble_size}. A campaign "
                 "of one is a single run — turn the toggle off instead."
             )
+        _limit = self.phase1_thermal_ratio_limit
+        if _limit is not None and not (math.isfinite(_limit) and _limit > 0.0):
+            raise ValueError(
+                "phase1_thermal_ratio_limit must be a finite positive value "
+                f"or None (not checked); got {_limit}"
+            )
+        # The probe needs two rates to see an inversion or a spread.
+        for _name, _floor in (("clean_probe_strains", 1), ("clean_probe_rates", 2)):
+            _v = getattr(self, _name)
+            if not isinstance(_v, int) or isinstance(_v, bool) or _v < _floor:
+                raise ValueError(f"{_name} must be an int >= {_floor}; got {_v!r}")
+        for _name in (
+            "clean_probe_strain_floor", "clean_mono_tol_mpa",
+            "clean_min_spread", "clean_spread_strain",
+        ):
+            _v = getattr(self, _name)
+            if not math.isfinite(_v) or _v < 0.0:
+                raise ValueError(
+                    f"{_name} must be a finite non-negative value; got {_v}"
+                )
 
 
 def format_fixed_params(fixed: dict[str, float] | None) -> str:

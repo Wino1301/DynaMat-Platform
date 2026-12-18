@@ -1686,7 +1686,7 @@ _BATCH: list[Scenario] = [
 # dyn:PINNHyperparameterConfig
 # ============================================================================
 
-_CAMPAIGN = ["dyn:hasEnsembleMemberCount", "dyn:hasDiscardFailingMembers"]
+_CAMPAIGN = ["dyn:hasEnsembleMemberCount", "dyn:hasDiscardFailingMembers", "dyn:hasStopAtPhase1Swap"]
 
 _CALIBRATION: list[Scenario] = [
     {

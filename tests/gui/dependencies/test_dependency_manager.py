@@ -640,8 +640,13 @@ class TestBoundsCorridorTarget:
 
 _CALIB_CONFIG = _DYN + "PINNHyperparameterConfig"
 _ENSEMBLE_ENABLED = _DYN + "hasEnsembleEnabled"
-_CAMPAIGN_FIELDS = (_DYN + "hasEnsembleMemberCount", _DYN + "hasDiscardFailingMembers")
+_CAMPAIGN_FIELDS = (
+    _DYN + "hasEnsembleMemberCount", _DYN + "hasDiscardFailingMembers",
+    _DYN + "hasStopAtPhase1Swap",
+)
 _FALSE_RULE = "https://dynamat.utep.edu/ontology/gui#calibration_c002"
+_ALL_HIDDEN = [True] * len(_CAMPAIGN_FIELDS)
+_ALL_SHOWN = [False] * len(_CAMPAIGN_FIELDS)
 
 
 class TestCalibrationCampaignToggle:
@@ -662,11 +667,11 @@ class TestCalibrationCampaignToggle:
     def test_toggle_shows_then_hides_campaign_fields(self, calib):
         dm, form = calib
         box = form.form_fields[_ENSEMBLE_ENABLED].widget
-        assert self._hidden(form) == [True, True]
+        assert self._hidden(form) == _ALL_HIDDEN
         box.setChecked(True)
-        assert self._hidden(form) == [False, False]
+        assert self._hidden(form) == _ALL_SHOWN
         box.setChecked(False)
-        assert self._hidden(form) == [True, True]
+        assert self._hidden(form) == _ALL_HIDDEN
 
     def test_false_rule_hides_on_its_own(self, calib):
         """Evaluated alone, ``c002`` hides the fields.  Before the fix its
@@ -675,7 +680,7 @@ class TestCalibrationCampaignToggle:
         dm, form = calib
         box = form.form_fields[_ENSEMBLE_ENABLED].widget
         box.setChecked(True)
-        assert self._hidden(form) == [False, False]
+        assert self._hidden(form) == _ALL_SHOWN
 
         box.blockSignals(True)
         box.setChecked(False)
@@ -686,7 +691,7 @@ class TestCalibrationCampaignToggle:
         ]
         dm._evaluate_constraint(rule)
 
-        assert self._hidden(form) == [True, True]
+        assert self._hidden(form) == _ALL_HIDDEN
 
 
 _SHPB = _DYN + "SHPBCompression"

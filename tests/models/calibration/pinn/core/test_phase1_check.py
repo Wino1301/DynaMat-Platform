@@ -14,6 +14,8 @@ Pins:
   and keeps its ``phase1_end`` checkpoint;
 - a run below the limit, an undefined ratio, or a ratio that cannot be
   read never stops;
+- the limit is the run's own (``cfg.phase1_thermal_ratio_limit``), and
+  a run with none is read but not checked;
 - ``run_single_calibration`` returns an aborted run without assessing
   it;
 - the assessor re-reads the same ratio from the run's ``phase1_end``
@@ -25,6 +27,7 @@ from __future__ import annotations
 import logging
 import math
 import threading
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -224,6 +227,31 @@ class TestTrainerCheck:
         assert not result.phase1_aborted
         assert result.final_epoch == _MAX - 1
         assert math.isnan(result.phase1_thermal_ratio)
+
+    def test_the_runs_own_limit_decides(self, tmp_path, reading):
+        reading.value = 5.0
+        cfg = replace(_make_config(), phase1_thermal_ratio_limit=10.0)
+        result = PINNTrainer(
+            _make_dataset(), cfg, output_dir=tmp_path,
+            abort_on_phase1_swap=True,
+        ).train()
+        assert not result.phase1_aborted
+        assert result.final_epoch == _MAX - 1
+
+    def test_no_limit_is_read_but_not_checked(self, tmp_path, reading, caplog):
+        reading.value = 50.0
+        cfg = replace(_make_config(), phase1_thermal_ratio_limit=None)
+        with caplog.at_level(logging.INFO, logger=training_mod.__name__):
+            result = PINNTrainer(
+                _make_dataset(), cfg, output_dir=tmp_path,
+                abort_on_phase1_swap=True,
+            ).train()
+        assert not result.phase1_aborted
+        assert result.final_epoch == _MAX - 1
+        assert result.phase1_thermal_ratio == 50.0
+        msgs = [r for r in caplog.records if "Phase-1 check" in r.getMessage()]
+        assert [r.levelno for r in msgs] == [logging.INFO]
+        assert "not checked" in msgs[0].getMessage()
 
     def test_live_reading_matches_the_checkpoint(self, tmp_path):
         """No stub: the trainer's value is the phase1_end network's."""

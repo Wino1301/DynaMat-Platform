@@ -1582,3 +1582,41 @@ class TestEntityMetadata:
         for pred in (DYN.hasCreatedBy, DYN.hasCreatedDate, DYN.hasAppVersion):
             assert len(list(g.objects(card, pred))) == 1, pred
         assert list(g.objects(card, DYN.hasUser)) == []
+
+
+class TestCheckpointSelectionRules:
+    """The rules a run was judged by ride the ontology-driven schema."""
+
+    _RULES = {
+        "hasPhase1ThermalRatioLimit": 3.0,
+        "hasCleanProbeStrainCount": 6,
+        "hasCleanProbeRateCount": 8,
+        "hasCleanProbeStrainFloor": 0.02,
+        "hasCleanMonotoneTolerance": 1e-3,
+        "hasCleanMinimumRateSpread": 0.02,
+        "hasCleanSpreadStrain": 0.10,
+    }
+
+    def _bnode(self, writer, cfg):
+        g = Graph()
+        writer._ns.setup_graph_namespaces(g)
+        DYN = writer._ns.DYN
+        activity = DYN["TestActivity"]
+        writer._write_hyperparameter_config(g, activity, cfg, method="PINN")
+        return g, DYN, next(g.objects(activity, DYN.hasHyperparameterConfig))
+
+    def test_every_new_run_records_the_defaults(self, writer):
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
+        g, DYN, bnode = self._bnode(writer, TrainingConfig())
+        for prop, value in self._RULES.items():
+            vals = list(g.objects(bnode, DYN[prop]))
+            assert len(vals) == 1 and vals[0].toPython() == value, prop
+        assert [v.toPython() for v in g.objects(bnode, DYN.hasStopAtPhase1Swap)] == [False]
+
+    def test_no_limit_writes_nothing(self, writer):
+        """``None`` (not checked) has no on-disk spelling, like a pre-check run."""
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
+        g, DYN, bnode = self._bnode(
+            writer, TrainingConfig(phase1_thermal_ratio_limit=None),
+        )
+        assert list(g.objects(bnode, DYN.hasPhase1ThermalRatioLimit)) == []

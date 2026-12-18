@@ -271,7 +271,7 @@ class TrainingConfigPage(BaseWizardPage):
         )
 
     def _read_ensemble_shape_from_form(self) -> None:
-        """Pull the campaign toggle, size + discard flag into state.
+        """Pull the campaign toggle, size, discard and stop flags into state.
 
         These were hand-built widgets on this page until 2026-08-06.  They
         are now ontology fields (``dyn:hasEnsembleEnabled`` /
@@ -314,14 +314,25 @@ class TrainingConfigPage(BaseWizardPage):
         # the campaign, whereas an unreadable discard flag should fall
         # back to KEEPING artefacts.  Discarding is the irreversible
         # direction, so a blank read must never choose it.
-        raw_discard = form.get(f"{DYN_NS}hasDiscardFailingMembers", None)
-        if raw_discard is None or raw_discard == "":
-            discard = bool(self.state.discard_failing_members)
-        elif isinstance(raw_discard, str):
-            discard = raw_discard.strip().lower() in ("true", "1", "yes")
-        else:
-            discard = bool(raw_discard)
-        self.state.discard_failing_members = enabled and discard
+        self.state.discard_failing_members = enabled and self._read_flag(
+            form, "hasDiscardFailingMembers",
+            self.state.discard_failing_members,
+        )
+        # Same visibility constraint and the same safe direction: a blank
+        # read keeps the last value, never switches the stop on by itself.
+        self.state.stop_at_phase1_swap = enabled and self._read_flag(
+            form, "hasStopAtPhase1Swap", self.state.stop_at_phase1_swap,
+        )
+
+    @staticmethod
+    def _read_flag(form: dict, prop: str, last: bool) -> bool:
+        """Read a campaign checkbox from form data; blank keeps *last*."""
+        raw = form.get(f"{DYN_NS}{prop}", None)
+        if raw is None or raw == "":
+            return bool(last)
+        if isinstance(raw, str):
+            return raw.strip().lower() in ("true", "1", "yes")
+        return bool(raw)
 
     def _save_active_form(self) -> None:
         """Persist the currently-visible form's data to the right state field.
@@ -1130,6 +1141,10 @@ class TrainingConfigPage(BaseWizardPage):
                 int(self.state.ensemble_size), _MIN_CAMPAIGN_SIZE,
             ),
             discard_failing_members=bool(self.state.discard_failing_members),
+            stop_at_phase1_swap=bool(self.state.stop_at_phase1_swap),
+            # The checkpoint-selection rules (phase1_thermal_ratio_limit,
+            # clean_*) are not on the form: every new run trains on, and
+            # records, the TrainingConfig defaults.
             log_interval=_get("hasLogInterval", 100, int),
             # 0 is the "follow log_interval" sentinel, which the config
             # expresses as None.  An empty / absent field falls back to the

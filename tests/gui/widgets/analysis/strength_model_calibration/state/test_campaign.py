@@ -84,12 +84,19 @@ class TestPhase1Note:
     def test_trained_on(self):
         note = cp.phase1_note(77.23)
         assert "77.2x" in note and "limit 3" in note
-        assert "Discard Gate Failures is off" in note
+        assert "Stop at Phase-1 Swap is off" in note
 
     def test_stopped(self):
         note = cp.phase1_note(3.4, stopped=True)
         assert "3.4x" in note
         assert "training stopped at the end of Phase 1" in note
+
+    def test_quotes_the_members_own_limit(self):
+        assert cp.phase1_note(5.0, limit=10.0) == ""
+        assert "limit 4" in cp.phase1_note(5.0, limit=4.0)
+
+    def test_unchecked_member_has_no_note(self):
+        assert cp.phase1_note(77.2, limit=None) == ""
 
 
 # ============================================================================

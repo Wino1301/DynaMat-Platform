@@ -68,6 +68,11 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+# Light: config imports no torch.
+from dynamat.models.calibration.pinn.core.config import (
+    PHASE1_THERMAL_RATIO_LIMIT,
+)
+
 if TYPE_CHECKING:
     from dynamat.ontology import OntologyManager
 
@@ -107,7 +112,11 @@ _SUMMARY_KEYS: tuple[str, ...] = (
 )
 
 
-def phase1_note(ratio: float | None, stopped: bool = False) -> str:
+def phase1_note(
+    ratio: float | None,
+    stopped: bool = False,
+    limit: float | None = PHASE1_THERMAL_RATIO_LIMIT,
+) -> str:
     """Report-row text for a member the Phase-1 check flagged.
 
     Parameters
@@ -116,21 +125,20 @@ def phase1_note(ratio: float | None, stopped: bool = False) -> str:
         The member's Phase-1 temperature-branch ratio
         (``surface_phase1_thermal_ratio``); ``None`` / NaN when unread.
     stopped : bool, default False
-        Whether training stopped at the check ("Discard Gate Failures"
+        Whether training stopped at the check ("Stop at Phase-1 Swap"
         on) rather than continuing past it.
+    limit : float or None, default PHASE1_THERMAL_RATIO_LIMIT
+        The limit the member was checked against — its config's
+        ``phase1_thermal_ratio_limit``.  ``None``: not checked.
 
     Returns
     -------
     str
-        Empty when the ratio is unread or at or below
-        ``PHASE1_THERMAL_RATIO_LIMIT``; otherwise one sentence giving
+        Empty when the ratio is unread, the member was not checked, or
+        the ratio is at or below *limit*; otherwise one sentence giving
         the reading, the limit and what happened.
     """
-    from dynamat.models.calibration.pinn.core.training import (
-        PHASE1_THERMAL_RATIO_LIMIT as limit,
-    )
-
-    if not isinstance(ratio, (int, float)) or not ratio > limit:
+    if limit is None or not isinstance(ratio, (int, float)) or not ratio > limit:
         return ""
     head = (
         f"Phase-1 check: temperature branch rose {ratio:.1f}x over the "
@@ -138,7 +146,7 @@ def phase1_note(ratio: float | None, stopped: bool = False) -> str:
     )
     if stopped:
         return f"{head}; training stopped at the end of Phase 1"
-    return f"{head}; trained on (Discard Gate Failures is off)"
+    return f"{head}; trained on (Stop at Phase-1 Swap is off)"
 
 
 class CampaignExportBlocked(RuntimeError):

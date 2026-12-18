@@ -329,8 +329,8 @@ def run_single_calibration(
     abort_on_phase1_swap : bool, default False
         Forwarded to :class:`PINNTrainer`: stop at the end of Phase 1
         when the temperature-branch ratio is above
-        ``PHASE1_THERMAL_RATIO_LIMIT``.  A seed campaign passes its
-        "Discard Gate Failures" flag.  Such a run returns with
+        ``config.phase1_thermal_ratio_limit``.  A seed campaign passes
+        its "Stop at Phase-1 Swap" flag.  Such a run returns with
         ``phase1_aborted=True`` and no assessment.
 
     Returns

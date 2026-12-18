@@ -577,3 +577,42 @@ class TestRootSeedAndEnsembleShape:
             "hasEnsembleMemberCount": 5,
         })
         assert spawn_seeds(cfg.root_seed, cfg.ensemble_size) == spawn_seeds(42, 5)
+
+
+class TestPhase1StopAndSelectionRules:
+    """The stop switch and the recorded checkpoint-selection rules."""
+
+    def test_stop_restores(self):
+        assert _reconstruct({"hasStopAtPhase1Swap": True}).stop_at_phase1_swap is True
+
+    def test_absent_stop_is_off_even_with_the_discard_on(self):
+        """The discard is not read as the stop: it has been on for
+        campaigns of every material, and the limit is Al7075-T6's."""
+        cfg = _reconstruct({"hasDiscardFailingMembers": True})
+        assert cfg.discard_failing_members is True
+        assert cfg.stop_at_phase1_swap is False
+
+    def test_recorded_limit_restores(self):
+        cfg = _reconstruct({"hasPhase1ThermalRatioLimit": 3.0})
+        assert cfg.phase1_thermal_ratio_limit == 3.0
+
+    @pytest.mark.parametrize("props", [{}, {"hasMaxEpochs": 100}])
+    def test_absent_limit_reads_not_checked(self, props):
+        """A run recorded before the check must not re-export claiming it."""
+        assert _reconstruct(props).phase1_thermal_ratio_limit is None
+
+    @pytest.mark.parametrize("prop, field, value", [
+        ("hasCleanProbeStrainCount", "clean_probe_strains", 5),
+        ("hasCleanProbeRateCount", "clean_probe_rates", 9),
+        ("hasCleanProbeStrainFloor", "clean_probe_strain_floor", 0.03),
+        ("hasCleanMonotoneTolerance", "clean_mono_tol_mpa", 0.01),
+        ("hasCleanMinimumRateSpread", "clean_min_spread", 0.05),
+        ("hasCleanSpreadStrain", "clean_spread_strain", 0.15),
+    ])
+    def test_clean_rules_restore(self, prop, field, value):
+        assert getattr(_reconstruct({prop: value}), field) == value
+
+    def test_absent_clean_rules_take_the_unchanged_defaults(self):
+        cfg = _reconstruct({"hasMaxEpochs": 100})
+        assert (cfg.clean_probe_strains, cfg.clean_probe_rates) == (6, 8)
+        assert cfg.clean_min_spread == 0.02

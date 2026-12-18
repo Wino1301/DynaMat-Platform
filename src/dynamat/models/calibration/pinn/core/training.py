@@ -16,8 +16,8 @@ Curriculum phases (controlled by lambda schedules in
   parameters drift only via the bound penalty (which itself is
   inactive in Phase 1).  At its end the trainer reads the temperature
   branch's ratio over the T* box (``_check_phase1_swap``).  Above
-  ``PHASE1_THERMAL_RATIO_LIMIT`` it logs a warning, and it stops when
-  built with ``abort_on_phase1_swap``.
+  ``cfg.phase1_thermal_ratio_limit`` it logs a warning, and it stops
+  when built with ``abort_on_phase1_swap``.
 - **Phase 2** ``[phase2_start, phase3_start)`` — physics ramp.
   ``L_phys``, ``L_jc_direct``, ``L_phys_off`` ramp linearly from 0
   to their full ``cfg`` values.  ``L_bound`` becomes active at
@@ -108,7 +108,16 @@ from dynamat.models.constitutive import (
     ConstitutiveModel,
     context_from_dataset,
 )
-from .config import TrainingConfig
+from .config import (  # noqa: F401 — the _CLEAN_* names are re-exported
+    PHASE1_THERMAL_RATIO_LIMIT,
+    TrainingConfig,
+    _CLEAN_MIN_SPREAD,
+    _CLEAN_MONO_TOL_MPA,
+    _CLEAN_PROBE_RATES,
+    _CLEAN_PROBE_STRAIN_FLOOR,
+    _CLEAN_PROBE_STRAINS,
+    _CLEAN_SPREAD_STRAIN,
+)
 from .network import SeparableNetwork
 from .parameter_layer import ParameterLayer
 from .losses import (
@@ -136,48 +145,10 @@ _OFF_RATE_NUMERICAL_FLOOR = 1e-3
 # ~4.5x (ratio = (1 - f)/f * (1 - lf)/lf at f = 0.4).
 _MIN_LATER_WINDOW_FRAC = 0.25
 
-# Clean-surface probe geometry: strain levels x geomspaced rates the
-# phase-3 monotonicity probe evaluates (48 points, one no_grad forward
-# per probe — negligible against an epoch's batched pass).
-_CLEAN_PROBE_STRAINS = 6
-_CLEAN_PROBE_RATES = 8
-
-# Probe strains start here rather than at the window's min_strain: the
-# elastic toe below ~0.02 is covered by the export-side elastic cap, so
-# requiring monotonicity there would gate the latch on a region the
-# deliverable never reads raw.  0.02 keeps most of the corrupted
-# low-strain band in scope (run 051 showed cleanliness there is
-# reachable).
-_CLEAN_PROBE_STRAIN_FLOOR = 0.02
-
-# Stress decrease (MPa) across adjacent probe rates below which the drop
-# is numerical noise, not an inversion — same magnitude as the
-# assessment battery's monotone tolerance (run_battery._MONOTONE_TOL_MPA).
-_CLEAN_MONO_TOL_MPA = 1e-3
-
-# Minimum relative rate spread sigma(rate_hi)/sigma(rate_lo) - 1 at the
-# reference strain for a snapshot to count as clean.  Rejects rate-flat
-# degenerate surfaces (runs 025/035), which are trivially monotone: SS316
-# data shows 5-10% over the tested decade, so 2% separates "weak but
-# real" from "dead rate response".
-_CLEAN_MIN_SPREAD = 0.02
-
-# Strain at which the spread floor is read — the campaign's canonical
-# probe strain (mid-window, clear of both the corrupted toe and the
-# high-strain rollover).
-_CLEAN_SPREAD_STRAIN = 0.10
-
-#: Phase-1 temperature-branch ratio above which a run is flagged: the
-#: network ended the data-only phase with its temperature branch carrying
-#: the hardening (:meth:`SeparableNetwork.temperature_branch_ratio`).
-#: Set 2026-12-15 on Al7075-T6, campaign 5 (250 runs) and Arm 3 (50).
-#: Above 3, 79 of 83 runs failed the surface gate on delta dominance or
-#: the f_T ratio, and the other 4 failed it too.  No passer read above
-#: 2.69.  Phase 1 is identical across off-trajectory forms for a given
-#: seed, so no later setting changes the reading.  The T* there is the
-#: adiabatic estimate, which rises with strain; re-check the limit on
-#: data with measured or independently varied temperatures.
-PHASE1_THERMAL_RATIO_LIMIT = 3.0
+# The checkpoint-selection rules (the ``best_clean`` probe and the
+# Phase-1 limit) live in ``config`` as the defaults of the TrainingConfig
+# fields the trainer reads; their names are re-exported from the import
+# above for the surface gate and older callers.
 
 
 def _sustained_rate_box(
@@ -315,7 +286,7 @@ class TrainingResult:
         start past it, an earlier stop) or the ratio was undefined.
     phase1_aborted : bool
         The run stopped at the end of Phase 1 because the ratio was
-        above :data:`PHASE1_THERMAL_RATIO_LIMIT` and the trainer was
+        above ``cfg.phase1_thermal_ratio_limit`` and the trainer was
         built with ``abort_on_phase1_swap=True``.  Nothing was trained
         past that epoch.
     """
@@ -381,12 +352,12 @@ class PINNTrainer:
     abort_on_phase1_swap : bool, default False
         At the end of Phase 1 the trainer reads
         :meth:`SeparableNetwork.temperature_branch_ratio`.  Above
-        :data:`PHASE1_THERMAL_RATIO_LIMIT` it always logs a warning;
+        ``config.phase1_thermal_ratio_limit`` it always logs a warning;
         with this set it also stops there and reports
-        ``phase1_aborted``.  A seed campaign sets it from "Discard Gate
-        Failures", whose flagged members would be discarded anyway, so
-        it saves the remaining epochs.  An undefined (NaN) ratio never
-        aborts.
+        ``phase1_aborted``.  A seed campaign sets it from "Stop at
+        Phase-1 Swap" (``config.stop_at_phase1_swap``), which saves the
+        epochs of a member that would fail the gate.  An undefined (NaN)
+        ratio, or a config with no limit, never aborts.
 
     Attributes
     ----------
@@ -1493,9 +1464,9 @@ class PINNTrainer:
         """Precompute the (eps, edot, T*) mesh for the clean-surface probe.
 
         Builds three flat float32 tensors of
-        ``_CLEAN_PROBE_STRAINS x _CLEAN_PROBE_RATES`` points spanning the
-        loading-window data envelope: strains linspaced from
-        :data:`_CLEAN_PROBE_STRAIN_FLOOR` to the windowed maximum, rates
+        ``cfg.clean_probe_strains x cfg.clean_probe_rates`` points spanning
+        the loading-window data envelope: strains linspaced from
+        ``cfg.clean_probe_strain_floor`` to the windowed maximum, rates
         geomspaced across the run's rate box (:meth:`_input_box` — the
         sustained-rate floor, not the pooled in-window minimum), and T* read off
         the pooled (strain, T*) trajectory — on this data T* is over 99%
@@ -1518,12 +1489,13 @@ class PINNTrainer:
             return
         ts_all = torch.cat(ts_l)
 
+        cfg = self.cfg
         eps_np = eps_all.cpu().numpy()
         ts_np = ts_all.cpu().numpy()
         order = np.argsort(eps_np)
         strains = np.linspace(
-            max(float(eps_np.min()), _CLEAN_PROBE_STRAIN_FLOOR),
-            float(eps_np.max()), _CLEAN_PROBE_STRAINS,
+            max(float(eps_np.min()), cfg.clean_probe_strain_floor),
+            float(eps_np.max()), cfg.clean_probe_strains,
         )
         tstars = np.interp(strains, eps_np[order], ts_np[order])
         # Rate sweep over the run's own rate box — the span the network's
@@ -1541,17 +1513,17 @@ class PINNTrainer:
         _, (rate_lo, rate_hi), _ = self._input_box()
         rates = np.geomspace(
             max(rate_lo, 1.0), max(rate_hi, rate_lo * (1.0 + 1e-6)),
-            _CLEAN_PROBE_RATES,
+            cfg.clean_probe_rates,
         )
 
         def _t(values):
             return torch.tensor(values, dtype=torch.float32, device=self.device)
 
-        self._probe_eps = _t(strains).repeat_interleave(_CLEAN_PROBE_RATES)
-        self._probe_tstar = _t(tstars).repeat_interleave(_CLEAN_PROBE_RATES)
-        self._probe_edot = _t(rates).repeat(_CLEAN_PROBE_STRAINS)
+        self._probe_eps = _t(strains).repeat_interleave(cfg.clean_probe_rates)
+        self._probe_tstar = _t(tstars).repeat_interleave(cfg.clean_probe_rates)
+        self._probe_edot = _t(rates).repeat(cfg.clean_probe_strains)
         self._probe_spread_row = int(
-            np.argmin(np.abs(strains - _CLEAN_SPREAD_STRAIN))
+            np.argmin(np.abs(strains - cfg.clean_spread_strain))
         )
 
     def _check_phase1_swap(self, epoch: int) -> bool:
@@ -1559,8 +1531,9 @@ class PINNTrainer:
 
         Called once, right after the ``phase1_end`` checkpoint, so the
         reading describes that checkpoint exactly.  Above
-        :data:`PHASE1_THERMAL_RATIO_LIMIT` the run is logged as a
-        warning whether or not it stops.  The value is kept for
+        ``cfg.phase1_thermal_ratio_limit`` the run is logged as a
+        warning whether or not it stops; with no limit (``None``) the
+        reading is kept and nothing is checked.  The value is kept for
         :class:`TrainingResult`; the card's copy is re-read from the
         checkpoint by the assessor, so a re-assessment reproduces it.
         """
@@ -1573,7 +1546,13 @@ class PINNTrainer:
             )
             return False
         self._phase1_thermal_ratio = ratio
-        limit = PHASE1_THERMAL_RATIO_LIMIT
+        limit = self.cfg.phase1_thermal_ratio_limit
+        if limit is None:
+            logger.info(
+                "Phase-1 check at epoch %d: temperature-branch ratio %.2f; "
+                "no limit set, not checked.", epoch, ratio,
+            )
+            return False
         if not math.isfinite(ratio):
             logger.warning(
                 "Phase-1 check at epoch %d: temperature-branch ratio is "
@@ -1607,9 +1586,9 @@ class PINNTrainer:
         Evaluates the network on the precomputed mesh and requires both
 
         - **monotonicity** — at every probe strain, stress never drops by
-          more than :data:`_CLEAN_MONO_TOL_MPA` across the rate sweep;
+          more than ``cfg.clean_mono_tol_mpa`` across the rate sweep;
         - **a live rate response** — relative spread at the reference
-          strain of at least :data:`_CLEAN_MIN_SPREAD`, so a rate-flat
+          strain of at least ``cfg.clean_min_spread``, so a rate-flat
           degenerate surface (trivially monotone, runs 025/035) never
           latches.
 
@@ -1623,15 +1602,16 @@ class PINNTrainer:
             sigma = self.network(
                 self._probe_eps, self._probe_edot, self._probe_tstar,
             )
-        grid = sigma.view(_CLEAN_PROBE_STRAINS, _CLEAN_PROBE_RATES)
+        cfg = self.cfg
+        grid = sigma.view(cfg.clean_probe_strains, cfg.clean_probe_rates)
         diffs = grid[:, 1:] - grid[:, :-1]
-        if bool((diffs < -_CLEAN_MONO_TOL_MPA).any()):
+        if bool((diffs < -cfg.clean_mono_tol_mpa).any()):
             return False
         row = grid[self._probe_spread_row]
         lo = float(row[0])
         if lo <= 0.0:
             return False
-        return (float(row[-1]) / lo - 1.0) >= _CLEAN_MIN_SPREAD
+        return (float(row[-1]) / lo - 1.0) >= cfg.clean_min_spread
 
     # ------------------------------------------------------------------
     # Checkpoints

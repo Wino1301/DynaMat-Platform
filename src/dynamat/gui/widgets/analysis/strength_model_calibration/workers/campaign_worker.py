@@ -384,12 +384,14 @@ class CampaignWorker(QThread):
                         on_csv_path=lambda p: setattr(
                             self, "active_csv_path", p,
                         ),
-                        # A member the Phase-1 check flags would fail
-                        # the gate and be discarded anyway: with the
-                        # discard on, stop it there.  With it off, the
-                        # member trains on and carries a warning.
+                        # "Stop at Phase-1 Swap": a member the Phase-1
+                        # check flags stops there and is never exported.
+                        # Off, it trains on and carries a warning.  Its
+                        # own switch, not Discard's: the limit is only
+                        # confirmed on Al7075-T6, and a new material
+                        # with Discard on must not lose every member.
                         abort_on_phase1_swap=bool(
-                            self._state.discard_failing_members
+                            self._state.stop_at_phase1_swap
                         ),
                     )
                 except Exception as exc:
@@ -413,7 +415,10 @@ class CampaignWorker(QThread):
                     row = build_report_row(
                         seed, None, "phase1_discarded",
                         summary={"surface_phase1_thermal_ratio": ratio},
-                        detail=phase1_note(ratio, stopped=True),
+                        detail=phase1_note(
+                            ratio, stopped=True,
+                            limit=member_cfg.phase1_thermal_ratio_limit,
+                        ),
                     )
                     report.append(row)
                     self.member_finished.emit(row)
@@ -421,9 +426,10 @@ class CampaignWorker(QThread):
 
                 summary = (result.get("assessment") or {}).get("summary") or {}
                 # Report-only warning for a member that trained on past a
-                # Phase-1 flag (discard off); empty when nothing to say.
+                # Phase-1 flag (stop off); empty when nothing to say.
                 warning = phase1_note(
                     summary.get("surface_phase1_thermal_ratio"),
+                    limit=member_cfg.phase1_thermal_ratio_limit,
                 )
                 member_state = self._member_state(member_cfg, result)
                 try:

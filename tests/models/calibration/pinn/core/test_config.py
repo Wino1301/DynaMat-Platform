@@ -27,6 +27,9 @@ Validates that:
   - ``sigmoid_corridor`` violates ``0 < low < high < 1``.
 - ``coupling_dims=None`` is accepted (documented "disable coupling"
   semantics).
+- The checkpoint-selection rules (``phase1_thermal_ratio_limit``,
+  ``clean_*``) default to the trainer's former constants and reject
+  values the probe or the check cannot use.
 """
 
 from __future__ import annotations
@@ -275,3 +278,53 @@ class TestSigmoidCorridorValidation:
     def test_canonical_corridor_accepted(self):
         cfg = TrainingConfig(sigmoid_corridor=(0.05, 0.95))
         assert cfg.sigmoid_corridor == (0.05, 0.95)
+
+
+class TestCheckpointSelectionRules:
+    """The best_clean probe's rules and the Phase-1 limit.
+
+    Fields so each run records what it was judged by; their defaults
+    are the module constants the trainer used before they were fields.
+    """
+
+    def test_defaults_are_the_module_constants(self):
+        from dynamat.models.calibration.pinn.core import config as config_mod
+        from dynamat.models.calibration.pinn.core import training as training_mod
+        cfg = TrainingConfig()
+        assert cfg.phase1_thermal_ratio_limit == config_mod.PHASE1_THERMAL_RATIO_LIMIT == 3.0
+        assert (cfg.clean_probe_strains, cfg.clean_probe_rates) == (6, 8)
+        assert cfg.clean_probe_strain_floor == 0.02
+        assert cfg.clean_mono_tol_mpa == 1e-3
+        assert cfg.clean_min_spread == 0.02
+        assert cfg.clean_spread_strain == 0.10
+        # The gate and older callers import the names from training.
+        assert training_mod.PHASE1_THERMAL_RATIO_LIMIT == cfg.phase1_thermal_ratio_limit
+        assert training_mod._CLEAN_MIN_SPREAD == cfg.clean_min_spread
+
+    def test_stop_is_off_by_default(self):
+        assert TrainingConfig().stop_at_phase1_swap is False
+
+    def test_no_limit_means_not_checked(self):
+        assert TrainingConfig(phase1_thermal_ratio_limit=None).phase1_thermal_ratio_limit is None
+
+    @pytest.mark.parametrize("bad", [0.0, -1.0, float("inf"), float("nan")])
+    def test_bad_limit_raises(self, bad):
+        with pytest.raises(ValueError, match="phase1_thermal_ratio_limit"):
+            TrainingConfig(phase1_thermal_ratio_limit=bad)
+
+    @pytest.mark.parametrize("field, bad", [
+        ("clean_probe_strains", 0), ("clean_probe_rates", 1),
+        ("clean_probe_rates", 2.0), ("clean_probe_strains", True),
+    ])
+    def test_bad_probe_count_raises(self, field, bad):
+        with pytest.raises(ValueError, match=field):
+            TrainingConfig(**{field: bad})
+
+    @pytest.mark.parametrize("field", [
+        "clean_probe_strain_floor", "clean_mono_tol_mpa",
+        "clean_min_spread", "clean_spread_strain",
+    ])
+    @pytest.mark.parametrize("bad", [-0.01, float("nan")])
+    def test_bad_probe_value_raises(self, field, bad):
+        with pytest.raises(ValueError, match=field):
+            TrainingConfig(**{field: bad})

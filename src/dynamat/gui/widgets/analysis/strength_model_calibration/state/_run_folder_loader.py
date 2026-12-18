@@ -1618,6 +1618,23 @@ _PINN_PROPERTY_TO_FIELD = {
     # Absent on campaigns run before 2026-08-11, which reconstruct at
     # False — correct, since those campaigns exported every member.
     "hasDiscardFailingMembers": "discard_failing_members",
+    # Absent on runs before 2026-12-17, which reconstruct at False.  Not
+    # inferred from hasDiscardFailingMembers: that flag has been on for
+    # campaigns of every material since August, and reading it as the
+    # stop would carry the Al7075-T6 limit onto a Fork of any of them.
+    "hasStopAtPhase1Swap": "stop_at_phase1_swap",
+    # Recorded checkpoint-selection rules (no form field).  The clean_*
+    # values have not changed since the latch landed (2026-08-04), so an
+    # absent one reconstructs truthfully at the dataclass default.  The
+    # Phase-1 limit has no such history: see
+    # _reconstruct_pinn_training_config.
+    "hasPhase1ThermalRatioLimit": "phase1_thermal_ratio_limit",
+    "hasCleanProbeStrainCount": "clean_probe_strains",
+    "hasCleanProbeRateCount": "clean_probe_rates",
+    "hasCleanProbeStrainFloor": "clean_probe_strain_floor",
+    "hasCleanMonotoneTolerance": "clean_mono_tol_mpa",
+    "hasCleanMinimumRateSpread": "clean_min_spread",
+    "hasCleanSpreadStrain": "clean_spread_strain",
     # --- Dual-read: pre-migration JC-named predicates -> new fields ---
     "hasLambdaJCDirect": "lambda_constitutive_direct",
     "hasJCOptimizer": "constitutive_optimizer",
@@ -1633,6 +1650,11 @@ def _reconstruct_pinn_training_config(form_data, json_data):
     """Build a TrainingConfig from parsed form data."""
     from dynamat.models.calibration.pinn.core.config import TrainingConfig
     cfg = TrainingConfig()
+    # A run recorded without a Phase-1 limit was not checked: every run
+    # before 2026-12-15.  Reconstructing today's default would have a
+    # re-export of it claim a check it never had.  The loop restores the
+    # limit when the run recorded one.
+    cfg.phase1_thermal_ratio_limit = None
     if not form_data:
         return cfg
     for prop_uri, value in form_data.items():

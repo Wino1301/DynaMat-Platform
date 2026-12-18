@@ -905,7 +905,74 @@ dyn:PINNHyperparameterConfigShape a sh:NodeShape ;
         sh:datatype xsd:boolean ;
         sh:maxCount 1 ;
         sh:name "Discard Gate Failures" ;
-        sh:description "Whether the campaign refused to export members failing the Surface Physicality gate, and (since 2026-12-15) stopped members flagged by the Phase-1 temperature-branch check.  Absent reads as false (export everything, record the verdict) — which is what every pre-2026-08-11 campaign did, so legacy configs stay conformant." ;
+        sh:description "Whether the campaign refused to export members failing the Surface Physicality gate (and, on runs from 2026-12-15 to 2026-12-17, also stopped members flagged by the Phase-1 temperature-branch check).  Absent reads as false (export everything, record the verdict) — which is what every pre-2026-08-11 campaign did, so legacy configs stay conformant." ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasStopAtPhase1Swap ;
+        sh:datatype xsd:boolean ;
+        sh:maxCount 1 ;
+        sh:name "Stop at Phase-1 Swap" ;
+        sh:description "Whether the campaign stopped members whose Phase-1 temperature-branch ratio was above dyn:hasPhase1ThermalRatioLimit.  Absent reads as false." ;
+    ] ;
+
+    # Recorded checkpoint-selection rules (not on the form).  Optional:
+    # runs written before 2026-12-17 carry none of them.
+    sh:property [
+        sh:path dyn:hasPhase1ThermalRatioLimit ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minExclusive 0 ;
+        sh:name "Phase-1 Thermal Ratio Limit" ;
+        sh:description "Ratio above which the end-of-Phase-1 check flagged the run.  Absent: not checked." ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasCleanProbeStrainCount ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minInclusive 1 ;
+        sh:name "Clean Probe Strain Count" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasCleanProbeRateCount ;
+        sh:datatype xsd:integer ;
+        sh:maxCount 1 ;
+        sh:minInclusive 2 ;
+        sh:name "Clean Probe Rate Count" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasCleanProbeStrainFloor ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Clean Probe Strain Floor" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasCleanMonotoneTolerance ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Clean Probe Monotone Tolerance" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasCleanMinimumRateSpread ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Clean Probe Minimum Rate Spread" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasCleanSpreadStrain ;
+        sh:datatype xsd:double ;
+        sh:maxCount 1 ;
+        sh:minInclusive 0 ;
+        sh:name "Clean Probe Spread Strain" ;
     ] ;
 
     # Optional properties with value constraints
