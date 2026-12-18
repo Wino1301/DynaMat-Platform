@@ -1582,6 +1582,58 @@ class TestResponseEnd:
         assert full[1] == 2999
         assert 1000 <= cut[1] < 1200 and stress[cut[1]] >= 900 > stress[cut[1] + 1]
 
+    def test_a_loaded_test_ends_at_the_response_end(self, tmp_path, monkeypatch):
+        """Every array a consumer gets stops at the end; the file keeps the rest."""
+        import dynamat.ontology.query.calibration_experiment_loader as CEL
+        from dynamat.models.constitutive import JOHNSON_COOK
+
+        n, end = 1000, 600
+        t_ms = np.linspace(-0.01, 0.2, n)
+        stress = np.concatenate([np.linspace(0, 1000, 400), np.full(200, 950.0),
+                                 np.linspace(950, 1200, 400)])   # a reload past the end
+        cols = {"time_windowed": t_ms, "true_stress_1w": stress,
+                "true_strain_3w": np.linspace(0, 0.2, n),
+                "true_strain_rate_3w": np.full(n, 1000.0),
+                "adiabatic_temp_rise_1w": np.linspace(0, 50, n)}
+        csv_path = tmp_path / "T1_processed.csv"
+        csv_path.write_text(",".join(cols) + "\n" + "\n".join(
+            ",".join(repr(float(c[i])) for c in cols.values()) for i in range(n)))
+
+        class _Converter:
+            def __init__(self, _qudt): pass
+            def to_si(self, value, unit): return value + 273.15 if unit == "unit:DEG_C" else value
+            def array_to_si(self, values, unit): return np.asarray(values) * 1e-3
+
+        loader = self._loader(end)
+        loader.om.qudt_manager = None
+        monkeypatch.setattr(CEL, "QUDTConverter", _Converter)
+        stubs = {
+            "_query_material_code": lambda uri: "M",
+            "_load_specimen_files": lambda *a, **k: None,
+            "_discover_tests": lambda *a: [{"specimen_uri": self.DYN + "S1", "specimen_id": "S-1",
+                                            "test_uri": self.DYN + "T1", "test_id": "T1"}],
+            "_get_material_properties": lambda uri: {"density": 8.0, "specific_heat": 500.0,
+                                                     "melting_point": 1400.0, "name": "M"},
+            "_resolve_model": lambda family, uri: JOHNSON_COOK,
+            "_resolve_bounds": lambda *a, **k: ParameterBounds(bounds={}, source_uri=""),
+            "_extract_reference_strain_rate": lambda uri: None,
+            "_extract_surface_tstar_ref": lambda uri: None,
+            "_apply_quality_gate": lambda *a: (True, None, {}, None),
+            "_resolve_csv_path": lambda *a: csv_path,
+            "_get_science_window": lambda uri: None,
+            "_file_status": lambda *a: PC.NOT_RECORDED,
+        }
+        for name, fn in stubs.items():
+            monkeypatch.setattr(loader, name, fn)
+
+        test = loader.load(self.DYN + "M", specimens_dir=tmp_path,
+                           stress_drop_fraction=0.9).tests[0]
+        for name in ("time", "stress", "strain", "strain_rate", "T_star", "w_point"):
+            assert len(getattr(test, name)) == end, name
+        assert test.stress.max() == pytest.approx(1000.0)        # the reload is gone
+        assert test.loading_end <= test.assessment_end == end - 1
+        assert len(cols["true_stress_1w"]) == n                  # the file is whole
+
     def test_an_end_past_the_series_is_the_series(self):
         stress, time = np.linspace(0, 1, 100), np.linspace(0, 1, 100)
         assert CalibrationExperimentLoader._loading_window_in_response(stress, time, 0.8, 500)[2] == 100

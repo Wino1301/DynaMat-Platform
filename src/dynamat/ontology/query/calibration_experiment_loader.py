@@ -8,9 +8,9 @@ catalog, test instances, material properties, DQV trust cards, JC
 parameter bounds) and the PINN Python training pipeline.  Given a
 material URI, it discovers every SHPB compression test for that
 material via SPARQL, loads the processed CSV arrays (stress, strain,
-strain rate, pre-computed ATR for ``T*``), detects the plastic-flow
-loading window (up to the operator's response end,
-``dyn:hasResponseEndIndex``, when the test records one), applies DQV quality gates, and resolves JC parameter
+strain rate, pre-computed ATR for ``T*``) up to the operator's response
+end (``dyn:hasResponseEndIndex``, when the test records one), detects
+the plastic-flow loading window, applies DQV quality gates, and resolves JC parameter
 bounds from the 2-level ontology hierarchy (target-material → class
 fallback).  Returns a :class:`CalibrationDataset` that the
 :class:`CalibrationExperimentLoader` caller feeds directly into
@@ -26,8 +26,9 @@ Classes:
   ``model.bounds_class``)
 - ``dyn:ScienceTrustCard`` — DQV payload container
 - ``dyn:hasAlignmentParams`` / ``dyn:hasResponseEndIndex`` — the
-  operator's end of the response: the loading and assessment windows end
-  there at the latest (2026-12-10)
+  operator's end of the response: each test's arrays end there, and so
+  the loading and assessment windows (2026-12-10; the arrays since
+  2026-12-17)
 - ``dyn:AnalysisFile`` — processed CSV path resolution, and its
   ``dyn:hasChecksum``, compared with the file as it is read
 - ``dyn:SpecimenBatchID`` — optional batch-level filter
@@ -992,10 +993,10 @@ class CalibrationExperimentLoader:
             sample at or above this fraction of peak stress.  Defaults to
             :attr:`DEFAULT_STRESS_DROP_FRACTION` (``0.80``).  A test that
             records a response end (``dyn:hasResponseEndIndex``) is read
-            up to it first: the peak, the drop and the window are those
-            of the response the operator kept, and the assessment window
-            ends there at the latest.  The arrays stay whole (the masks
-            carry the window).
+            up to it: its arrays end there, so the peak, the drop, the
+            windows and every consumer of the dataset (plots, per-point
+            exports, assessors) see only the response the operator kept.
+            The processed files keep the whole segment.
         min_stress_threshold : float, optional
             Points with ``|stress|`` below this are zeroed in
             ``w_point``.  ``0.0`` disables.
@@ -1224,6 +1225,12 @@ class CalibrationExperimentLoader:
                 # end, exclusive)
                 i_start, i_end, n_response = self._loading_window_in_response(
                     stress, time_s, drop_frac, self._get_response_end(test_uri),
+                )
+                # The test is its response: nothing past the operator's end
+                # reaches a consumer (the Visualize tab cuts the same way).
+                stress, strain, strain_rate, time_s, T_star = (
+                    np.asarray(a)[:n_response]
+                    for a in (stress, strain, strain_rate, time_s, T_star)
                 )
 
                 sw = self._get_science_window(test_uri)
