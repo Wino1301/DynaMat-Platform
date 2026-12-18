@@ -263,7 +263,7 @@ dyn:hasStressDropFraction rdf:type owl:DatatypeProperty, owl:FunctionalProperty 
     gui:hasFormGroup "DataWindow" ;
     gui:hasGroupOrder 3 ;
     gui:hasDisplayOrder 3 ;
-    rdfs:comment "Loading window end point: fraction of peak stress where unloading begins. Forward search from peak to where stress drops to this fraction. Default 0.80."@en .
+    rdfs:comment "Loading window end point: fraction of peak stress where the final drop begins. The window ends at the last sample at or above this fraction, searching back from the end of the response, so a dip inside the pulse is kept. Default 0.80."@en .
 
 dyn:hasEquilibriumGatedStart rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationConfig ;

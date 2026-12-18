@@ -852,9 +852,9 @@ class CalibrationExperimentLoader:
     # Default room temperature (K) when not available from test
     DEFAULT_T_ROOM = 293.0
 
-    # Default loading-window stress-drop fraction: the window ends when
-    # stress drops below this fraction of peak stress (searching forward
-    # from the peak-stress index).
+    # Default loading-window stress-drop fraction: the window ends at the
+    # last sample at or above this fraction of peak stress (searching back
+    # from the end of the response).
     DEFAULT_STRESS_DROP_FRACTION = 0.80
 
     def __init__(self, ontology_manager):
@@ -988,8 +988,8 @@ class CalibrationExperimentLoader:
             syncable tree plus the restricted export-controlled twin)
             so calibration on a flagged material finds its specimens.
         stress_drop_fraction : float, optional
-            Loading-window end threshold — window closes when stress
-            drops below this fraction of peak stress.  Defaults to
+            Loading-window end threshold — the window closes at the last
+            sample at or above this fraction of peak stress.  Defaults to
             :attr:`DEFAULT_STRESS_DROP_FRACTION` (``0.80``).  A test that
             records a response end (``dyn:hasResponseEndIndex``) is read
             up to it first: the peak, the drop and the window are those
@@ -1219,8 +1219,9 @@ class CalibrationExperimentLoader:
                 else:
                     T_star = np.zeros_like(atr_K)
 
-                # Detect loading window: START=time≥0, END=stress drops to X%,
-                # within the response the operator kept (its end, exclusive)
+                # Detect loading window: START=time≥0, END=last sample at or
+                # above X% of peak, within the response the operator kept (its
+                # end, exclusive)
                 i_start, i_end, n_response = self._loading_window_in_response(
                     stress, time_s, drop_frac, self._get_response_end(test_uri),
                 )
@@ -1842,10 +1843,12 @@ class CalibrationExperimentLoader:
         Detect the plastic-flow loading window for one test.
 
         Start index is the first sample with ``time >= 0`` (windowed
-        data may start negative).  End index walks forward from peak
-        stress and stops at the first sample where stress drops below
-        ``stress_drop_fraction * peak_stress`` (one before the drop is
-        used).  Falls back to ``(0, N-1)`` when detection fails.
+        data may start negative).  End index is the last sample at or
+        above ``stress_drop_fraction * peak_stress``, found from the end
+        of the series towards the start: a dip inside the pulse (an early
+        overshoot, a ringing signal) stays in the window, only the final
+        drop is cut.  Falls back to the last sample when no sample
+        qualifies or the end would come before the start.
 
         Parameters
         ----------
@@ -1862,6 +1865,17 @@ class CalibrationExperimentLoader:
         tuple of (int, int)
             Inclusive ``(i_start, i_end)`` index bounds.  Both are
             ``0`` when ``stress`` is empty.
+
+        Notes
+        -----
+        Until 2026-12-16 the search ran forward from the peak and stopped at
+        the first sample below the threshold.  A test whose stress peaks
+        early and dips lost the rest of its pulse: at ``0.90`` Ti Grade 5
+        test 0047 ended at strain 0.029 instead of 0.131.
+
+        A later pulse that climbs back over the threshold belongs to the
+        window under this rule; the response end
+        (``dyn:hasResponseEndIndex``) is what keeps it out.
         """
         n = len(stress)
         if n == 0:
@@ -1873,16 +1887,9 @@ class CalibrationExperimentLoader:
         if len(nonneg) > 0:
             i_start = int(nonneg[0])
 
-        # Peak stress index
-        i_max_stress = int(np.argmax(stress))
-
-        # END: forward search from peak stress for the drop threshold
-        threshold = stress_drop_fraction * stress[i_max_stress]
-        i_end = n - 1  # fallback: keep everything
-        for j in range(i_max_stress, n):
-            if stress[j] < threshold:
-                i_end = max(j - 1, i_max_stress)  # one before the drop
-                break
+        # END: last index at or above the drop threshold
+        above = np.flatnonzero(stress >= stress_drop_fraction * np.max(stress))
+        i_end = int(above[-1]) if len(above) > 0 else n - 1
 
         # Ensure i_end >= i_start
         if i_end < i_start:

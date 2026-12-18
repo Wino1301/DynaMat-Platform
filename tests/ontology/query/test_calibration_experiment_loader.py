@@ -26,8 +26,8 @@ Validates that:
 - ``_resolve_uri`` delegates to ``NamespaceManager.resolve_prefixed_uri``
   and returns a string.
 - ``detect_loading_window`` follows the documented contract: start at
-  first non-negative time index, end where stress drops below threshold
-  past the peak, falls back to full range on edge cases.
+  first non-negative time index, end at the last sample at or above the
+  threshold, falls back to full range on edge cases.
 - ``_apply_quality_gate`` short-circuits on empty criteria, normalizes
   full URIs to prefixed form, fires the "no trust card" path when
   criteria exist but DQV is empty, evaluates measurement + annotation
@@ -703,7 +703,7 @@ class TestDetectLoadingWindow:
         assert result[0] == 0
 
     def test_end_at_stress_drop(self):
-        """End walks forward from peak; stops at first sample below threshold."""
+        """End is the last sample at or above the threshold."""
         time = np.linspace(0, 1.0, 11)
         # Peak at idx 5 (value 100); drops below 80% (=80) at idx 8 (=70)
         stress = np.array([10, 30, 50, 70, 90, 100, 95, 85, 70, 50, 30],
@@ -711,8 +711,21 @@ class TestDetectLoadingWindow:
         result = CalibrationExperimentLoader.detect_loading_window(
             stress, time, stress_drop_fraction=0.80,
         )
-        # End = idx 8 - 1 = 7 (one before the drop)
+        # End = idx 7 (=85), the last one at or above 80
         assert result == (0, 7)
+
+    def test_a_dip_inside_the_pulse_is_kept(self):
+        """An early peak, a dip under the threshold, then a plateau over it.
+
+        The shape of the Ti Grade 5 shots 0044-0047: the window has to reach
+        the final drop, not stop at the dip.
+        """
+        stress = np.array([0, 60, 100, 79, 78, 85, 93, 94, 92, 70, 40], dtype=float)
+        time = np.linspace(0, 1.0, len(stress))
+        for fraction, end in ((0.90, 8), (0.80, 8), (0.75, 8), (0.65, 9)):
+            assert CalibrationExperimentLoader.detect_loading_window(
+                stress, time, stress_drop_fraction=fraction,
+            ) == (0, end)
 
     def test_end_fallback_to_n_minus_1_when_no_drop(self):
         """Stress never drops below threshold → end is final index."""
@@ -725,14 +738,14 @@ class TestDetectLoadingWindow:
         assert result == (0, 4)
 
     def test_end_never_less_than_peak_index(self):
-        """`max(j - 1, i_max_stress)` floor — end can't be before the peak."""
+        """The peak itself is over any threshold, so the end can't be before it."""
         time = np.linspace(0, 1.0, 4)
         # Peak at idx 2 (=100); idx 3 is below threshold (=10)
         stress = np.array([10.0, 50.0, 100.0, 10.0])
         result = CalibrationExperimentLoader.detect_loading_window(
             stress, time, stress_drop_fraction=0.80,
         )
-        # Drop at j=3; j-1=2 == peak → end stays at 2
+        # Only the peak is at or above 80 → end = 2
         assert result == (0, 2)
 
     def test_custom_drop_fraction(self):
@@ -740,7 +753,7 @@ class TestDetectLoadingWindow:
         time = np.linspace(0, 1.0, 6)
         stress = np.array([10.0, 50.0, 100.0, 90.0, 80.0, 70.0])
         # Drop fraction 0.95 → threshold = 95
-        # Forward from peak (idx 2): idx 3 = 90 < 95 → end = max(3-1, 2) = 2
+        # idx 3 = 90 < 95; the last one over it is the peak → end = 2
         result = CalibrationExperimentLoader.detect_loading_window(
             stress, time, stress_drop_fraction=0.95,
         )
@@ -757,7 +770,7 @@ class TestDetectLoadingWindow:
         # Instead, force start>0 by giving negative early times:
         time = np.array([-0.3, -0.2, -0.1, 0.0, 0.1])
         # Peak at idx 0 (pre-trigger); drop at idx 1.
-        # Naive end would be max(0, 0) = 0, start = 3 → 0 < 3 → fallback
+        # Detected end = 0, start = 3 → 0 < 3 → fallback
         result = CalibrationExperimentLoader.detect_loading_window(
             stress, time, stress_drop_fraction=0.80,
         )
@@ -768,8 +781,7 @@ class TestDetectLoadingWindow:
         time = np.linspace(0, 1.0, 6)
         stress = np.array([10.0, 50.0, 100.0, 90.0, 70.0, 50.0])
         # Default 0.80 → threshold = 80
-        # Forward from peak (idx 2): idx 3 = 90 (>= 80) → continue;
-        # idx 4 = 70 < 80 → end = max(4-1, 2) = 3
+        # idx 3 = 90 is the last one over it (idx 4 = 70) → end = 3
         result = CalibrationExperimentLoader.detect_loading_window(stress, time)
         assert result == (0, 3)
 
@@ -1559,6 +1571,16 @@ class TestResponseEnd:
         assert full[1] == 2999                      # no drop after the larger peak: the trace's end
         assert cut[1] == 1999                       # the response's end (900 > 0.8 * 1000)
         assert cut[0] == full[0]
+
+    def test_a_reload_past_the_response_end_is_left_out(self):
+        # peak 1000, full unloading, then a reload to 950: only the cut keeps it out
+        stress = np.concatenate([np.linspace(0, 1000, 1000), np.linspace(1000, 100, 1000),
+                                 np.linspace(100, 950, 1000)])
+        time = np.linspace(0, 1e-4, 3000)
+        full = CalibrationExperimentLoader._loading_window_in_response(stress, time, 0.9, None)
+        cut = CalibrationExperimentLoader._loading_window_in_response(stress, time, 0.9, 2000)
+        assert full[1] == 2999
+        assert 1000 <= cut[1] < 1200 and stress[cut[1]] >= 900 > stress[cut[1] + 1]
 
     def test_an_end_past_the_series_is_the_series(self):
         stress, time = np.linspace(0, 1, 100), np.linspace(0, 1, 100)
