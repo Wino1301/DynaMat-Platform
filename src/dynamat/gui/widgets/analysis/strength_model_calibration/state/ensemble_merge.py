@@ -110,6 +110,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Sequence
 
+from dynamat.ontology.payload_checksum import without_version
+
 if TYPE_CHECKING:
     from dynamat.ontology import OntologyManager
 
@@ -368,7 +370,7 @@ def check_mergeable(
     versions: dict[str, set[str]] = defaultdict(set)
     for identity in identities:
         for file_uri, checksum in identity.used_files:
-            versions[file_uri].add(checksum)
+            versions[without_version(file_uri)].add(checksum)
     changed = sum(len(checksums) > 1 for checksums in versions.values())
     if changed:
         warnings.append(

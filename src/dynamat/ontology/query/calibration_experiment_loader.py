@@ -31,6 +31,8 @@ Classes:
   2026-12-17)
 - ``dyn:AnalysisFile`` — processed CSV path resolution, and its
   ``dyn:hasChecksum``, compared with the file as it is read
+- ``dyn:SHPBAnalysisActivity`` — the analysis the file that was read is
+  ``prov:wasGeneratedBy``
 - ``dyn:SpecimenBatchID`` — optional batch-level filter
 
 Properties:
@@ -99,6 +101,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 from rdflib import Graph, URIRef
+from rdflib.namespace import PROV
 
 from dynamat.config import config
 from .binding_helpers import bind_uri, finalize
@@ -107,10 +110,12 @@ from dynamat.ontology.payload_checksum import (
     DIFFERS,
     DYN,
     NOT_RECORDED,
+    SAME,
     FileStatus,
     check_saved_file,
     compare,
     digest_bytes,
+    processed_file_name,
     read_checksums,
 )
 from dynamat.ontology.qudt import QUDTConverter
@@ -190,11 +195,16 @@ class TestData:
     dqv_metrics : dict[str, float] or None
         All DQV metric values fetched from the test's trust card.
     file_uri, file_checksum : str
-        The processed CSV the arrays came from (``dyn:AnalysisFile`` URI)
-        and the SHA-256 of the bytes that were read.
+        The processed CSV the arrays came from (``dyn:AnalysisFile`` URI,
+        named after the version that was read) and the SHA-256 of the
+        bytes that were read.
     file_status : {"same", "differs", "not recorded", "missing"}
         Those bytes against the checksum on the test's record.  Only
         reported: a test whose file differs is loaded all the same.
+    analysis_uri : str
+        The ``dyn:SHPBAnalysisActivity`` that made that file; empty when
+        the test's record does not say (its file differs, or it was
+        written before 2026-12-19).
     """
 
     test_uri: str
@@ -232,6 +242,7 @@ class TestData:
     file_uri: str = ""
     file_checksum: str = ""
     file_status: FileStatus = NOT_RECORDED
+    analysis_uri: str = ""
 
     @property
     def assessment_mask(self) -> np.ndarray:
@@ -324,9 +335,10 @@ class TestManifestEntry:
         carry very different weight when a reader audits the run.  Only
         ever set on entries the loader itself included, so a manually
         excluded test is always one that passed every gate.
-    file_uri, file_checksum : str
-        The processed CSV read and its SHA-256, on an included test only:
-        the runs and bounds derivations record what they used.
+    file_uri, file_checksum, analysis_uri : str
+        The processed CSV read, its SHA-256 and the analysis that made it,
+        on an included test only: the runs and bounds derivations record
+        what they used.
     """
 
     test_uri: str
@@ -341,6 +353,7 @@ class TestManifestEntry:
     excluded_by_user: bool = False
     file_uri: str = ""
     file_checksum: str = ""
+    analysis_uri: str = ""
 
 
 def _compute_normalisation_ranges(
@@ -656,6 +669,13 @@ class CalibrationDataset:
         """
         return {t.file_uri: t.file_checksum for t in self.tests if t.file_checksum}
 
+    def used_analyses(self) -> Dict[str, str]:
+        """Map each included test to the analysis that made the file it was read from.
+
+        Nothing for a test whose record does not name that analysis.
+        """
+        return {t.test_uri: t.analysis_uri for t in self.tests if t.analysis_uri}
+
     def with_exclusions(
         self, test_uris: Optional[Iterable[str]]
     ) -> "CalibrationDataset":
@@ -725,6 +745,7 @@ class CalibrationDataset:
                 exclusion_reason=_MANUAL_EXCLUSION_REASON,
                 file_uri="",
                 file_checksum="",
+                analysis_uri="",
             )
             if (e.included and e.test_uri in drop)
             else e
@@ -1189,8 +1210,11 @@ class CalibrationExperimentLoader:
                 # One read: the bytes that are parsed are the bytes hashed.
                 content = csv_path.read_bytes()
                 df = self._parse_csv(content)
-                file_uri = str(DYN[f"{csv_path.stem}_csv"])
                 checksum = digest_bytes(content)
+                file_uri = str(DYN[processed_file_name(
+                    csv_path.stem.removesuffix("_processed"), "csv", checksum)])
+                file_status, analysis_uri = self._file_source(
+                    test_uri, csv_path, file_uri, checksum)
 
                 # Extract columns
                 stress = df[self.STRESS_COL]
@@ -1278,12 +1302,14 @@ class CalibrationExperimentLoader:
                     dqv_metrics=metrics,
                     file_uri=file_uri,
                     file_checksum=checksum,
-                    file_status=self._file_status(csv_path, file_uri, checksum),
+                    file_status=file_status,
+                    analysis_uri=analysis_uri,
                 )
                 tests.append(td)
 
                 entry.included = True
                 entry.file_uri, entry.file_checksum = file_uri, checksum
+                entry.analysis_uri = analysis_uri
                 entry.n_points = len(stress)
                 _m = td.assessment_mask
                 entry.strain_rate_mean = (
@@ -2157,19 +2183,39 @@ class CalibrationExperimentLoader:
 
         return {k: np.array(v) for k, v in data.items()}
 
-    def _file_status(self, csv_path: Path, file_uri: str, checksum: str) -> FileStatus:
-        """Compare a processed CSV, as read, with the checksum on its record.
+    def _file_source(
+        self, test_uri: str, csv_path: Path, file_uri: str, checksum: str,
+    ) -> Tuple[FileStatus, str]:
+        """Compare a processed CSV, as read, with its record, and name the analysis that made it.
 
         The shared graph parses each record once per session.  A test
         analysed again since then has a new record on disk, so a
         difference is confirmed there before it is reported.
+
+        Returns
+        -------
+        tuple of (str, str)
+            The file's status, and the analysis URI (empty unless the
+            record describes the bytes that were read).
         """
         graph: Graph = self.om.loader.graph
-        status = compare(checksum, read_checksums(graph, URIRef(file_uri)))
-        if status != DIFFERS:
-            return status
-        record = csv_path.parents[1] / f"{csv_path.stem.removesuffix('_processed')}.ttl"
-        return check_saved_file(csv_path, record)
+        recorded = {
+            digest
+            for node in graph.objects(URIRef(test_uri), DYN.hasAnalysisFile)
+            if csv_path.name in map(str, graph.objects(node, DYN.hasFileName))
+            for digest in read_checksums(graph, node)
+        }
+        status = compare(checksum, recorded)
+        if status == DIFFERS:
+            record = csv_path.parents[1] / f"{csv_path.stem.removesuffix('_processed')}.ttl"
+            status = check_saved_file(csv_path, record)
+            if status == SAME:
+                graph = Graph().parse(record, format="turtle")
+        if status != SAME:
+            return status, ""
+        # The later run when two made the same bytes: a name ends with its time.
+        return status, max(
+            map(str, graph.objects(URIRef(file_uri), PROV.wasGeneratedBy)), default="")
 
     def _resolve_model(
         self, family: str, material_uri: str

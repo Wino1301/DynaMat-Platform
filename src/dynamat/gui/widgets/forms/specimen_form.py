@@ -652,7 +652,7 @@ class SpecimenFormWidget(QWidget):
         TTL, every test TTL, raw/processed data, and any FEA model
         subfolders. Guarded three ways: a loaded specimen is required,
         any calibration that trained on one of the specimen's tests
-        (``prov:used``) blocks the delete and is named, and a
+        blocks the delete and is named, and a
         confirmation dialog lists exactly what will be removed.
 
         Sequence numbering is intentionally untouched: the next-ID
@@ -1155,7 +1155,7 @@ class SpecimenFormWidget(QWidget):
         from ...parsers import rdf_core
         try:
             # Rename the bundle and retarget cross-bundle referrers (a
-            # calibration run that prov:used one of its tests) in the
+            # calibration run that rests on one of its tests) in the
             # local tree; shared with the headless save service.
             new_folder = renumber_specimen(folder, contested_id, free_id)
         except Exception as exc:

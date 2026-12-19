@@ -310,6 +310,15 @@ class TestInputFileVersions:
             ["1 of 1 input files changed between the members' runs: "
              "they were not all trained on the same curves."] if warned else [])
 
+    @pytest.mark.parametrize("last, warned", [("b", True), ("a", False)])
+    def test_versions_by_name(self, patched_reader, last, warned):
+        """A file is named after its version since 2026-12-19; the first member predates it."""
+        files = [((self.FILE, "a" * 64),)]
+        files += [((f"{self.FILE}_{c * 8}", c * 64),) for c in ("a", last)]
+        runs = [_identity(f"JCPINN_SS316_00{i}", seed=i, used_files=f) for i, f in enumerate(files, 1)]
+        verdict = _check(patched_reader, runs)
+        assert any("1 of 1 input files changed" in w for w in verdict.warnings) is warned
+
 
 class TestUnreadableRuns:
 

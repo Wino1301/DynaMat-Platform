@@ -528,7 +528,7 @@ class SpecimenSelectionPage(SpecimenSelectionPageBase):
         folder (no specimen back-link exists).
 
         Blocked — with the dependent named — when a calibration activity
-        still lists the test via ``prov:used``.
+        still names the test.
         """
         from ......ontology.query import calibrations_using_tests
 

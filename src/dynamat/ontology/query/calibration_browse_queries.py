@@ -49,9 +49,8 @@ Ontology Terms
   ensemble consensus card.  Rendered as the ``± u`` term in the
   launcher's parameter table.
 - ``prov:startedAtTime`` — drives the Timestamp column.
-- ``prov:used`` — counted as ``n_tests`` (approximate; counts every
-  object the activity references, dominated by ``dyn:MechanicalTest``
-  but also includes the dataset / bounds individuals).
+- ``prov:wasInformedBy`` / ``prov:used`` — the run's tests, counted as
+  ``n_tests`` (:func:`~dynamat.ontology.run_inputs.run_tests`).
 - ``dqv:hasQualityMeasurement`` / ``dqv:isMeasurementOf`` /
   ``dqv:value`` — walked on the parameter card to extract the metrics
   in :data:`_BROWSE_METRIC_MAP`: the six model-agnostic fit metrics
@@ -93,6 +92,7 @@ from rdflib.namespace import RDF, RDFS
 
 from ...models.constitutive import ConstitutiveModel, get_model
 from ..core.namespace_manager import NamespaceManager
+from ..run_inputs import run_tests
 
 if TYPE_CHECKING:
     from ..manager import OntologyManager
@@ -492,8 +492,7 @@ def _parse_run(
     reference_strain_rate = _read_reference_strain_rate(card_graph, card_uri)
 
     n_tests = (
-        sum(1 for _ in activity_graph.objects(activity_uri, PROV.used))
-        if activity_uri is not None else 0
+        len(run_tests(activity_graph, activity_uri)) if activity_uri is not None else 0
     )
 
     # Same six metrics on every card flavour — see the Notes above for

@@ -31,7 +31,7 @@ Both arguments point at the directory that *contains* the
 Caveat — cross-bundle references
 --------------------------------
 ``--rename-conflicts`` rewrites the renamed specimen's own bundle. A
-referrer in another tree (e.g. a calibration run that ``prov:used`` one
+referrer in another tree (e.g. a calibration run that rests on one
 of its tests) is NOT updated here — and deliberately so: in a two-tree
 merge a referrer authored against the *base* tree's specimen of the same
 ID must not be redirected to the renamed incoming one. The common merge

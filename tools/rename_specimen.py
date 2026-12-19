@@ -8,7 +8,7 @@ whole tree consistent:
 - **inside the bundle** — every URI, literal, filename and folder is
   rewritten via :func:`dynamat.sync.reconcile.rename_specimen`;
 - **everywhere else** — every TTL that references one of the specimen's
-  tests (most commonly a ``dyn:JCCalibrationActivity`` that ``prov:used``
+  tests (most commonly a ``dyn:JCCalibrationActivity`` that rests on
   a ``dyn:SHPBCompression`` test, or a manufacturing/FEA model) is
   retargeted via :func:`dynamat.sync.reconcile.rewrite_referrers`.
 

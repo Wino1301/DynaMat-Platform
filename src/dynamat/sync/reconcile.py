@@ -301,7 +301,7 @@ def rename_specimen(bundle_dir: Path, old_id: str, new_id: str) -> Path:
     Notes
     -----
     Bundle-scoped: rewrites references *within* the bundle. Cross-bundle
-    referrers (e.g. a calibration run that ``prov:used`` one of this
+    referrers (e.g. a calibration run that rests on one of this
     specimen's tests) are handled by :func:`rewrite_referrers`, the
     tree-level companion — call it after this when renumbering within a
     single coherent data tree.
@@ -436,7 +436,7 @@ def rewrite_referrers(
     The tree-level companion to :func:`rename_specimen`, which only
     rewrites references *within* the renamed bundle.  A specimen's tests
     are referenced from elsewhere in the data tree — most commonly a
-    ``dyn:JCCalibrationActivity`` that ``prov:used`` one of its
+    ``dyn:JCCalibrationActivity`` that rests on one of its
     ``dyn:SHPBCompression`` tests — and those references would dangle
     after a rename.  This walks every ``*.ttl`` under *search_roots*,
     skipping the already-renamed bundle, and rewrites the same identity
