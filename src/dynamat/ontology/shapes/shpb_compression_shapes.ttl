@@ -510,6 +510,24 @@ dyn:SHPBAnalysisActivityShape a sh:NodeShape ;
 
 
 #################################################################
+#    ConsensusActivity Shape (one consensus over several tests)
+#################################################################
+
+# The user and the code stamps come from the shapes of its superclasses.
+# The tests are checked as IRIs, not by class: a catalog entry's save does
+# not load the test records. A Consensus value stored before 2026-12-19
+# names its tests by prov:wasDerivedFrom and has no activity; nothing here
+# requires one until those values are migrated.
+dyn:ConsensusActivityShape a sh:NodeShape ;
+    sh:targetClass dyn:ConsensusActivity ;
+    rdfs:comment "Validation rules for a consensus run: the tests it rests on and when it ended" ;
+    sh:property [ sh:path prov:wasInformedBy ; sh:minCount 1 ; sh:nodeKind sh:IRI ;
+        sh:message "A consensus run names the tests it rests on (prov:wasInformedBy)" ] ;
+    sh:property [ sh:path prov:endedAtTime ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:dateTime ;
+        sh:message "A consensus run states when it ended (prov:endedAtTime, one xsd:dateTime)" ] .
+
+
+#################################################################
 #    PulseDetectionParams Shape (Pulse detection configuration)
 #################################################################
 
@@ -1153,7 +1171,7 @@ dyn:ElasticStrikerVelocityConstraint a sh:NodeShape ;
 # A bar's echo speed is either one test's measurement, stated in the test's
 # record about its transmission bar (dc:source "Computed", prov:wasGeneratedBy
 # the test), or the Consensus of those on the bar's catalog entry
-# (dc:source "Consensus", prov:wasDerivedFrom the tests). Targeted on the value
+# (dc:source "Consensus", from a dyn:ConsensusActivity). Targeted on the value
 # itself: the bar is a catalog entry the test record only refers to, so the
 # record's gate does not validate the bar (record_writer.validation_scope),
 # but it does validate the value node the record states.

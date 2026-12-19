@@ -22,7 +22,7 @@ import subprocess
 import sys
 import textwrap
 from dataclasses import astuple
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import pytest
@@ -32,6 +32,7 @@ from rdflib.namespace import RDF, RDFS
 
 import dynamat.config as _cfg
 from dynamat.mechanical.shpb.planning import power_law
+from dynamat.ontology.consensus.consensus_runner import _add_block, _consensus_run
 from dynamat.ontology.provenance import (
     HAS_CREATED_BY,
     HAS_CREATED_DATE,
@@ -92,6 +93,13 @@ def _created(om, values, cls="dyn:Material"):
     return result
 
 
+def _consensus_tests(graph: Graph, value) -> list:
+    """The tests behind a Consensus value, through the run nested in it."""
+    run = graph.value(value, URIRef(PROV + "wasGeneratedBy"))
+    assert isinstance(run, BNode) and (run, RDF.type, URIRef(DYN + "ConsensusActivity")) in graph
+    return list(graph.objects(run, URIRef(PROV + "wasInformedBy")))
+
+
 def _add_consensus_speed(om, path: Path, node: URIRef, *extra: tuple) -> None:
     """A ``"Consensus"`` wave speed on a stored entry, as ConsensusRunner writes one."""
     stored = Graph()
@@ -103,7 +111,8 @@ def _add_consensus_speed(om, path: Path, node: URIRef, *extra: tuple) -> None:
                  (URIRef(QUDT + "hasQuantityKind"),
                   URIRef("http://qudt.org/vocab/quantitykind/Velocity")),
                  (URIRef(DC + "source"), Literal("Consensus")),
-                 (URIRef(PROV + "wasDerivedFrom"), URIRef(DYN + "SVC_Test_1"))):
+                 (URIRef(PROV + "wasGeneratedBy"), _add_block(
+                     stored, _consensus_run([DYN + "SVC_Test_1"], USER, datetime(2026, 12, 19))))):
         stored.add((consensus, p, o))
     stored.add((node, URIRef(DYN + "hasWaveSpeed"), consensus))
     for triple in extra:
@@ -383,6 +392,21 @@ class TestUpdate:
         assert len(_entry(result.ttl_path, DYN + "SVCMV")) > 0
         om.reload_ontology()
 
+    def test_a_moved_entry_takes_its_consensus_run_along(self, om):
+        """The run names the tests, so none of it may stay in the file that syncs."""
+        created = _created(om, _steel("SVCMVC"))
+        _add_consensus_speed(om, created.ttl_path, URIRef(DYN + "SVCMVC"))
+        values = individual_values("dyn:SVCMVC", ontology_manager=om)
+        values["dyn:isExportControlled"] = True
+        result = _save(om, None, values, mode="update", dry_run=False)
+        assert result.written, (result.errors, result.gate_violations)
+        assert "SVC_Test_1" not in created.ttl_path.read_text(encoding="utf-8")
+        assert "ConsensusActivity" not in created.ttl_path.read_text(encoding="utf-8")
+        entry = _entry(result.ttl_path, DYN + "SVCMVC")
+        speed = entry.value(URIRef(DYN + "SVCMVC"), URIRef(DYN + "hasWaveSpeed"))
+        assert _consensus_tests(entry, speed) == [URIRef(DYN + "SVC_Test_1")]
+        om.reload_ontology()
+
     def test_consensus_and_non_form_triples_are_kept(self, om):
         created = _created(om, _steel("SVCKEEP"))
         path, node = created.ttl_path, URIRef(DYN + "SVCKEEP")
@@ -391,10 +415,11 @@ class TestUpdate:
 
         values = individual_values("dyn:SVCKEEP", ontology_manager=om)
         assert values["dyn:hasWaveSpeed"]["source"] == "Consensus"
+        assert "activity" not in values["dyn:hasWaveSpeed"]        # its run has no name to export
         result = _save(om, None, values, mode="update")
         assert result.ok, (result.errors, result.gate_violations)
         speed = result.graph.value(node, URIRef(DYN + "hasWaveSpeed"))
-        assert result.graph.value(speed, URIRef(PROV + "wasDerivedFrom")) == URIRef(DYN + "SVC_Test_1")
+        assert _consensus_tests(result.graph, speed) == [URIRef(DYN + "SVC_Test_1")]
         assert (speed, URIRef(DC + "contributor"), None) not in result.graph
         assert (node, URIRef(DYN + "hasName"), Literal("not a form field")) in result.graph
 
@@ -429,7 +454,7 @@ class TestUpdate:
         by_source = {str(graph.value(v, URIRef(DC + "source"))): v for v in graph.objects(node, speed)}
         number = URIRef(QUDT + "numericValue")
         assert float(graph.value(by_source["Consensus"], number)) == 5000.0
-        assert graph.value(by_source["Consensus"], URIRef(PROV + "wasDerivedFrom")) == URIRef(DYN + "SVC_Test_1")
+        assert _consensus_tests(graph, by_source["Consensus"]) == [URIRef(DYN + "SVC_Test_1")]
         assert (by_source["Consensus"], URIRef(DC + "contributor"), None) not in graph
         if own_after is None:
             assert set(by_source) == {"Consensus"}

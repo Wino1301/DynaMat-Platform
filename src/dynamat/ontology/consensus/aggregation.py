@@ -68,7 +68,7 @@ class ConsensusResult:
 
     Consumed only by :class:`ConsensusRunner` today, which serializes the
     result as a ``qudt:QuantityValue`` BNode with ``dc:source "Consensus"``
-    and ``prov:wasDerivedFrom`` links to each contributing test URI.
+    and the run that computed it, informed by each contributing test.
 
     Attributes
     ----------

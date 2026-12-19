@@ -23,8 +23,8 @@ an agent or a CLI can curate the catalog without hand-writing TTL:
    User / Experimental), may carry a citation, and is stamped with the
    saving user (``dc:contributor``) and a creation date (``dc:created``,
    kept from the stored value on an edit); a ``"Consensus"`` value is
-   ``ConsensusRunner``'s and is kept verbatim (with its
-   ``prov:wasDerivedFrom`` tests), also beside the entry's own value of
+   ``ConsensusRunner``'s and is kept verbatim (with the run nested in
+   it, which names its tests), also beside the entry's own value of
    the same field.  The record gets the creation /
    modification stamps (:mod:`dynamat.ontology.provenance`).
 4. **Identity and placement** (:mod:`dynamat.ontology.catalog`): the URI
@@ -48,7 +48,8 @@ Ontology Terms
 - ``gui:requiresProvenance`` -- measurements that must carry a source
 - ``dc:source`` / ``dc:bibliographicCitation`` / ``dc:contributor`` /
   ``dc:created`` -- a catalog measurement's provenance
-- ``prov:wasDerivedFrom`` -- the tests behind a ``"Consensus"`` value (kept)
+- ``prov:wasGeneratedBy`` -- the ``dyn:ConsensusActivity`` nested in a
+  ``"Consensus"`` value, which names the tests behind it (kept)
 - ``dyn:isExportControlled`` -- routes the entry to the restricted tree
 - ``dyn:hasTargetMaterial`` -- one bounds card per material and model
 - ``dyn:hasModel`` -- a batch's FEA models, written by the Model Designer
@@ -575,7 +576,7 @@ class _CatalogSave:
         Fields holding a stored ``"Consensus"`` value, which is taken out of *values*.
 
         ``ConsensusRunner`` owns them: an update keeps the stored value
-        verbatim (its ``prov:wasDerivedFrom`` tests too).  Supplying it
+        verbatim (the run nested in it too).  Supplying it
         back as exported (``"source": "Consensus"``) is fine.  Where it is
         the field's only value, any other one is an error.
 

@@ -118,6 +118,7 @@ class TestActivityKinds:
         ("SEMTest", "LaboratoryActivity"),
         ("SHPBAnalysisActivity", "ComputationalActivity"),
         ("ShiftSearchActivity", "ComputationalActivity"),
+        ("ConsensusActivity", "ComputationalActivity"),
         ("ZAEnsembleCalibrationActivity", "ComputationalActivity"),
         ("BoundsDerivationActivity", "ComputationalActivity"),
         ("SHPBSimulationActivity", "ComputationalActivity"),
@@ -172,7 +173,7 @@ _COMPUTATIONS = [
     "JCCalibrationActivity", "ZACalibrationActivity",
     "EnsembleCalibrationActivity", "ZAEnsembleCalibrationActivity",
     "BoundsDerivationActivity", "SHPBSimulationActivity", "ModelGenerationActivity",
-    "ShiftSearchActivity", "SHPBAnalysisActivity",
+    "ShiftSearchActivity", "SHPBAnalysisActivity", "ConsensusActivity",
 ]
 
 

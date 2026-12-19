@@ -1305,7 +1305,8 @@ class TestElasticAnalysis:
         from dynamat.mechanical.shpb.io import record_writer
 
         calls = []
-        monkeypatch.setattr(record_writer, "trigger_consensus", lambda state, om_: calls.append(state) or [])
+        monkeypatch.setattr(record_writer, "trigger_consensus",
+                            lambda state, om_, user: calls.append((state, user)) or [])
         test = URIRef(DYN + ELASTIC_ID)
         created = Graph().parse(elastic_setup / f"{ELASTIC_ID}.ttl", format="turtle").value(
             test, URIRef(DYN + "hasCreatedDate"))
@@ -1318,7 +1319,8 @@ class TestElasticAnalysis:
         graph = Graph().parse(result.ttl_path, format="turtle")
         assert graph.value(test, URIRef(DYN + "hasCreatedDate")) == created
         assert (test, URIRef(DYN + "hasCalibrationCertificate"), None) in graph
-        assert len(calls) == 1 and calls[0].is_elastic
+        (state, user), = calls
+        assert state.is_elastic and user == USER
 
     def test_the_bars_echo_speed_is_written_and_replaced(self, om, elastic_setup, echo_csv, monkeypatch):
         """Through the real gate: the record states it on the bar without making the bar its own."""

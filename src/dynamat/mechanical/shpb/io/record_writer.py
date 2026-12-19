@@ -1386,9 +1386,9 @@ def link_test_to_specimen(
         return False
 
 
-def trigger_consensus(state: Any, ontology_manager: OntologyManager) -> list[str]:
+def trigger_consensus(state: Any, ontology_manager: OntologyManager, user: str) -> list[str]:
     """
-    The post-write consensus trigger (non-blocking).
+    The post-write consensus trigger (non-blocking), run in the name of *user* (a full ``dyn:User`` URI).
 
     Every test: the transmission bar's echo speed (``hasEchoSpeed`` on the
     bar) and its material's wave speed (``hasWaveSpeed``), and the pulse
@@ -1423,7 +1423,7 @@ def trigger_consensus(state: Any, ontology_manager: OntologyManager) -> list[str
                 continue
             n = runner.count_tests(subject, prop, bar_system)
             if n >= config.MIN_CONSENSUS_TESTS and n % config.CONSENSUS_TRIGGER_INTERVAL == 0:
-                runner.run(subject, property_name=prop, bar_system=bar_system)
+                runner.run(subject, property_name=prop, bar_system=bar_system, user=user)
                 ran.append(prop)
                 logger.info("%s consensus updated (N=%d)", prop, n)
     except Exception as exc:  # consensus never blocks a saved test
@@ -1642,7 +1642,8 @@ def write_test_bundle(
         linked = False
         if not state.is_elastic:
             linked = link_test_to_specimen(save_dir, state.specimen_id, state.specimen_uri, clean, writer=writer)
-        consensus = trigger_consensus(state, ontology_manager) if (run_consensus and stage == "analysis") else []
+        consensus = (trigger_consensus(state, ontology_manager, user)
+                     if run_consensus and stage == "analysis" else [])
         logger.info("Test %s written to %s", test_id, target_ttl)
         return RecordWriteResult(**result_kw, written=True, files=tuple(files), linked_specimen=linked,
                                consensus=tuple(consensus))

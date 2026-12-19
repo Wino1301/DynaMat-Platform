@@ -655,13 +655,14 @@ class TestStrikerVelocity:
 
 class TestTriggerConsensus:
     _SHAPER, _INCIDENT = str(DYN.Shaper), str(DYN.IncidentBar)
+    _ANALYST = str(DYN.User_Analyst)
 
     def _run(self, monkeypatch, counts, **state):
         """``trigger_consensus`` with a runner that counts *counts* per property; returns (ran, its run calls)."""
         from dynamat.config import config
         from dynamat.ontology import consensus
 
-        calls = []
+        calls, analyst = [], self._ANALYST
 
         class Runner:
             def __init__(self, _om):
@@ -670,7 +671,8 @@ class TestTriggerConsensus:
             def count_tests(self, individual_uri, property_name, bar_system=None):
                 return counts.get(property_name, 0)
 
-            def run(self, individual_uri, property_name, bar_system=None):
+            def run(self, individual_uri, property_name, bar_system=None, *, user):
+                assert user == analyst
                 calls.append((individual_uri, property_name, bar_system))
                 return True
 
@@ -682,7 +684,7 @@ class TestTriggerConsensus:
                                          f"{DYN_NS}hasPulseShaper": self._SHAPER},
                     equipment_properties={"transmission_bar": {"material_uri": str(DYN.C350)},
                                           "incident_bar": {"material_uri": str(DYN.Other)}})
-        return tr.trigger_consensus(_state(**{**base, **state}), None), calls
+        return tr.trigger_consensus(_state(**{**base, **state}), None, self._ANALYST), calls
 
     @pytest.mark.parametrize("is_elastic", [False, True], ids=["specimen", "elastic"])
     def test_every_test_informs_all_three(self, monkeypatch, is_elastic):

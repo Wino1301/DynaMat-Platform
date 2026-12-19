@@ -17,7 +17,8 @@ Workflow steps:
   4. ``count_tests`` returns N.
   5. ``run(material, 'hasWaveSpeed')`` returns True.
   6. The re-parsed catalog holds one ``dc:source "Consensus"`` value,
-     typed ``dyn:DeterminedValue``, ``prov:wasDerivedFrom`` every test.
+     typed ``dyn:DeterminedValue``, from a ``dyn:ConsensusActivity``
+     ``prov:wasInformedBy`` every test.
   7. Its value is the tests' median and its uncertainty the scaled
      median absolute deviation (1.4826 MAD), computed here by hand.
   8. Below ``MIN_CONSENSUS_TESTS``: ``run`` returns False and writes
@@ -46,7 +47,8 @@ from dynamat.ontology.consensus.consensus_runner import ConsensusRunner
 DYN_NS = "https://dynamat.utep.edu/ontology#"
 QUDT_NS = "http://qudt.org/schema/qudt/"
 DC_SOURCE = URIRef("http://purl.org/dc/terms/source")
-PROV_DERIVED_FROM = URIRef("http://www.w3.org/ns/prov#wasDerivedFrom")
+PROV_GENERATED_BY = URIRef("http://www.w3.org/ns/prov#wasGeneratedBy")
+PROV_INFORMED_BY = URIRef("http://www.w3.org/ns/prov#wasInformedBy")
 QUDT_QV = URIRef(QUDT_NS + "QuantityValue")
 QUDT_NUMERIC_VALUE = URIRef(QUDT_NS + "numericValue")
 QUDT_STD_UNCERTAINTY = URIRef(QUDT_NS + "standardUncertainty")
@@ -57,6 +59,7 @@ QUDT_QK = URIRef(QUDT_NS + "hasQuantityKind")
 # they cannot collide with any production catalog individual.
 TARGET_MATERIAL_URI = f"{DYN_NS}TestMaterial_ConsensusIntegTest"
 TEST_BAR_URI = f"{DYN_NS}TestBar_ConsensusIntegTest"
+USER = f"{DYN_NS}User_Tester"
 
 
 # ============================================================================
@@ -128,8 +131,8 @@ def _write_elastic_test(
     The bar's ``dyn:hasMaterial`` (a catalog fact) is in the file too,
     since the test bar is in no catalog.
 
-    Returns the test URI so callers can compare against
-    ``prov:wasDerivedFrom`` later.
+    Returns the test URI so callers can compare against the consensus
+    run's ``prov:wasInformedBy`` later.
     """
     folder = elastic_dir / test_id
     folder.mkdir(parents=True, exist_ok=True)
@@ -217,13 +220,13 @@ class TestHappyPath:
 
     def test_step_5_run_returns_true(self, ontology_manager, populated):
         runner = ConsensusRunner(ontology_manager)
-        assert runner.run(TARGET_MATERIAL_URI, "hasWaveSpeed") is True
+        assert runner.run(TARGET_MATERIAL_URI, "hasWaveSpeed", user=USER) is True
 
     def test_step_6_consensus_bnode_written_with_documented_predicates(
         self, ontology_manager, populated,
     ):
         runner = ConsensusRunner(ontology_manager)
-        runner.run(TARGET_MATERIAL_URI, "hasWaveSpeed")
+        runner.run(TARGET_MATERIAL_URI, "hasWaveSpeed", user=USER)
 
         g = Graph()
         g.parse(populated["catalog_path"], format="turtle")
@@ -244,13 +247,10 @@ class TestHappyPath:
             f"Consensus BNode missing dc:source 'Consensus' "
             f"(got sources={[str(s) for s in sources]})"
         )
-        # Every contributing test surfaces in prov:wasDerivedFrom.
-        derived = {str(o) for o in g.objects(bnode, PROV_DERIVED_FROM)}
-        expected_derived = set(populated["test_uris"])
-        assert derived == expected_derived, (
-            f"prov:wasDerivedFrom mismatch:\n  got={sorted(derived)}\n"
-            f"  expected={sorted(expected_derived)}"
-        )
+        # Every contributing test informed the run that computed the value.
+        run = g.value(bnode, PROV_GENERATED_BY)
+        assert (run, RDF.type, URIRef(f"{DYN_NS}ConsensusActivity")) in g
+        assert {str(o) for o in g.objects(run, PROV_INFORMED_BY)} == set(populated["test_uris"])
 
     def test_step_7_value_and_spread_match_closed_form(
         self, ontology_manager, populated, measurements,
@@ -261,7 +261,7 @@ class TestHappyPath:
         text itself, so rdflib's serializer does not round the doubles.
         """
         runner = ConsensusRunner(ontology_manager)
-        runner.run(TARGET_MATERIAL_URI, "hasWaveSpeed")
+        runner.run(TARGET_MATERIAL_URI, "hasWaveSpeed", user=USER)
 
         g = Graph()
         g.parse(populated["catalog_path"], format="turtle")
@@ -289,7 +289,7 @@ class TestHappyPath:
         from ``_PROPERTY_CONFIG['hasWaveSpeed']`` regardless of what
         unit the test TTLs reported.  Pin both predicates."""
         runner = ConsensusRunner(ontology_manager)
-        runner.run(TARGET_MATERIAL_URI, "hasWaveSpeed")
+        runner.run(TARGET_MATERIAL_URI, "hasWaveSpeed", user=USER)
 
         g = Graph()
         g.parse(populated["catalog_path"], format="turtle")
@@ -326,7 +326,7 @@ class TestBelowThreshold:
                 wave_speed=v, uncertainty=u,
             )
         runner = ConsensusRunner(ontology_manager)
-        assert runner.run(TARGET_MATERIAL_URI, "hasWaveSpeed") is False
+        assert runner.run(TARGET_MATERIAL_URI, "hasWaveSpeed", user=USER) is False
 
     def test_under_threshold_does_not_write_consensus(
         self, ontology_manager, isolated_dirs, catalog_path,
@@ -337,7 +337,7 @@ class TestBelowThreshold:
                 wave_speed=v, uncertainty=u,
             )
         runner = ConsensusRunner(ontology_manager)
-        runner.run(TARGET_MATERIAL_URI, "hasWaveSpeed")
+        runner.run(TARGET_MATERIAL_URI, "hasWaveSpeed", user=USER)
 
         # Catalog still has no wave-speed measurements on the target.
         g = Graph()
@@ -369,7 +369,7 @@ class TestRerunIdempotent:
                 wave_speed=v, uncertainty=u,
             )
         runner = ConsensusRunner(ontology_manager)
-        runner.run(TARGET_MATERIAL_URI, "hasWaveSpeed")
+        runner.run(TARGET_MATERIAL_URI, "hasWaveSpeed", user=USER)
 
         # Second round: append a 4th test with a very different value.
         # The median moves between the two middle values, not to the outlier.
@@ -377,7 +377,7 @@ class TestRerunIdempotent:
             isolated_dirs["elastic_dir"], "ELASTIC_TEST_004",
             wave_speed=5000.0, uncertainty=3.0,
         )
-        runner.run(TARGET_MATERIAL_URI, "hasWaveSpeed")
+        runner.run(TARGET_MATERIAL_URI, "hasWaveSpeed", user=USER)
 
         # Still exactly ONE Consensus BNode (the old one was replaced).
         g = Graph()
@@ -396,8 +396,7 @@ class TestRerunIdempotent:
 
         # The new consensus reflects all 4 tests.
         new_bnode = consensus_bnodes[0]
-        derived = list(g.objects(new_bnode, PROV_DERIVED_FROM))
-        assert len(derived) == 4
+        assert len(list(g.objects(g.value(new_bnode, PROV_GENERATED_BY), PROV_INFORMED_BY))) == 4
         # 4950, 4953, 4960, 5000
         assert float(g.value(new_bnode, QUDT_NUMERIC_VALUE)) == pytest.approx(4956.5)
 
@@ -413,4 +412,4 @@ def test_unknown_property_returns_false(
     False without raising (documented ``_PROPERTY_CONFIG.get(...)``
     miss path)."""
     runner = ConsensusRunner(ontology_manager)
-    assert runner.run(TARGET_MATERIAL_URI, "hasSomeUnknownProperty") is False
+    assert runner.run(TARGET_MATERIAL_URI, "hasSomeUnknownProperty", user=USER) is False

@@ -25,11 +25,22 @@ lab-derived data and the code repository is mirrored publicly.
 The write is surgical: only the target's Consensus ``[ ... ]`` block
 changes in the file (see :meth:`ConsensusRunner._write_consensus`).
 A target written to the open root reads the open trees only (the
-elastic tests and the open specimen root): its ``prov:wasDerivedFrom``
-names every contributing test, and a restricted test's ID must not
-reach a file that syncs.  A controlled target also reads the restricted
+elastic tests and the open specimen root): its activity names every
+contributing test, and a restricted test's ID must not reach a file
+that syncs.  A controlled target also reads the restricted
 specimen root.  (Until 2026-12-10 the rise time read both roots for any
 shaper.)
+
+**The run is recorded with the value** (2026-12-19): a Consensus value is
+``prov:wasGeneratedBy`` a ``dyn:ConsensusActivity`` nested in it, which is
+``prov:wasInformedBy`` each contributing test and names who ran it, when
+and with which code.  Until then the value was ``prov:wasDerivedFrom``
+the tests; PROV-O allows that between entities only, and a test is an
+activity.  The activity is a blank node on purpose: it lives and dies
+with its value (a catalog save copies it along, a delete or a move to
+the restricted tree takes it), and no other record refers to it.  A run
+that finds the stored value again, from the same tests, writes nothing:
+the stored activity stands.
 
 **Three consensus properties** (2026-12-10):
 
@@ -99,7 +110,10 @@ Ontology Terms
 - ``qudt:unit`` — ``unit:M-PER-SEC`` (wave and echo speed) or ``unit:MicroSEC`` (rise time)
 - ``qudt:hasQuantityKind`` — ``qkdv:Velocity`` or ``qkdv:Time``
 - ``dc:source`` — provenance marker; only ``"Consensus"`` BNodes are replaced
-- ``prov:wasDerivedFrom`` — link from consensus BNode to each contributing test URI
+- ``dyn:ConsensusActivity`` — the run that computed the value
+  (``prov:wasGeneratedBy``): ``dyn:hasUser``, ``prov:endedAtTime``,
+  ``dyn:hasAppVersion`` and the code stamps
+- ``prov:wasInformedBy`` — from that activity to each contributing test
 
 Related Modules
 ---------------
@@ -115,6 +129,7 @@ Related Modules
   catalog editor and the headless catalog service.
 - :mod:`dynamat.ontology.turtle_text` — finds the block's span in the
   file's text for the surgical write.
+- :mod:`dynamat.ontology.provenance` — the activity's code stamps.
 - :mod:`dynamat.mechanical.shpb.io.record_writer` — current caller;
   ``trigger_consensus`` invokes :meth:`ConsensusRunner.run` after a test
   is written (the SHPB export page and ``dynamat shpb analyze``).
@@ -123,6 +138,7 @@ Related Modules
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -134,6 +150,7 @@ from rdflib.term import Node
 from ...config import config
 from .. import turtle_text
 from ..catalog import individual_output_path, locate_individual_file
+from ..provenance import HAS_APP_VERSION, MissingUserError, add_code_stamps, running_code
 from ..query.quantity_helpers import preferred_measurement
 from ..value_roles import DETERMINED, role_of_node
 from .aggregation import ConsensusResult, median_consensus
@@ -152,9 +169,14 @@ UNIT = Namespace("http://qudt.org/vocab/unit/")
 PROV = Namespace("http://www.w3.org/ns/prov#")
 DC = Namespace("http://purl.org/dc/terms/")
 
+#: The content of one ``[ ... ]``: predicate-object pairs, an object that
+#: is itself a ``[ ... ]`` given as such a list.
+_Block = list[tuple[URIRef, "Node | _Block"]]
+
 # rdflib's layout: a statement's predicates at 4 spaces, the lines of a
-# ``[ ... ]`` object under them at 12.  Used only when the file has no
-# block of its own to copy the indent from.
+# ``[ ... ]`` object under them at 12, of one nested in that at 20.  The
+# first two are used only when the file has no block of its own to copy
+# the indent from.
 _NESTED_INDENT = " " * 8
 _STATEMENT_BLOCK_INDENT = " " * 12
 
@@ -294,6 +316,7 @@ class ConsensusRunner:
 
     def run(
         self, individual_uri: str, property_name: str, bar_system: str | None = None,
+        *, user: str, now: datetime | None = None,
     ) -> bool:
         """
         Run consensus aggregation for one property and write the result.
@@ -318,16 +341,30 @@ class ConsensusRunner:
             bar whose Consensus value to update; ``None`` updates every
             bar system with enough tests (and the untagged value of the
             tests that name no bar).  Ignored for the wave and echo speeds.
+        user : str
+            Full ``dyn:User`` URI of the person whose action runs the
+            consensus (the analyst whose save triggered it).
+        now : datetime or None, optional
+            When the run ended; defaults to :func:`datetime.now`.
 
         Returns
         -------
         bool
-            ``True`` if a consensus BNode was written (any bar system);
+            ``True`` if the catalog holds the result (any bar system):
+            written now, or stored already with the same value and tests;
             ``False`` if the
             property is unknown, fewer than ``config.MIN_CONSENSUS_TESTS``
             valid measurements were found, or no user-individuals file
             can take the value (see :meth:`_resolve_target_file`).
+
+        Raises
+        ------
+        MissingUserError
+            *user* is empty: every activity names who carried it out, and
+            the catalog entry could not be saved again without it.
         """
+        if not user:
+            raise MissingUserError("No active user: a consensus names who ran it (dyn:hasUser).")
         cfg = _PROPERTY_CONFIG.get(property_name)
         if cfg is None:
             logger.warning(f"Unknown consensus property: {property_name}")
@@ -373,20 +410,22 @@ class ConsensusRunner:
                     )
                     return False
 
-            self._write_consensus(
+            changed = self._write_consensus(
                 individual_uri=individual_uri,
                 property_name=property_name,
                 result=result,
                 unit_uri=cfg["unit"],
                 qkdv_uri=cfg["quantity_kind"],
                 target_file=target_file,
+                user=user,
+                now=now,
                 bar_system=bar,
                 replace_untagged=replace_untagged,
             )
             written = True
 
             logger.info(
-                f"Consensus written: {property_name} on "
+                f"Consensus {'written' if changed else 'unchanged'}: {property_name} on "
                 f"{individual_uri.split('#')[-1]}{where} = "
                 f"{result.value:.4f} +/- {result.uncertainty:.4f} "
                 f"(median and scaled MAD, N={result.n_tests}; standard error "
@@ -421,8 +460,8 @@ class ConsensusRunner:
 
         A controlled entry (``dyn:isExportControlled true``, or a link to
         a controlled material) is only ever written under
-        ``Config.RESTRICTED_INDIVIDUALS_DIR``: its consensus carries
-        ``prov:wasDerivedFrom`` links to restricted tests, so a stored
+        ``Config.RESTRICTED_INDIVIDUALS_DIR``: its consensus names
+        restricted tests (its activity's ``prov:wasInformedBy``), so a stored
         copy in the open root is passed over for the restricted file.
         Never a file under ``Config.ONTOLOGY_DIR``: consensus is
         lab-derived data and the code repository is mirrored publicly.
@@ -622,9 +661,11 @@ class ConsensusRunner:
         unit_uri: URIRef,
         qkdv_uri: URIRef,
         target_file: Path,
+        user: str,
+        now: datetime | None = None,
         bar_system: str | None = None,
         replace_untagged: bool = False,
-    ) -> None:
+    ) -> bool:
         """
         Write the consensus QV BNode into *target_file*, editing only its block.
 
@@ -632,7 +673,10 @@ class ConsensusRunner:
         per-bar-system rise time); the Consensus value replaced is the one
         with the same tag (untagged for ``None``), plus an untagged
         (pooled) one when *replace_untagged*.  Other bar systems' values
-        stay.
+        stay.  The new value carries its activity (:func:`_consensus_run`:
+        *user*, *now*, the tests).  When the one value to replace already
+        states the same result from the same tests, the file is left as it
+        is, with the activity it holds.
 
         The graph change is the same as ever: every BNode on the
         property whose ``dc:source`` is ``"Consensus"`` is removed (with
@@ -654,10 +698,15 @@ class ConsensusRunner:
         the whole graph through rdflib, with a warning: the value is
         never silently dropped, only the file's layout is.  A missing
         file is created by rdflib.
+
+        Returns
+        -------
+        bool
+            ``False`` when the stored value stands and nothing was written.
         """
         individual_ref = URIRef(individual_uri)
         property_ref = DYN[property_name]
-        qv: list[tuple[URIRef, Node]] = [
+        qv: _Block = [
             (RDF.type, QUDT.QuantityValue),
             (RDF.type, DYN.DeterminedValue),
             (QUDT.numericValue, Literal(result.value, datatype=XSD.double)),
@@ -665,17 +714,18 @@ class ConsensusRunner:
             (QUDT.hasQuantityKind, qkdv_uri),
             (QUDT.standardUncertainty, Literal(result.uncertainty, datatype=XSD.double)),
             (DC.source, Literal("Consensus", datatype=XSD.string)),
-            *((PROV.wasDerivedFrom, URIRef(test_uri)) for test_uri in result.test_uris),
         ]
         if bar_system is not None:
             qv.append((BAR_SYSTEM_TAG, URIRef(bar_system)))
+        run = _consensus_run(result.test_uris, user, now or datetime.now())
         replaces = _Replaces(bar_system, replace_untagged)
 
         g = Graph()
         if not target_file.exists():
             target_file.parent.mkdir(parents=True, exist_ok=True)
-            self._full_write(g, individual_ref, property_ref, qv, target_file, replaces)
-            return
+            self._full_write(g, individual_ref, property_ref, [*qv, (PROV.wasGeneratedBy, run)],
+                             target_file, replaces)
+            return True
 
         raw = target_file.read_bytes()
         try:
@@ -683,6 +733,11 @@ class ConsensusRunner:
         except UnicodeDecodeError:
             text = None
         g.parse(data=raw, format="turtle")
+        stored = [node for node in g.objects(individual_ref, property_ref)
+                  if isinstance(node, BNode) and _is_consensus(g, node) and replaces.covers(g, node)]
+        if len(stored) == 1 and _states(g, stored[0], qv, result.test_uris):
+            return False
+        qv.append((PROV.wasGeneratedBy, run))
         new_text = None
         if text is not None:
             expected = Graph()
@@ -699,12 +754,13 @@ class ConsensusRunner:
                 f"the whole file"
             )
             self._full_write(g, individual_ref, property_ref, qv, target_file, replaces)
-            return
+            return True
         target_file.write_bytes(new_text.encode("utf-8"))
+        return True
 
     def _full_write(
         self, g: Graph, individual_ref: URIRef, property_ref: URIRef,
-        qv: list[tuple[URIRef, Node]], target_file: Path, replaces: _Replaces,
+        qv: _Block, target_file: Path, replaces: _Replaces,
     ) -> None:
         """Apply the consensus change to *g* and serialize all of it to *target_file* (the fallback)."""
         # Canonical prefixes (dc -> dcterms, ...): without them rdflib
@@ -716,17 +772,14 @@ class ConsensusRunner:
     @classmethod
     def _replace_consensus(
         cls, g: Graph, individual_ref: URIRef, property_ref: URIRef,
-        qv: list[tuple[URIRef, Node]], replaces: _Replaces,
+        qv: _Block, replaces: _Replaces,
     ) -> None:
         """Drop the Consensus BNodes on the property *replaces* names from *g* and add one built from *qv*."""
         for qv_bnode in list(g.objects(individual_ref, property_ref)):
             if isinstance(qv_bnode, BNode) and _is_consensus(g, qv_bnode) and replaces.covers(g, qv_bnode):
                 cls._remove_bnode_tree(g, qv_bnode)
                 g.remove((individual_ref, property_ref, qv_bnode))
-        bnode = BNode()
-        g.add((individual_ref, property_ref, bnode))
-        for predicate, obj in qv:
-            g.add((bnode, predicate, obj))
+        g.add((individual_ref, property_ref, _add_block(g, qv)))
 
     @staticmethod
     def _remove_bnode_tree(g: Graph, bnode: BNode) -> None:
@@ -735,6 +788,42 @@ class ConsensusRunner:
             if isinstance(obj, BNode):
                 ConsensusRunner._remove_bnode_tree(g, obj)
         g.remove((bnode, None, None))
+
+
+# ── The run ──────────────────────────────────────────────────────────────
+
+def _consensus_run(tests: list[str], user: str, ended: datetime) -> _Block:
+    """
+    The ``dyn:ConsensusActivity`` that computed a value, as the block nested in it.
+
+    No creation stamps: they are required of named records only, and
+    *user* and *ended* say the same of a run that is never edited.
+    """
+    graph, run = Graph(), BNode()
+    graph.add((run, RDF.type, DYN.ConsensusActivity))
+    graph.add((run, DYN.hasUser, URIRef(user)))
+    graph.add((run, PROV.endedAtTime, Literal(ended.isoformat(), datatype=XSD.dateTime)))
+    graph.add((run, URIRef(HAS_APP_VERSION), Literal(config.VERSION, datatype=XSD.string)))
+    for test in tests:
+        graph.add((run, PROV.wasInformedBy, URIRef(test)))
+    add_code_stamps(graph, run, running_code())
+    return list(graph.predicate_objects(run))
+
+
+def _states(g: Graph, node: Node, qv: _Block, tests: list[str]) -> bool:
+    """Whether the stored value *node* is *qv*, computed from exactly *tests* by a recorded run."""
+    if {pair for pair in g.predicate_objects(node) if pair[0] != PROV.wasGeneratedBy} != set(qv):
+        return False
+    run = g.value(node, PROV.wasGeneratedBy)
+    return run is not None and set(g.objects(run, PROV.wasInformedBy)) == {URIRef(test) for test in tests}
+
+
+def _add_block(g: Graph, block: _Block) -> BNode:
+    """Add *block* to *g* as a blank node, the blocks nested in it too; returns the node."""
+    node = BNode()
+    for predicate, obj in block:
+        g.add((node, predicate, _add_block(g, obj) if isinstance(obj, list) else obj))
+    return node
 
 
 # ── Surgical text edit ───────────────────────────────────────────────────
@@ -792,26 +881,32 @@ def _block_indent(text: str, block: turtle_text.Frame) -> str | None:
     return None
 
 
-def _render_qv(
-    spelling: turtle_text.Spelling, qv: list[tuple[URIRef, Node]],
-    inner: str | None, nl: str,
+def _render_block(
+    spelling: turtle_text.Spelling, block: _Block, inner: str | None, nl: str,
 ) -> str:
     """
     The ``[ ... ]`` text of the new Consensus BNode, laid out as rdflib does.
 
     ``a`` on the ``[`` line, the other predicates one per line at
     *inner* in IRI order, object-list continuations four spaces deeper,
-    objects sorted; on one line when *inner* is ``None``.
+    objects sorted; on one line when *inner* is ``None``.  A nested block
+    is laid out the same way, :data:`_NESTED_INDENT` deeper.
     """
+    nested = None if inner is None else inner + _NESTED_INDENT
     by_predicate: dict[str, list[Node]] = {}
-    for predicate, obj in qv:
-        by_predicate.setdefault(str(predicate), []).append(obj)
+    blocks: dict[str, list[str]] = {}
+    for predicate, obj in block:
+        objects = by_predicate.setdefault(str(predicate), [])
+        if isinstance(obj, list):
+            blocks.setdefault(str(predicate), []).append(_render_block(spelling, obj, nested, nl))
+        else:
+            objects.append(obj)
     rdf_type = str(RDF.type)
     ordered = sorted(by_predicate.items(), key=lambda item: (item[0] != rdf_type, item[0]))
     object_sep = ", " if inner is None else f",{nl}{inner}    "
     parts = [
         f"{spelling.iri(predicate)} "
-        f"{object_sep.join(spelling.term(obj) for obj in sorted(objs))}"
+        f"{object_sep.join([spelling.term(obj) for obj in sorted(objs)] + blocks.get(predicate, []))}"
         for predicate, objs in ordered
     ]
     predicate_sep = " ; " if inner is None else f" ;{nl}{inner}"
@@ -820,7 +915,7 @@ def _render_qv(
 
 def _splice_consensus(
     text: str, before: Graph, expected: Graph,
-    subject: URIRef, prop: URIRef, qv: list[tuple[URIRef, Node]],
+    subject: URIRef, prop: URIRef, qv: _Block,
     replaces: _Replaces | None = None,
 ) -> str | None:
     """
@@ -890,7 +985,7 @@ def _splice_consensus(
     if consensus:
         block = consensus[0][1]
         line_nl = turtle_text.line_newline(text, block.start, nl)
-        rendered = _render_qv(spelling, qv, _block_indent(text, block), line_nl)
+        rendered = _render_block(spelling, qv, _block_indent(text, block), line_nl)
         edits = [(block.start, block.end, rendered)]
     elif own:
         frame = blocks[0][0] if blocks else own[0]
@@ -906,12 +1001,12 @@ def _splice_consensus(
             if predicate_indent is not None:
                 inner = predicate_indent + _NESTED_INDENT
         line_nl = turtle_text.line_newline(text, frame.start, nl)
-        rendered = _render_qv(spelling, qv, inner, line_nl)
+        rendered = _render_block(spelling, qv, inner, line_nl)
         edits = turtle_text.predicate_edits(
             text, frame, [(prop, f"{spelling.iri(prop)} {rendered}")], prefixes, nl,
         )
     else:
-        rendered = _render_qv(spelling, qv, _STATEMENT_BLOCK_INDENT, nl)
+        rendered = _render_block(spelling, qv, _STATEMENT_BLOCK_INDENT, nl)
         statement = f"{spelling.iri(subject)} {spelling.iri(prop)} {rendered} ."
         lead = "" if not text or text.endswith("\n") else nl
         edits = [(len(text), len(text), f"{lead}{nl if text else ''}{statement}{nl}")]

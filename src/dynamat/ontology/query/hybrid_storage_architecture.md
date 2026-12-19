@@ -652,7 +652,7 @@ Each test instance may carry a `dyn:ScienceTrustCard` with `dqv:hasQualityMeasur
 - Current approach: gating happens on TTL parse (not in the index) because the criteria are caller-specified.
 
 ### dc:source Provenance (Literature vs Consensus)
-QuantityValue BNodes on catalog individuals (materials, bars, pulse shapers) carry `dc:source "Literature"` or `dc:source "Consensus"` plus `prov:wasDerivedFrom` links to the tests that produced the consensus.  The consensus module (`dynamat.ontology.consensus.ConsensusRunner`) takes the median of the tests' measured values and replaces only the Consensus BNode.
+QuantityValue BNodes on catalog individuals (materials, bars, pulse shapers) carry `dc:source "Literature"` or `dc:source "Consensus"`; a consensus value is `prov:wasGeneratedBy` a `dyn:ConsensusActivity` nested in it, which is `prov:wasInformedBy` the contributing tests.  The consensus module (`dynamat.ontology.consensus.ConsensusRunner`) takes the median of the tests' measured values and replaces only the Consensus BNode.
 - Implication for the SQLite index: a future catalog-values table would need a `source` column; the read path must not drop the Literature BNode when consensus is published.
 
 ### PROV-O Traceability (wasGeneratedBy)
