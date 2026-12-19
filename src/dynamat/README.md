@@ -7,7 +7,8 @@ The DynaMat Platform package — ontology-driven dynamic-materials testing data 
 The umbrella Python package. For the platform vision, architecture, and module
 map, see the repository-root `README.md` — this file documents
 only the package-level surface that lives directly under `src/dynamat/`:
-the central configuration (`config`), the entry point (`__main__`), the
+the central configuration (`config`), the git commit of the running code
+(`code_version`), the entry point (`__main__`), the
 launch-time code update (`updater`) and the command line (`cli`). Everything else is a subpackage with its own README (ontology,
 gui, mechanical, models, services, sync, analysis, lattice_generation, …). `Config` is
 the single source of truth for filesystem locations and runtime toggles that
@@ -17,19 +18,24 @@ GUI or the non-GUI side commands.
 
 ## Ontology Terms Used
 
-None directly. `config` defines *where* ontology and data files live on disk;
+- `dyn:hasAppVersion` — holds `Config.VERSION` on every saved record
+- `dyn:hasAppCommit` / `dyn:hasUncommittedChanges` — hold `Config.CODE` on every computational run (written by `dynamat.ontology.provenance.add_code_stamps`)
+
+`config` defines *where* ontology and data files live on disk;
 the ontology vocabulary itself is owned by the `dynamat.ontology` subpackage.
 
 ## Public API
 
 The package `__init__.py` exports only:
-- `__version__` — the platform version string
+- `__version__` — the release number (`0.1.0`)
 
 The substantive package-level surface (imported directly from `dynamat.config`
 and invoked as `python -m dynamat`):
 
 `dynamat.config`:
 - `Config` — class-level config read without instantiation (paths, caches, toggles); `config` is a pre-built instance
+- `Config.VERSION` — the release number (`0.1.0`), kept by hand
+- `Config.CODE` — the git commit of the running code and whether `src/dynamat` has uncommitted edits (`dynamat.code_version.CodeState`, read by `read_code_state`), `None` outside a git checkout
 - `Config.specimen_roots()` / `calibration_roots()` / `individuals_roots()` / `lattice_designs_roots()` / `batches_roots()` — `(syncable, restricted)` root pairs
 - `Config.resolve_specimen_dir(id)` / `resolve_batch_dir(id)` — locate a bundle across both trees
 - `Config.set_path_overrides(...)` — write the machine-local `paths.json` relocation pointer
@@ -74,6 +80,8 @@ python -m dynamat --validate                       # SHACL-validate the whole da
 ## Notes / Gotchas
 
 - **Config is read at class level — no instantiation.** Attributes like `Config.USER_DATA_DIR` are resolved once at import; the pre-built `config` instance exists only for the few instance methods (`specimen_roots`, `resolve_*`).
+- **The commit keeps itself; the release number does not.** `Config.CODE` is read from git once, at import (one `git status` call, about 0.1 s). Every computational run (calibration, ensemble, bounds derivation, simulation, model generation) records it once, when it is computed (`dyn:hasAppCommit`, all 40 characters; `dyn:hasUncommittedChanges true` only for uncommitted edits); a rewrite of a stored run keeps what it recorded, absence included. Every record also carries the release number (`dyn:hasAppVersion`). The status bar and `--info` show both. Without git, or when git cannot answer (logged), no commit is recorded. Runs saved before 2026-12-17 record none.
+- **The default data folder does not follow the release.** It is `.../dynamat/0.1.0/data` for every release (`_DATA_FOLDER` in `config.py`): a name that followed the release would open an empty data folder at the next one.
 - **Data paths relocate via a machine-local pointer.** `paths.json` (in the OS config dir, never in the data tree or repo) overrides `USER_DATA_DIR` / `RESTRICTED_DATA_DIR`. The relocation travels with the machine, not the project — see `config.py`'s "Relocation" section.
 - **Export-controlled tree is a sibling, never nested.** `RESTRICTED_DATA_DIR` defaults to the internal disk even when the data tree is relocated, and the app refuses to start if the two trees overlap.
 - **Solver settings are machine-local too.** `lsdyna_exe` / `sim_ncpu` / `sim_memory_gb` live in the same pointer file — they configure *this* machine's LS-DYNA, never the shared data.

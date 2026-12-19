@@ -315,6 +315,8 @@ class TestShowSystemInfo:
         show_system_info()
         out = capsys.readouterr().out
         assert "DynaMat Platform - System Information" in out
+        assert f"DynaMat version: {Config.VERSION}" in out
+        assert "Code commit: " in out
         assert "Python version" in out
         assert "Platform" in out
         assert "PyQt6 version" in out

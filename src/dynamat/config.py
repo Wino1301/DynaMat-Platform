@@ -39,6 +39,7 @@ namespace (``https://dynamat.utep.edu/ontology#``) is owned by
 
 Related Modules
 ---------------
+- :mod:`dynamat.code_version` — the commit of the running code (``CODE``)
 - :mod:`dynamat.ontology.core.ontology_loader` — reads ``ONTOLOGY_DIR``
   and ``USER_INDIVIDUALS_DIR``
 - :mod:`dynamat.ontology.qudt.qudt_manager` — reads ``QUDT_UNITS_EXTENSION``
@@ -61,12 +62,18 @@ from pathlib import Path
 import platformdirs
 
 from .__version__ import __version__ as DYNAMAT_APP_VERSION
+from .code_version import CodeState, read_code_state
 
 logger = logging.getLogger(__name__)
 
 # Sentinel distinguishing "argument omitted" (leave override unchanged)
 # from an explicit ``None`` (clear the override, revert to default).
 _UNSET = object()
+
+# Folder the per-user data sits in, named after the first release.  It is a
+# fixed name, not ``VERSION``: a name that followed the release would open an
+# empty data folder at the next release and leave the user's data behind.
+_DATA_FOLDER = "0.1.0"
 
 # The pointer file lives in the OS per-user *config* dir — NOT the repo and
 # NOT the data tree — so it is machine-local, never committed, and travels
@@ -244,14 +251,22 @@ class Config:
     APP_NAME : str
         platformdirs application key.
     VERSION : str
-        Re-exported from :mod:`dynamat.__version__`; also feeds platformdirs.
+        Release number, from :mod:`dynamat.__version__`.  Every saved
+        record is stamped with it (``dyn:hasAppVersion``).
+    CODE : CodeState or None
+        Git commit of the running code, and whether it has uncommitted
+        edits; read once at import by
+        :func:`dynamat.code_version.read_code_state`, ``None`` outside a
+        git checkout.  Every computation records it on its run
+        (``dyn:hasAppCommit``).
     PROJECT_ROOT : Path
         Repository root, three levels up from this file.
     ONTOLOGY_DIR : Path
         Installed-package ontology TTL tree at ``src/dynamat/ontology/``.
     USER_DATA_ROOT, USER_DATA_DIR : Path
         Per-user OS-appropriate data location resolved via
-        :mod:`platformdirs`. Contents survive across upgrades.
+        :mod:`platformdirs`. Contents survive across upgrades: the folder
+        name (``_DATA_FOLDER``) does not follow the release.
         ``USER_DATA_DIR`` honours a ``data_dir`` override from the
         machine-local ``paths.json`` pointer file (see the module
         "Relocation" note); ``USER_DATA_ROOT`` is always the platformdirs
@@ -320,10 +335,15 @@ class Config:
     """
 
     APP_NAME: str = "dynamat"
-    VERSION: str = DYNAMAT_APP_VERSION
 
     # Project root: assumes this file lives at src/dynamat/config.py
     PROJECT_ROOT: Path = Path(__file__).parent.parent.parent
+
+    VERSION: str = DYNAMAT_APP_VERSION
+
+    # Read here, not at the first save: the code in memory is the code the
+    # app started with, whatever git does to the files while it runs.
+    CODE: CodeState | None = read_code_state(PROJECT_ROOT)
 
     # Installed-package ontology
     ONTOLOGY_DIR: Path = Path(__file__).parent / "ontology"
@@ -332,7 +352,7 @@ class Config:
     USER_DATA_ROOT: Path = Path(platformdirs.user_data_dir(
         appname=APP_NAME,
         appauthor="",
-        version=VERSION,
+        version=_DATA_FOLDER,
         ensure_exists=True,
     ))
 

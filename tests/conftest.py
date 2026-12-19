@@ -253,6 +253,22 @@ def assert_ttl_isomorphic_fixture():
     return assert_ttl_isomorphic
 
 
+@pytest.fixture
+def pin_code(monkeypatch):
+    """Set the code this process runs (``Config.CODE``) for one test.
+
+    Returns the setter: ``pin_code(CodeState(...))`` or ``pin_code(None)``
+    (no git checkout); it returns what it set.
+    """
+    from dynamat.config import Config
+
+    def pin(code):
+        monkeypatch.setattr(Config, "CODE", code)
+        return code
+
+    return pin
+
+
 @pytest.fixture(scope="session")
 def ontology_manager():
     """

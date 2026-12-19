@@ -17,6 +17,7 @@ Validates that:
   argument that is not a plain GUI launch
 - a folder that is not a git checkout is left alone
 - ``python -m dynamat`` runs the *new* code in the launch that installs it,
+  records the new commit on its runs,
   and an update that breaks the app is repaired by the next launch
 """
 
@@ -356,6 +357,34 @@ class TestLaunch:
         out = launch().stdout
         assert "app newer" in out
         assert "DynaMat was updated (1 change)" in out
+
+    def test_runs_record_the_commit_just_installed(self, app):
+        # The updater reads ``config`` (for the machine setting) before it
+        # updates, so the old version has been read once by then.
+        publisher, launch = app
+        source = Path(dynamat.__file__).parent
+        publish(publisher, {
+            "src/dynamat/__version__.py": "__version__ = '0.1.0'\n",
+            "src/dynamat/code_version.py":
+                (source / "code_version.py").read_text(encoding="utf-8"),
+            "src/dynamat/config.py": (
+                "from pathlib import Path\n"
+                "from .code_version import read_code_state\n"
+                "class Config:\n"
+                "    CODE = read_code_state(Path(__file__).parents[2])\n"
+                "    auto_update_setting = staticmethod(lambda: None)\n"
+            ),
+            "src/dynamat/cli.py": (
+                "from dynamat.config import Config\n"
+                "def main():\n"
+                "    print('stamp', Config.CODE.commit)\n"
+                "    return 0\n"
+            ),
+            ".gitignore": "logs/\n__pycache__/\n",
+        })
+        launch()
+        new = publish(publisher, {"a.py": "3\n"})
+        assert f"stamp {new}\n" in launch().stdout
 
     def test_a_broken_update_is_repaired_by_the_next_launch(self, app):
         publisher, launch = app
