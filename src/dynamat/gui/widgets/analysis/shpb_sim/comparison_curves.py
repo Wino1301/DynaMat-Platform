@@ -5,16 +5,16 @@ Role
 ----
 The Qt-free data layer behind the FEA Batch Runner's comparison plot.
 Loads a specimen's experimental true stress-strain curve (from the
-processed SHPB parquet) and its simulated one (from the latest completed
+processed SHPB CSV) and its simulated one (from the latest completed
 SimRun's stress-strain CSV) so the plot panel can overlay them. Keeping
 this Qt-free makes the loading + column logic unit-testable.
 
 Curve sources
 -------------
-- Experiment: ``processed/*_SHPBTest_processed.parquet`` columns
+- Experiment: ``processed/*_SHPBTest_processed.csv`` columns
   ``true_strain_3w`` (x) + ``true_stress_1w`` (y) — the canonical SHPB
   pairing used elsewhere in the platform — up to the operator's response
-  end (``dyn:hasResponseEndIndex`` in the test TTL beside the parquet;
+  end (``dyn:hasResponseEndIndex`` in the test TTL beside the CSV;
   2026-12-10), as far as the simulation's boundary curve goes.
 - Simulation: **every** completed ``{id}_SimRun_NNN/processed/
   *_stress_strain.csv`` (a CSV exists only for a Completed run) columns
@@ -72,7 +72,7 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
-#: Experiment parquet columns (x, y) — true strain (3-wave) + stress (1-wave).
+#: Experiment CSV columns (x, y) — true strain (3-wave) + stress (1-wave).
 _EXP_STRAIN_COL = "true_strain_3w"
 _EXP_STRESS_COL = "true_stress_1w"
 #: Simulation CSV columns (x, y).
@@ -152,19 +152,20 @@ def _finite_xy(x, y) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _load_experiment(specimen_dir) -> tuple[np.ndarray, np.ndarray] | None:
-    """Read the experimental true stress-strain from the processed parquet, up to the response end."""
-    parquet = next(specimen_dir.glob("processed/*_SHPBTest_processed.parquet"), None)
-    if parquet is None:
+    """Read the experimental true stress-strain from the processed CSV, up to the response end."""
+    path = next(specimen_dir.glob("processed/*_SHPBTest_processed.csv"), None)
+    if path is None:
         return None
     try:
         import pandas as pd
 
         from dynamat.mechanical.shpb.io import response_end as RE
         from dynamat.ontology.payload_checksum import check_saved_file
-        check_saved_file(parquet, RE.test_ttl_of_processed(parquet))
-        df = RE.cut_frame(pd.read_parquet(parquet), RE.response_end_for_processed(parquet))
+        check_saved_file(path, RE.test_ttl_of_processed(path))
+        df = pd.read_csv(path, usecols=lambda name: name in (_EXP_STRAIN_COL, _EXP_STRESS_COL))
+        df = RE.cut_frame(df, RE.response_end_for_processed(path))
     except Exception as exc:
-        logger.warning("Could not read experiment parquet %s: %s", parquet, exc)
+        logger.warning("Could not read experiment CSV %s: %s", path, exc)
         return None
     if _EXP_STRAIN_COL not in df.columns or _EXP_STRESS_COL not in df.columns:
         return None

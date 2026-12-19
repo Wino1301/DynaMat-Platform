@@ -5,7 +5,7 @@ Role
 ----
 The "FEA Batch Runner" activity. Lists specimens (all, or a manufacturing
 batch's members) with a per-row sim-readiness verdict (mesh boundary sets
-/ active calibration card / incident-velocity parquet), then assembles +
+/ active calibration card / incident-velocity CSV), then assembles +
 solves the selected ones through the SHPB-sim pipeline off the UI thread.
 
 Flow
@@ -52,6 +52,7 @@ from PyQt6.QtWidgets import (
 from .....config import Config
 from .....mechanical.shpb.sim import MeshCandidate, list_batch_mesh_candidates
 from .....ontology.core.namespace_manager import NamespaceManager
+from .....ontology.kept_analyses import kept_copies
 from ....sync_ui import push_saved_paths
 from .comparison_curves import load_comparison_curves
 from .readiness_rows import (
@@ -75,8 +76,8 @@ logger = logging.getLogger(__name__)
 _BATCH_CLASS = "https://dynamat.utep.edu/ontology#SpecimenBatchID"
 #: Combo sentinel for the unselected placeholder (distinct from None = all).
 _NO_SCOPE = "__select_scope__"
-_COLS = ["Run", "Specimen", "Material", "Mesh", "Card", "Parquet", "Readiness"]
-_CHECK, _SPECIMEN, _MATERIAL, _MESH, _CARD, _PARQUET, _VERDICT = range(7)
+_COLS = ["Run", "Specimen", "Material", "Mesh", "Card", "Processed", "Readiness"]
+_CHECK, _SPECIMEN, _MATERIAL, _MESH, _CARD, _PROCESSED, _VERDICT = range(7)
 #: Mesh-variant panel columns.
 _VAR_COLS = ["Run", "Model", "Source", "Sets"]
 _V_CHECK, _V_MODEL, _V_SOURCE, _V_SETS = range(4)
@@ -150,7 +151,7 @@ class FEABatchRunnerWidget(QWidget):
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         hdr = self._table.horizontalHeader()
         hdr.setSectionResizeMode(_VERDICT, QHeaderView.ResizeMode.Stretch)
-        for c in (_CHECK, _MESH, _CARD, _PARQUET):
+        for c in (_CHECK, _MESH, _CARD, _PROCESSED):
             hdr.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         self._table.itemChanged.connect(self._on_check_changed)
         tables.addWidget(self._table)
@@ -290,8 +291,8 @@ class FEABatchRunnerWidget(QWidget):
 
     @staticmethod
     def _specimen_selectable(row: ReadinessRow) -> bool:
-        """Card + parquet present — mesh readiness is per-variant now."""
-        return row.has_card and row.has_parquet
+        """Card + processed CSV present — mesh readiness is per-variant now."""
+        return row.has_card and row.has_processed
 
     def _fill_table(self) -> None:
         self._row_by_specimen.clear()
@@ -307,7 +308,7 @@ class FEABatchRunnerWidget(QWidget):
                 )
                 check.setCheckState(Qt.CheckState.Checked)
             else:
-                # Missing card / parquet -> nothing to run -> non-checkable.
+                # Missing card / processed CSV -> nothing to run -> non-checkable.
                 check.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 check.setCheckState(Qt.CheckState.Unchecked)
             self._table.setItem(i, _CHECK, check)
@@ -336,7 +337,7 @@ class FEABatchRunnerWidget(QWidget):
                     "one in the Model Browser (Set Active)."
                 )
             self._table.setItem(i, _CARD, card_item)
-            self._table.setItem(i, _PARQUET, self._flag_item(row.has_parquet))
+            self._table.setItem(i, _PROCESSED, self._flag_item(row.has_processed))
 
             verdict = QTableWidgetItem(row.verdict)
             verdict.setForeground(
@@ -724,7 +725,8 @@ class FEABatchRunnerWidget(QWidget):
             # Also push each touched specimen TTL — write_sim_run_bundle
             # appended a dyn:hasSimulation link to it (specimen TTL sits two
             # levels up from the bundle: {specimen}/{SimRun_NNN}/bundle.ttl).
-            push_paths = list(runs)
+            # The copies of the test files the runs read go along.
+            push_paths = [*runs, *dict.fromkeys(copy for run in runs for copy in kept_copies(run))]
             seen: set = set()
             for o in outcomes:
                 if o.ttl_path is None:

@@ -7,7 +7,7 @@ Programmatically assemble, solve, and post-process a specimen-only, BC-driven SH
 <!-- TODO: verify intent — drafted from module docstrings. -->
 This subpackage drives the *experiment → simulation* half of the SHPB
 workflow: given a specimen with a generated FEA mesh, an active calibrated
-material card, and a processed test parquet, it resolves those inputs,
+material card, and a processed test CSV, it resolves those inputs,
 assembles a full LS-DYNA deck (no template include), solves it on a
 workstation, and reduces the solver output to a stress-strain curve that
 can be overlaid against the experiment. The portable front half
@@ -21,7 +21,7 @@ Runner (`gui.widgets.analysis.shpb_sim`) is the primary consumer.
 
 Classes:
 - `dyn:ModelInstance` — the FEA mesh bundle (`prov:used` on the sim activity)
-- `dyn:SHPBAnalysisActivity` — the analysis that made the processed Parquet the incident velocity is read from; the sim activity is `prov:wasInformedBy` it and its test, and `prov:used` the file (`resolver.source_file`, taken as the deck is built)
+- `dyn:SHPBAnalysisActivity` — the analysis that made the processed CSV the incident velocity is read from; the sim activity is `prov:wasInformedBy` it and its test, and `prov:used` the file (`resolver.source_file`, taken as the deck is built)
 - `dyn:JCParameterCard` / `dyn:ZAParameterCard` / `dyn:EnsembleParameterCard` / `dyn:ZAEnsembleParameterCard` — calibrated material card the spec is read from. Nothing here enumerates these classes: the card is resolved by predicate presence (`resolve_card_model`), because a hardcoded class list is how ZA ensemble cards once lost their reference strain rate
 
 Properties:
@@ -41,7 +41,7 @@ Patterns:
 
 Configuration & inputs:
 - `SimDeckConfig` — run-invariant LS-DYNA deck settings (mm-ms-kg units)
-- `IncidentVelocity` / `read_incident_velocity(processed_parquet) -> IncidentVelocity` — the prescribed-motion IC read from a processed parquet
+- `IncidentVelocity` / `read_incident_velocity(processed_csv) -> IncidentVelocity` — the prescribed-motion IC read from a processed CSV; `IC_COLUMNS` are the columns it needs
 - `MaterialCardSpec` — calibrated material parameters in calibration units
 - `ResolvedSimInputs` / `MeshCandidate` — resolved inputs + readiness verdict; one mesh a specimen can solve against
 - `SimRunOutcome` — result of one specimen's simulation attempt
@@ -114,7 +114,8 @@ else:
 ## Notes / Gotchas
 
 - **The IC is the *deformation* velocity** (`input_face − output_face`), not the raw input-face velocity — with the back face SPC-fixed, that is the true relative-compression curve. Driving with the input-face velocity over-compresses the specimen. See `ic.py`.
-- **The IC stops at the test's response end (2026-12-10).**  `read_incident_velocity` reads `dyn:hasResponseEndIndex` from the test TTL beside the parquet and keeps the rows before it (`IncidentVelocity.response_end` / `end_time`); `build_deck` then ends the run at the curve's last time (`endtim = min(config.end_time_ms, end_time)`), since LS-DYNA would extrapolate a curve past its last point.  The comparison overlay's experiment curve stops there too (`gui/widgets/analysis/shpb_sim/comparison_curves.py`).
+- **The IC is read from the processed CSV, not the Parquet (2026-12-19).**  The CSV is the file a calibration reads too, so one kept copy (`dynamat.ontology.kept_analyses`) serves every run of a test version, and its bytes do not depend on the pyarrow version.  Its 6 decimals move the velocity by at most 5e-7 of the peak.
+- **The IC stops at the test's response end (2026-12-10).**  `read_incident_velocity` reads `dyn:hasResponseEndIndex` from the test TTL beside the processed CSV and keeps the rows before it (`IncidentVelocity.response_end` / `end_time`); `build_deck` then ends the run at the curve's last time (`endtim = min(config.end_time_ms, end_time)`), since LS-DYNA would extrapolate a curve past its last point.  The comparison overlay's experiment curve stops there too (`gui/widgets/analysis/shpb_sim/comparison_curves.py`).
 - **The mesh `*MAT` is stripped at deck-assembly time**, not at mesh-export time — a duplicate `mid` in both the `*INCLUDE`'d mesh and the deck would error in LS-DYNA. `strip_materials_from_kfile` is idempotent.
 - **Sim-ready meshes carry the P3 boundary sets** (`*SET_SEGMENT` on the loading face). Pre-P3 meshes are flagged as a blocking issue (regenerate); an `.npz` companion makes them re-exportable.
 - **One active card per material, and the user picks it.** `resolve_material_card_spec` selects purely on `dyn:isActive` — zero active cards is a blocking issue, and more than one is a logged warning plus an arbitrary pick, so the flag is load-bearing. Nothing here promotes a card; the Calibration wizard's Model Browser (Set / Clear Active) is the only writer, deliberately, so the deck's provenance traces to a decision rather than to discovery order. The resolved run name comes back through the `provenance` out-param (`run_name`) for the batch runner's Card column.

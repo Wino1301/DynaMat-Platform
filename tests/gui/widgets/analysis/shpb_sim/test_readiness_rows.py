@@ -117,7 +117,7 @@ def _specimen_tree(root: Path, sid: str, *, ready=True):
         proc.mkdir()
         pd.DataFrame(
             {"time_windowed": [0.0, 1.0], "deformation_velocity": [0.0, 10.0]}
-        ).to_parquet(proc / f"{sid}_SHPBTest_processed.parquet")
+        ).to_csv(proc / f"{sid}_SHPBTest_processed.csv", index=False)
     return sdir
 
 
@@ -145,12 +145,12 @@ class TestBuildReadinessRows:
         r = rows[0]
         assert r.is_ready
         assert r.verdict == "Ready"
-        assert r.has_mesh_sets and r.has_card and r.has_parquet
+        assert r.has_mesh_sets and r.has_card and r.has_processed
         assert r.mesh_source == "specimen"
         assert r.material == "A356"
 
     def test_not_ready_specimen_summarizes_issue(self, patched, ontology_manager):
-        # No mesh bundle, no parquet -> not ready, verdict names the gap.
+        # No mesh bundle, no processed CSV -> not ready, verdict names the gap.
         _specimen_tree(patched, "DYNML-A356-0002", ready=False)
         rows = RR.build_readiness_rows(ontology_manager, ["DYNML-A356-0002"])
         r = rows[0]

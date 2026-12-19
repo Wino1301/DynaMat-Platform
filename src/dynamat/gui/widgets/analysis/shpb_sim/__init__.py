@@ -5,7 +5,7 @@ Role
 ----
 Picks specimens (all, or a manufacturing batch's members), verdicts each
 one's sim-readiness (mesh boundary sets / active calibration card /
-incident-velocity parquet), and assembles + solves the selected ones
+incident-velocity CSV), and assembles + solves the selected ones
 through :mod:`dynamat.mechanical.shpb.sim` off the UI thread.
 
 Ontology Terms

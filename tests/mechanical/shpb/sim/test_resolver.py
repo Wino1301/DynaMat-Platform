@@ -1,6 +1,6 @@
 """Tests for the SHPB-sim input resolver + readiness verdict.
 
-The pure helpers (QV extraction, parquet-column check, bundle selection,
+The pure helpers (QV extraction, CSV-column check, bundle selection,
 reference-strain-rate parse) are tested hermetically with synthetic
 graphs / directories. The full-resolve readiness wiring is tested against
 a tmp specimen tree with the material-card resolution monkeypatched, so
@@ -38,24 +38,24 @@ QUDT = Namespace("http://qudt.org/schema/qudt/")
 
 class TestMissingIcColumns:
 
-    def _parquet(self, path, cols):
+    def _csv(self, path, cols):
         import pandas as pd
-        pd.DataFrame({c: [0.0, 1.0] for c in cols}).to_parquet(path)
+        pd.DataFrame({c: [0.0, 1.0] for c in cols}).to_csv(path, index=False)
         return path
 
     def test_both_present(self, tmp_path):
-        p = self._parquet(
-            tmp_path / "t.parquet",
+        p = self._csv(
+            tmp_path / "t.csv",
             ["time_windowed", "deformation_velocity", "other"],
         )
         assert R._missing_ic_columns(p) == []
 
     def test_one_missing(self, tmp_path):
-        p = self._parquet(tmp_path / "t.parquet", ["time_windowed"])
+        p = self._csv(tmp_path / "t.csv", ["time_windowed"])
         assert R._missing_ic_columns(p) == ["deformation_velocity"]
 
     def test_unreadable_returns_both(self, tmp_path):
-        p = tmp_path / "nope.parquet"
+        p = tmp_path / "nope.csv"
         assert set(R._missing_ic_columns(p)) == {
             "time_windowed", "deformation_velocity",
         }
@@ -162,7 +162,7 @@ _DUMMY_SPEC = MaterialCardSpec(
 def _make_specimen_tree(
     root: Path, specimen_id: str, *,
     material="dyn:A356", with_sets=True, with_bundle=True,
-    with_parquet=True, with_npz=False,
+    with_processed=True, with_npz=False,
 ) -> Path:
     """Build a minimal on-disk specimen folder for readiness tests."""
     import pandas as pd
@@ -184,12 +184,12 @@ def _make_specimen_tree(
         kf.write_text(body + "*END\n", encoding="utf-8")
         if with_npz:
             (bundle / f"{specimen_id}_Model_001.npz").write_bytes(b"\x00")
-    if with_parquet:
+    if with_processed:
         proc = sdir / "processed"
         proc.mkdir()
         pd.DataFrame(
             {"time_windowed": [0.0, 1.0], "deformation_velocity": [0.0, 10.0]}
-        ).to_parquet(proc / f"{specimen_id}_SHPBTest_processed.parquet")
+        ).to_csv(proc / f"{specimen_id}_SHPBTest_processed.csv", index=False)
     return sdir
 
 
@@ -223,9 +223,9 @@ class TestSourceFile:
         from types import SimpleNamespace
 
         folder = _make_specimen_tree(tmp_path, "DYNML-A356-0001")
-        made = folder / "processed" / "DYNML-A356-0001_SHPBTest_processed.parquet"
-        parquet = made.rename(made.with_name("DYNML_A356_0001_SHPBTest_processed.parquet"))
-        return SimpleNamespace(processed_parquet=parquet, source_test_uri=str(self.TEST))
+        made = folder / "processed" / "DYNML-A356-0001_SHPBTest_processed.csv"
+        path = made.rename(made.with_name("DYNML_A356_0001_SHPBTest_processed.csv"))
+        return SimpleNamespace(processed_csv=path, source_test_uri=str(self.TEST))
 
     def _record(self, path, *files):
         record = Graph()
@@ -237,32 +237,19 @@ class TestSourceFile:
         record.serialize(path.parents[1] / "DYNML_A356_0001_SHPBTest.ttl", format="turtle")
 
     def test_recorded_file(self, resolved):
-        path = resolved.processed_parquet
+        path = resolved.processed_csv
         self._record(path, path)
         digest = digest_file(path)
-        name = f"DYNML_A356_0001_SHPBTest_processed_parquet_{digest[:8]}"
+        name = f"DYNML_A356_0001_SHPBTest_processed_csv_{digest[:8]}"
         assert R.source_file(resolved) == ({str(DYN[name]): digest}, str(self.ANALYSIS))
-
-    def test_rebuilt_parquet_is_of_the_same_analysis(self, resolved):
-        import pandas as pd
-
-        path = resolved.processed_parquet
-        frame = pd.read_parquet(path)
-        frame.to_csv(path.with_suffix(".csv"), index=False, float_format="%.6e")
-        self._record(path, path, path.with_suffix(".csv"))
-        before = digest_file(path)
-        frame.to_parquet(path, compression="gzip")
-        files, analysis = R.source_file(resolved)
-        assert list(files.values()) == [digest_file(path)] != [before]
-        assert analysis == str(self.ANALYSIS)
 
     def test_changed_or_undescribed_file_names_no_analysis(self, resolved):
         import pandas as pd
 
-        path = resolved.processed_parquet
+        path = resolved.processed_csv
         assert R.source_file(resolved)[1] is None  # no record
         self._record(path, path)
-        pd.DataFrame({"time_windowed": [0.0], "deformation_velocity": [9.0]}).to_parquet(path)
+        pd.DataFrame({"time_windowed": [0.0], "deformation_velocity": [9.0]}).to_csv(path, index=False)
         files, analysis = R.source_file(resolved)
         assert list(files.values()) == [digest_file(path)] and analysis is None
 
@@ -281,7 +268,7 @@ class TestResolveSpecimenSimInputs:
         assert out.mesh_has_boundary_sets is True
         assert out.mesh_source == "specimen"
         assert out.material_spec is _DUMMY_SPEC
-        assert out.processed_parquet is not None
+        assert out.processed_csv is not None
 
     def test_missing_specimen_folder(self, patched_resolver, ontology_manager):
         out = R.resolve_specimen_sim_inputs(ontology_manager, "DYNML-NOPE-9999")
@@ -306,12 +293,12 @@ class TestResolveSpecimenSimInputs:
         out = R.resolve_specimen_sim_inputs(ontology_manager, "DYNML-A356-0003")
         assert any("mesh bundle" in i for i in out.issues)
 
-    def test_missing_parquet_blocks(self, patched_resolver, ontology_manager):
+    def test_missing_processed_csv_blocks(self, patched_resolver, ontology_manager):
         _make_specimen_tree(
-            patched_resolver, "DYNML-A356-0004", with_parquet=False,
+            patched_resolver, "DYNML-A356-0004", with_processed=False,
         )
         out = R.resolve_specimen_sim_inputs(ontology_manager, "DYNML-A356-0004")
-        assert any("parquet" in i.lower() for i in out.issues)
+        assert any("No processed SHPB CSV" in i for i in out.issues)
 
     def test_no_material_triple_blocks(
         self, patched_resolver, ontology_manager,
@@ -405,7 +392,7 @@ class TestBatchMeshFallback:
         proc.mkdir()
         pd.DataFrame(
             {"time_windowed": [0.0, 1.0], "deformation_velocity": [0.0, 10.0]}
-        ).to_parquet(proc / "DYNML-A356-0010_SHPBTest_processed.parquet")
+        ).to_csv(proc / "DYNML-A356-0010_SHPBTest_processed.csv", index=False)
 
         # Batch-level mesh bundle.
         bbundle = batch_root / "BATCH_X" / "BATCH_X_ModelGen_001"

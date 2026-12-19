@@ -6,7 +6,7 @@ Role
 The portable, dependency-light front half of the SHPB-sim runner. Given a
 specimen id it locates the three deck inputs — the FEA mesh k-file, the
 active calibrated material card, and the incident-velocity processed
-parquet — pulls the material parameters into a
+CSV — pulls the material parameters into a
 :class:`~dynamat.mechanical.shpb.sim.material_cards.MaterialCardSpec`, and
 returns a :class:`ResolvedSimInputs` carrying a readiness verdict
 (blocking ``issues`` + non-blocking ``warnings``). It never touches
@@ -42,7 +42,7 @@ time so the deck owns the calibrated material card.
 Related Modules
 ---------------
 - :mod:`dynamat.mechanical.shpb.sim.material_cards` — the spec produced
-- :mod:`dynamat.mechanical.shpb.sim.ic` — the parquet columns checked
+- :mod:`dynamat.mechanical.shpb.sim.ic` — the CSV columns checked
 - :mod:`dynamat.lattice_generation.io.kfile` — emits the boundary sets
 - :mod:`dynamat.ontology.query.calibration_browse_queries` — active card
 
@@ -77,7 +77,7 @@ from rdflib import URIRef
 
 from dynamat.models.constitutive import get_model
 from .material_cards import MODEL_SIMPLIFIED_JC, MaterialCardSpec
-from .ic import _TIME_COLUMN, _VELOCITY_COLUMN
+from .ic import IC_COLUMNS
 from ._rdf import DYN, parse_ttl, qv_numeric
 from dynamat.ontology.payload_checksum import (
     SAME,
@@ -143,8 +143,8 @@ class ResolvedSimInputs:
         Whether ``mesh_kfile`` carries the P3 boundary sets.
     material_spec : MaterialCardSpec or None
         Deck-ready material card from the active calibration run.
-    processed_parquet : pathlib.Path or None
-        Processed SHPB parquet holding the incident-velocity IC.
+    processed_csv : pathlib.Path or None
+        Processed SHPB CSV holding the incident-velocity IC.
     issues : list of str
         Blocking readiness problems — non-empty means not runnable.
     warnings : list of str
@@ -166,7 +166,7 @@ class ResolvedSimInputs:
     source_test_uri: str | None = None
     mesh_has_boundary_sets: bool = False
     material_spec: MaterialCardSpec | None = None
-    processed_parquet: Path | None = None
+    processed_csv: Path | None = None
     issues: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
 
@@ -309,15 +309,13 @@ def source_file(resolved: "ResolvedSimInputs") -> tuple[dict[str, str], str | No
         The analysis that made it; ``None`` when the test's record does not
         describe this version.
     """
-    path, test_uri = resolved.processed_parquet, resolved.source_test_uri
+    path, test_uri = resolved.processed_csv, resolved.source_test_uri
     if path is None or test_uri is None:
         return {}, None
     test_name = test_uri.rsplit("#", 1)[-1]
     digest = digest_file(path)
-    files = {str(DYN[processed_file_name(test_name, path.suffix.lstrip("."), digest)]): digest}
+    files = {str(DYN[processed_file_name(test_name, "csv", digest)]): digest}
     record = path.parents[1] / f"{path.stem.removesuffix('_processed')}.ttl"
-    # A Parquet file rebuilt from the raw signals has other bytes than the
-    # recorded one and the same numbers: the check takes it as the same.
     if check_saved_file(path, record) != SAME:
         return files, None
     analysis = parse_ttl(record).value(DYN[test_name], DYN.hasAnalysis)
@@ -701,7 +699,7 @@ def resolve_specimen_sim_inputs(
     Resolve every SHPB-sim input for *specimen_id* and verdict readiness.
 
     Locates the specimen folder, its FEA mesh bundle, the active material
-    card, and the incident-velocity parquet, recording each missing or
+    card, and the incident-velocity CSV, recording each missing or
     not-sim-ready piece as a blocking ``issue`` (or non-blocking
     ``warning``). Pure filesystem + RDF reads — no ``ansys`` / LS-DYNA.
 
@@ -821,17 +819,17 @@ def resolve_specimen_sim_inputs(
     # Source SHPB test (incident-velocity origin).
     source_test_uri = _source_test_uri(specimen_dir)
 
-    # Incident-velocity parquet.
-    parquet = next(
-        specimen_dir.glob("processed/*_SHPBTest_processed.parquet"), None,
+    # Incident-velocity CSV.
+    processed_csv = next(
+        specimen_dir.glob("processed/*_SHPBTest_processed.csv"), None,
     )
-    if parquet is None:
-        issues.append("No processed SHPB parquet (processed/*_SHPBTest_processed.parquet)")
+    if processed_csv is None:
+        issues.append("No processed SHPB CSV (processed/*_SHPBTest_processed.csv)")
     else:
-        missing_cols = _missing_ic_columns(parquet)
+        missing_cols = _missing_ic_columns(processed_csv)
         if missing_cols:
             issues.append(
-                f"Parquet {parquet.name} missing IC columns {missing_cols}; "
+                f"{processed_csv.name} missing IC columns {missing_cols}; "
                 f"re-process the test"
             )
 
@@ -850,25 +848,24 @@ def resolve_specimen_sim_inputs(
         source_test_uri=source_test_uri,
         mesh_has_boundary_sets=has_sets,
         material_spec=spec,
-        processed_parquet=parquet,
+        processed_csv=processed_csv,
         issues=issues,
         warnings=warnings,
     )
 
 
-def _missing_ic_columns(parquet: Path) -> list[str]:
-    """Return the incident-velocity columns absent from *parquet*.
+def _missing_ic_columns(processed_csv: Path) -> list[str]:
+    """Return the incident-velocity columns absent from *processed_csv*.
 
-    Reads only the parquet schema (not the data) so the check stays cheap.
-    Returns the empty list when both required columns are present, or both
-    column names when the schema can't be read.
+    Reads only the header, so the check stays cheap.  Returns the empty
+    list when both required columns are present, or both column names when
+    the file cannot be read.
     """
-    required = [_TIME_COLUMN, _VELOCITY_COLUMN]
-    try:
-        import pyarrow.parquet as pq
+    import pandas as pd
 
-        names = set(pq.ParquetFile(parquet).schema.names)
-    except Exception as exc:  # noqa: BLE001 - degrade to "both missing"
-        logger.warning("Could not read parquet schema %s: %s", parquet, exc)
-        return required
-    return [c for c in required if c not in names]
+    try:
+        names = set(pd.read_csv(processed_csv, nrows=0).columns)
+    except (OSError, ValueError) as exc:  # ValueError: an empty or undecodable file
+        logger.warning("Could not read the columns of %s: %s", processed_csv, exc)
+        names = set()
+    return [c for c in IC_COLUMNS if c not in names]

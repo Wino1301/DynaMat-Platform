@@ -8,7 +8,7 @@ The top-level ribbon activity (sibling of Calibration, Shot Predictor,
 Visualize, and Inspect) that turns a calibrated material model into LS-DYNA
 SHPB simulations. It picks specimens — every one on disk, or the members of a
 manufacturing batch — verdicts each one's sim-readiness (mesh boundary sets,
-an active calibration card, an incident-velocity parquet), and assembles +
+an active calibration card, a processed CSV with the incident velocity), and assembles +
 solves the selected ones through `dynamat.mechanical.shpb.sim` off the UI
 thread. Completed runs are overlaid against the experimental true
 stress-strain curve so the user can see which mesh model best matches the
@@ -28,7 +28,7 @@ curve-loading logic stay unit-testable without a `QApplication`.
 
 Classes:
 - `FEABatchRunnerWidget` — the activity widget (lazy-imported; importing the data layer does not pull PyQt6)
-- `ReadinessRow` — flat per-specimen readiness record (mesh / card / parquet flags + blocking verdict)
+- `ReadinessRow` — flat per-specimen readiness record (mesh / card / processed-CSV flags + blocking verdict)
 - `ComparisonCurves` — experiment + simulation true stress-strain curves for one specimen
 
 Functions:

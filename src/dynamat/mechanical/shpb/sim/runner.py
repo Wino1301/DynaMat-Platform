@@ -402,7 +402,7 @@ def prepare_deck(
     Writes a ``*MAT``-free copy of the resolved mesh k-file, reads the
     incident-velocity IC, and assembles + exports the deck (``*INCLUDE``ing
     the stripped mesh by basename so the run folder is portable). Requires
-    a sim-ready :class:`ResolvedSimInputs` (mesh + spec + parquet present).
+    a sim-ready :class:`ResolvedSimInputs` (mesh + spec + processed CSV present).
 
     When the resolved material is deviatoric-only (Zerilli-Armstrong /
     MAT_065) the mesh copy also gets its ``*PART`` ``EOSID`` stamped, to
@@ -411,7 +411,7 @@ def prepare_deck(
     Parameters
     ----------
     resolved : ResolvedSimInputs
-        Must carry ``mesh_kfile``, ``material_spec``, ``processed_parquet``.
+        Must carry ``mesh_kfile``, ``material_spec``, ``processed_csv``.
     run_dir : pathlib.Path
         Destination folder (created if absent).
     deck_config : SimDeckConfig, optional
@@ -441,13 +441,13 @@ def prepare_deck(
         raise ValueError("resolved.mesh_kfile is None — nothing to assemble")
     if resolved.material_spec is None:
         raise ValueError("resolved.material_spec is None — no material card")
-    if resolved.processed_parquet is None:
-        raise ValueError("resolved.processed_parquet is None — no incident velocity")
+    if resolved.processed_csv is None:
+        raise ValueError("resolved.processed_csv is None — no incident velocity")
 
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    ic = read_incident_velocity(resolved.processed_parquet)
+    ic = read_incident_velocity(resolved.processed_csv)
 
     spec = resolved.material_spec
     if spec.mid != mid:
