@@ -331,6 +331,12 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasScienceTrustCard ; sh:maxCount 1 ; sh:class dyn:ScienceTrustCard ] ;
     sh:property [ sh:path dyn:hasSegmentationParams ; sh:maxCount 1 ; sh:class dyn:SegmentationParams ] ;
 
+    # The analysis that made the record's processed files (2026-12-19). Not
+    # required: a setup record has none, and records analysed before that
+    # date name theirs only once they are migrated or analysed again.
+    sh:property [ sh:path dyn:hasAnalysis ; sh:maxCount 1 ; sh:class dyn:SHPBAnalysisActivity ;
+        sh:message "A test names one current analysis (dyn:hasAnalysis, a dyn:SHPBAnalysisActivity)" ] ;
+
     # Alignment results (since 2026-10-16; the shift search that chose a
     # searched shift is dyn:ShiftSearchActivityShape's).  Each shift is a
     # unitless QV, computed (stamped, prov:wasGeneratedBy the search) or
@@ -481,7 +487,26 @@ dyn:SHPBCompressionSetupShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasDataSeries ; sh:maxCount 0 ;
         sh:message "A setup record carries no analysis output (data series); the analysis stage writes it" ] ;
     sh:property [ sh:path dyn:hasAnalysisFile ; sh:maxCount 0 ;
-        sh:message "A setup record carries no analysis output (analysis files); the analysis stage writes it" ] .
+        sh:message "A setup record carries no analysis output (analysis files); the analysis stage writes it" ] ;
+    sh:property [ sh:path dyn:hasAnalysis ; sh:maxCount 0 ;
+        sh:message "A setup record carries no analysis output (analysis run); the analysis stage writes it" ] .
+
+
+#################################################################
+#    SHPBAnalysisActivity Shape (one analysis of one test)
+#################################################################
+
+# The analyst (dyn:hasUser), the creation stamps and the code stamps come
+# from the shapes of its superclasses (core_shapes.ttl).
+dyn:SHPBAnalysisActivityShape a sh:NodeShape ;
+    sh:targetClass dyn:SHPBAnalysisActivity ;
+    rdfs:comment "Validation rules for an SHPB analysis run: the test it analysed, the raw file it read and when it ended" ;
+    sh:property [ sh:path prov:wasInformedBy ; sh:minCount 1 ; sh:maxCount 1 ; sh:class dyn:SHPBCompression ;
+        sh:message "An analysis run names the one test it analysed (prov:wasInformedBy a dyn:SHPBCompression)" ] ;
+    sh:property [ sh:path prov:used ; sh:minCount 1 ; sh:class dyn:AnalysisFile ;
+        sh:message "An analysis run names the raw data file it read (prov:used a dyn:AnalysisFile)" ] ;
+    sh:property [ sh:path prov:endedAtTime ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:dateTime ;
+        sh:message "An analysis run states when it ended (prov:endedAtTime, one xsd:dateTime)" ] .
 
 
 #################################################################

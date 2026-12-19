@@ -630,6 +630,7 @@ def _write_stored_test(specimen_dir: Path) -> Path:
     g.add((test_node, URIRef(f"{DYN_NS}hasCreatedBy"), URIRef(_OLD_USER)))
     g.add((test_node, URIRef(f"{DYN_NS}hasCreatedDate"),
            Literal(_OLD_DATE, datatype=XSD.dateTime)))
+    g.add((test_node, URIRef(f"{DYN_NS}hasUser"), URIRef(_OLD_USER)))
     path = specimen_dir / f"{_TEST_ID}.ttl"
     g.serialize(destination=str(path), format="turtle")
     return path
@@ -700,17 +701,21 @@ class TestExportStampsFollowWizardMode:
     def test_loaded_test_keeps_stored_creation_stamps(
         self, export_harness, fresh_state,
     ):
+        """And its operator, who fired the shot; who analyses it is on the run."""
         page, specimen_dir, _ = export_harness
         fresh_state.loaded_test_ttl = _write_stored_test(specimen_dir)
 
         assert page._export_test() is True
 
         stamps = _written_stamps(specimen_dir)
-        assert stamps["hasUser"] == {_ACTIVE_USER}
+        assert stamps["hasUser"] == {_OLD_USER}
         assert stamps["hasCreatedBy"] == {_OLD_USER}
         assert stamps["hasCreatedDate"] == {_OLD_DATE}
         assert stamps["hasModifiedBy"] == {_ACTIVE_USER}
         assert len(stamps["hasModifiedDate"]) == 1
+        g = Graph().parse(specimen_dir / f"{_TEST_ID}.ttl", format="turtle")
+        run = g.value(URIRef(f"{DYN_NS}{_TEST_ID}"), URIRef(f"{DYN_NS}hasAnalysis"))
+        assert g.value(run, URIRef(f"{DYN_NS}hasUser")) == URIRef(_ACTIVE_USER)
 
     def test_loaded_test_with_unreadable_ttl_falls_back_to_creation_stamps(
         self, export_harness, fresh_state,

@@ -96,11 +96,13 @@ from pathlib import Path
 
 import pytest
 from rdflib import Graph, Literal, URIRef
-from rdflib.namespace import RDF, XSD
+from rdflib.namespace import PROV, RDF, XSD
 
 DYN = "https://dynamat.utep.edu/ontology#"
 QUDT = "http://qudt.org/schema/qudt/"
 USER = DYN + "User_SvcTester"
+#: The operator the fixture's analysed record names.
+STORED_OPERATOR = DYN + "User_ErwinCazares"
 SPECIMEN = "DYNML-SS316-0040"
 TEST_ID = "DYNML_SS316_0040_SHPBTest"
 FIXTURE_DIR = Path(__file__).resolve().parents[1] / "fixtures" / SPECIMEN
@@ -490,6 +492,14 @@ class TestAnalysis:
         graph = Graph().parse(result.ttl_path, format="turtle")
         assert graph.value(test, URIRef(DYN + "hasCreatedDate")) == created
         assert graph.value(test, URIRef(DYN + "hasModifiedBy")) == URIRef(USER)
+        # the analysis is a run of its own, which made the two processed files
+        run = graph.value(test, URIRef(DYN + "hasAnalysis"))
+        when = graph.value(test, URIRef(DYN + "hasAnalysisTimestamp")).toPython()
+        assert run == URIRef(f"{test}_Analysis_{when:%Y%m%dT%H%M%S}")
+        assert (run, RDF.type, URIRef(DYN + "SHPBAnalysisActivity")) in graph
+        assert {str(graph.value(f, URIRef(DYN + "hasFilePath"))) for f in graph.subjects(PROV.wasGeneratedBy, run)
+                } == {f"processed/{TEST_ID}_processed.csv", f"processed/{TEST_ID}_processed.parquet"}
+        assert set(graph.objects(run, PROV.used)) == {URIRef(f"{test}_raw_csv")}
         assert _velocities(graph) == {"MeasuredValue": [21.69], "DeterminedValue": [pytest.approx(31.8, abs=0.3)]}
 
         # A re-analysis starts from the stored record: the gate's reading is its
@@ -543,8 +553,15 @@ class TestAnalysis:
             ("raw_csv", f"raw/{TEST_ID}_raw.csv"),
             ("processed_csv", f"processed/{TEST_ID}_processed.csv"),
             ("processed_parquet", f"processed/{TEST_ID}_processed.parquet"))}
-        for kind, path in paths.items():
-            assert PC.read_checksums(graph, URIRef(f"{DYN}{TEST_ID}_{kind}")) == {PC.digest_file(path)}
+        linked = set(graph.objects(URIRef(DYN + TEST_ID), URIRef(DYN + "hasAnalysisFile")))
+        nodes = {DYN + f"{TEST_ID}_raw_csv": paths["raw_csv"],
+                 **{DYN + PC.processed_file_name(TEST_ID, kind, PC.digest_file(paths[f"processed_{kind}"])):
+                    paths[f"processed_{kind}"] for kind in ("csv", "parquet")}}
+        assert linked == {URIRef(uri) for uri in nodes}
+        for uri, path in nodes.items():
+            assert PC.read_checksums(graph, URIRef(uri)) == {PC.digest_file(path)}
+        # every series of the processed files points at both, by their versioned names
+        assert not {str(o) for o in graph.objects(None, URIRef(DYN + "hasDataFile"))} - set(nodes)
 
         speeds = list(graph.objects(URIRef(DYN + TEST_ID), URIRef(DYN + "hasPulseSpeed")))
         assert len(speeds) == 1
@@ -786,6 +803,10 @@ class TestAnalysis:
         again = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
                       run_search_checks=False)
         assert not again.errors, again.errors
+        # the record's operator stays; the person analysing is on the run
+        saved, test = again.record.graph, URIRef(DYN + TEST_ID)
+        assert set(saved.objects(test, URIRef(DYN + "hasUser"))) == {URIRef(STORED_OPERATOR)}
+        assert saved.value(saved.value(test, URIRef(DYN + "hasAnalysis")), URIRef(DYN + "hasUser")) == URIRef(USER)
         assert again.shifts == (1010, -3066) and again.computed_shifts == (900, -3050)
         assert again.windows == first.windows
         graph, test = again.record.graph, URIRef(DYN + TEST_ID)

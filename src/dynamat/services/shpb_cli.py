@@ -205,7 +205,8 @@ Examples:
     analyze.add_argument("test", metavar="ID",
                          help="specimen ID, SHPB test ID, or an elastic test's ELASTIC_SHPB_... ID")
     analyze.add_argument("--raw", required=True, metavar="CSV", help="raw signal CSV")
-    analyze.add_argument("--user", required=True, metavar="URI", help="dyn:User saving the record")
+    analyze.add_argument("--user", required=True, metavar="URI",
+                         help="dyn:User analysing the test (its operator stays as recorded)")
     analyze.add_argument("--gauges", metavar="INC,TRS",
                          help="incident and transmission strain gauges (default: the record's)")
     analyze.add_argument("--columns", metavar="KEY=COL,...",

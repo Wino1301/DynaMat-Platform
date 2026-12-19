@@ -28,7 +28,8 @@ Workflow:
 Ontology Terms
 --------------
 - ``dyn:SHPBCompression`` and its sub-instances; ``dyn:hasCreatedDate`` /
-  ``dyn:hasAnalysisTimestamp`` (the only triples allowed to differ)
+  ``dyn:hasAnalysisTimestamp`` (the only triples allowed to differ, with
+  the time in the name and end of the ``dyn:SHPBAnalysisActivity``)
 - ``dyn:ElasticTest`` / ``dyn:GaugeCalibrationCertificate`` /
   ``dyn:hasMeasuredWaveSpeed`` -- the elastic record
 
@@ -53,12 +54,14 @@ import pytest
 from PyQt6.QtWidgets import QMessageBox
 from rdflib import Graph, URIRef
 from rdflib.compare import graph_diff, isomorphic, to_isomorphic
+from rdflib.namespace import PROV, RDF
 
 DYN = "https://dynamat.utep.edu/ontology#"
 USER = DYN + "User_SvcTester"   # conftest.CATALOG_TTL
 FIXTURE_SPECIMEN = "DYNML-SS316-0040"
 FIXTURE_DIR = Path(__file__).resolve().parents[1] / "fixtures" / FIXTURE_SPECIMEN
 TEST_ID = "DYNML_SS316_0040_SHPBTest"
+DYN_RUN = URIRef(DYN + "TheAnalysisRun")
 
 
 def seed_fixture_specimen(specimens_dir: Path) -> Path:
@@ -69,6 +72,7 @@ def seed_fixture_specimen(specimens_dir: Path) -> Path:
     (folder / source.name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
     return folder
 _VOLATILE = {URIRef(DYN + p) for p in ("hasCreatedDate", "hasAnalysisTimestamp", "hasModifiedDate")}
+_VOLATILE.add(PROV.endedAtTime)
 
 
 def replayed_state(om):
@@ -134,10 +138,13 @@ def _as_wizard_state(headless):
 def _without_volatile(path: Path) -> Graph:
     g = Graph()
     g.parse(str(path), format="turtle")
-    for triple in list(g):
-        if triple[1] in _VOLATILE:
-            g.remove(triple)
-    return g
+    # The analysis run is named after its time: one name for both records.
+    run, = g.subjects(RDF.type, URIRef(DYN + "SHPBAnalysisActivity"))
+    compared = Graph()
+    for s, p, o in g:
+        if p not in _VOLATILE:
+            compared.add((DYN_RUN if s == run else s, p, DYN_RUN if o == run else o))
+    return compared
 
 
 @pytest.fixture(scope="module")
