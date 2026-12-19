@@ -99,6 +99,7 @@ from dynamat.ontology.core.namespace_manager import (
     DYN_NAMESPACE_URI,
     NamespaceManager,
 )
+from dynamat.ontology.kept_analyses import keep_run_inputs
 from dynamat.ontology.provenance import (
     CREATION_STAMPS,
     HAS_APP_COMMIT,
@@ -874,6 +875,11 @@ def finalize_calibration_export(
         is the ensemble-folder slot (``ensemble/<run_name>/``); the
         per-seed slots are allocated by this function.
 
+    Notes
+    -----
+    A copy of each test file the run read is kept in its specimen's
+    folder (:func:`~dynamat.ontology.kept_analyses.keep_run_inputs`).
+
     Returns
     -------
     pathlib.Path
@@ -926,6 +932,9 @@ def finalize_calibration_export(
         # flag without touching the new card.
         if is_active:
             _deactivate_other_cards(state, destination)
+        # The run is saved: keep the version of each test file it read.
+        # An ensemble's members read the same files as the ensemble.
+        keep_run_inputs(destination)
     state.exported_file_path = destination
     logger.info("Calibration session exported to %s", destination)
     return destination

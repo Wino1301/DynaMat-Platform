@@ -167,6 +167,7 @@ from rdflib import Graph
 from ....base.base_wizard_page import BaseWizardPage
 from .....sync_ui import push_saved_paths, start_background_sync
 from dynamat.ontology.input_contract import InputContract, get_cached_contract
+from dynamat.ontology.kept_analyses import kept_copies
 from ......models.calibration.io.run_names import (
     parse_run_name, renumbered_run_name,
 )
@@ -2563,7 +2564,7 @@ class ExportPage(BaseWizardPage):
                 self.get_main_window(),
                 f"calibration: update {Path(exported).name} "
                 f"(snapshot rebuild: {self._derived_stage})",
-                [Path(exported)],
+                [Path(exported), *kept_copies(Path(exported))],
             )
         else:
             self._claim_attempts = 0
@@ -2622,6 +2623,8 @@ class ExportPage(BaseWizardPage):
     def _attempt_run_claim(self, exported: Path) -> None:
         """Claim the run slot at the hub by pushing the exported folder.
 
+        The copies of the test files the run read go in the same commit.
+
         Layer 2 ("confirm") — mirrors the specimen form's
         ``_attempt_id_claim``: the push is the atomic counter.
         Accepted → slot confirmed; rebase-conflict → another
@@ -2635,8 +2638,9 @@ class ExportPage(BaseWizardPage):
         mw = self.get_main_window()
         mgr = getattr(mw, "sync_manager", None) if mw is not None else None
         message = f"calibration: export {exported.name}"
+        paths = [exported, *kept_copies(exported)]
         if mgr is None:
-            push_saved_paths(mw, message, [exported])
+            push_saved_paths(mw, message, paths)
             return
         try:
             repo = Path(mgr.repo_dir).resolve()
@@ -2647,7 +2651,7 @@ class ExportPage(BaseWizardPage):
         self._pending_run_claim = exported
         start_background_sync(
             mw,
-            lambda: mgr.sync_out(message, paths=[exported]),
+            lambda: mgr.sync_out(message, paths=paths),
             self._on_run_claimed,
         )
 

@@ -8,6 +8,12 @@
 # Scoped to the raw/ directory so small calibration CSVs stay in plain git.
 **/raw/**   filter=lfs diff=lfs merge=lfs -text
 
+# Processed signals kept for a saved run (~13 MB each, one per version a
+# calibration, a bounds card or a simulation read). The test record beside
+# each stays in plain git. A CSV's LFS object id is the checksum its run
+# recorded, so the hub itself shows which version a run read.
+specimens/*/analyses/**/*.csv   filter=lfs diff=lfs merge=lfs -text
+
 # Trained calibration checkpoints -- expensive to retrain, not
 # bit-reproducible, so they are kept rather than regenerated.
 *.pt        filter=lfs diff=lfs merge=lfs -text

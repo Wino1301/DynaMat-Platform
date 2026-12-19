@@ -82,6 +82,7 @@ from rdflib import OWL, RDF, XSD, BNode, Graph, Literal, Namespace, URIRef
 
 from dynamat.config import Config
 from dynamat.models.constitutive import ConstitutiveModel
+from dynamat.ontology.kept_analyses import keep_run_inputs
 from dynamat.ontology.run_inputs import write_run_inputs
 from dynamat.ontology.provenance import add_code_stamps, running_code
 
@@ -183,6 +184,9 @@ def write_bounds_derivation(
     predecessor_uri: str | None = None,
 ) -> Path:
     """Write one derivation folder; returns its path.
+
+    A copy of each test file the derivation read is kept in its specimen's
+    folder (:func:`~dynamat.ontology.kept_analyses.keep_run_inputs`).
 
     Parameters mirror what the export page assembles: the engine result,
     the operator-authored ``corridors`` (post-editing — the proposal is
@@ -420,6 +424,7 @@ def write_bounds_derivation(
         json.dumps(record, indent=2), encoding="utf-8",
     )
 
+    keep_run_inputs(folder)
     logger.info("Bounds derivation written: %s (card %s)", folder, card_uri)
     return folder
 

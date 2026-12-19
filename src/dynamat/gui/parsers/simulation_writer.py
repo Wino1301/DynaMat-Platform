@@ -99,6 +99,7 @@ from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF
 
 from ...code_version import CodeState
+from ...ontology.kept_analyses import keep_run_inputs
 from ...ontology.provenance import add_code_stamps
 from ...ontology.query.quantity_helpers import QUANTITY_VALUE_PATTERN
 from ...ontology.run_inputs import write_run_inputs
@@ -655,6 +656,8 @@ def write_sim_run_bundle(
     slot, builds the bundle graph via :func:`build_sim_run_graph`,
     validates it against the platform shapes, and serializes it to
     ``{specimen}/{SpecimenID}_SimRun_NNN/{SpecimenID}_SimRun_NNN.ttl``.
+    A copy of the test file the run read is kept beside it
+    (:func:`~dynamat.ontology.kept_analyses.keep_run_inputs`).
 
     Parameters
     ----------
@@ -711,6 +714,7 @@ def write_sim_run_bundle(
     ttl_path = activity_folder / f"{activity_local}.ttl"
     rdf_core.save_graph(graph, ttl_path)
     ontology_manager.bump_disk_reload_count()
+    keep_run_inputs(activity_folder)
     logger.info("Wrote SimRun bundle to %s", ttl_path)
 
     ns = ontology_manager.namespace_manager

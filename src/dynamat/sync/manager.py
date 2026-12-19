@@ -718,8 +718,12 @@ class SyncManager:
 
         One pathspec that matches nothing makes git refuse the whole
         ``add``, so a delete that lists an untracked file among the
-        tracked ones would stage none of them.
+        tracked ones would stage none of them.  So would a path outside
+        the repository: a run's kept test copies can be in the restricted
+        tree, which is never synced.
         """
+        if not (self.repo_dir / path).resolve().is_relative_to(self.repo_dir.resolve()):
+            return False
         return (self.repo_dir / path).exists() or bool(
             self._run("ls-files", "--", str(path)).stdout.strip()
         )

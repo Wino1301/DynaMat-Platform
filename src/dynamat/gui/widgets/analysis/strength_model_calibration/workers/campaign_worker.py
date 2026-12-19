@@ -95,6 +95,7 @@ from typing import TYPE_CHECKING, Any
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
+from dynamat.ontology.kept_analyses import kept_copies
 from ..constants import DYN_NS
 
 if TYPE_CHECKING:
@@ -634,7 +635,7 @@ class CampaignWorker(QThread):
         try:
             report = mgr.sync_out(
                 f"calibration: export {destination.name}",
-                paths=[destination],
+                paths=[destination, *kept_copies(destination)],
             )
         except Exception:
             logger.exception(
