@@ -50,6 +50,13 @@ No URIs added at this level — every triple goes through
   / ``unit:PER-SEC`` — quantity-kind + unit URIs (prefixed forms)
   attached to applicability conditions via the writer.
 
+A loaded run that is written again in place keeps what its records say of
+the run itself (``_RUN_FACTS``): ``prov:startedAtTime`` /
+``prov:endedAtTime``, ``prov:used``, ``prov:qualifiedUsage``,
+``prov:wasInformedBy``, ``prov:wasDerivedFrom``, ``dyn:hasCreatedBy`` /
+``dyn:hasCreatedDate``, ``dyn:hasUser``, ``dyn:hasAppCommit`` and
+``dyn:hasUncommittedChanges``.
+
 Related Modules
 ---------------
 - :mod:`dynamat.models.calibration.io.ttl_writer` — emits the TTL.
@@ -79,24 +86,48 @@ import logging
 import re
 import shutil
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
+
+from rdflib import BNode, Graph, URIRef
+from rdflib.namespace import PROV
 
 from dynamat.models.calibration.io.run_names import RUN_NAME_RE
 from dynamat.ontology.core.namespace_manager import (
     DYN_NAMESPACE_URI,
     NamespaceManager,
 )
+from dynamat.ontology.provenance import (
+    CREATION_STAMPS,
+    HAS_APP_COMMIT,
+    HAS_UNCOMMITTED_CHANGES,
+)
 
 if TYPE_CHECKING:
-    from dynamat.code_version import CodeState
     from dynamat.ontology import OntologyManager
 
     from .calibration_state import CalibrationState
 
 logger = logging.getLogger(__name__)
+
+#: Per record file: the predicate that identifies the record, then what it
+#: states of the run itself, which a rewrite in place keeps.
+_CREATION_STAMPS = tuple(URIRef(predicate) for predicate in CREATION_STAMPS)
+_RUN_FACTS: dict[str, tuple[URIRef, ...]] = {
+    "calibration_activity.ttl": (
+        PROV.startedAtTime,
+        PROV.startedAtTime, PROV.endedAtTime,
+        PROV.used, PROV.qualifiedUsage, PROV.wasInformedBy,
+        *_CREATION_STAMPS, URIRef(DYN_NAMESPACE_URI + "hasUser"),
+        URIRef(HAS_APP_COMMIT), URIRef(HAS_UNCOMMITTED_CHANGES),
+    ),
+    "parameter_card.ttl": (
+        URIRef(DYN_NAMESPACE_URI + "isActive"),
+        PROV.wasDerivedFrom, *_CREATION_STAMPS,
+    ),
+}
 
 
 @contextmanager
@@ -556,10 +587,19 @@ def prepare_calibration_artefacts(
 
     with log_wall_time("calibration_export.prepare"):
         if not state.is_ensemble():
-            _write_single_seed_artefacts(
-                state, ontology_manager, run_name=run_name,
-                is_active=is_active, created_by=created_by,
-            )
+            # A loaded run re-exported into its own folder: like a rebuilt
+            # ensemble, it keeps its provenance and its active flag (the
+            # "Mark as active" box is out of reach in view mode).
+            in_place = Path(destination).resolve() == src_dir.resolve()
+            if in_place:
+                is_active = is_active or bool(_read_is_active_from_ttl(
+                    src_dir / f"{run_name}_parameter_card.ttl"))
+            with (_run_facts_kept(src_dir, f"{run_name}_") if in_place
+                  else nullcontext()):
+                _write_single_seed_artefacts(
+                    state, ontology_manager, run_name=run_name,
+                    is_active=is_active, created_by=created_by,
+                )
         elif ensemble_bundle is not None:
             rewrite_ensemble_artefacts(
                 state, ontology_manager, ensemble_bundle,
@@ -629,11 +669,11 @@ def rewrite_ensemble_artefacts(
         Destination folder basename.  Drives both the emitted
         filenames and the ``<run_name>_Calib*`` URIs already on disk.
     created_by : str
-        User URI for the provenance stamps and the activities'
-        ``dyn:hasUser``; stamped as ``dyn:hasModifiedBy`` on the
-        rewritten seed cards, whose creation stamps are kept.  Required
-        despite the ``None`` default: :class:`EnsembleRunner` raises
-        ``ValueError`` without it.
+        The user rebuilding, stamped as ``dyn:hasModifiedBy`` on every
+        rewritten record; the records keep who created them and who ran
+        the calibration (``_run_facts_kept``).  Required despite the
+        ``None`` default: :class:`EnsembleRunner` raises ``ValueError``
+        without it.
 
     Notes
     -----
@@ -689,12 +729,6 @@ def rewrite_ensemble_artefacts(
         created_by=created_by,
         run_name=effective_run_name,
     )
-    # Nothing is computed again: the ensemble activity keeps the code it
-    # was computed with (the seed activities are only edited in place).
-    runner.code = _read_code_from_ttl(root / (
-        "calibration_activity.ttl" if staged
-        else f"{run_name}_calibration_activity.ttl"
-    ))
 
     # 1. Per-seed cards — identity comes from the seed results, whose
     # card / activity IDs already match the on-disk URIs (the loader
@@ -719,7 +753,8 @@ def rewrite_ensemble_artefacts(
 
     # 2-4. Ensemble cards + summary CSVs, through the runner's own
     # writers so the rebuilt graph matches a fresh run's exactly.
-    runner._write_ensemble_outputs(result, bundle.surface_grid_data)
+    with _run_facts_kept(root, "" if staged else f"{run_name}_"):
+        runner._write_ensemble_outputs(result, bundle.surface_grid_data)
     if was_active is not None and ensemble_card.exists():
         _set_is_active_in_ttl(ensemble_card, was_active)
     logger.info(
@@ -753,24 +788,49 @@ def _read_is_active_from_ttl(ttl_path: Path) -> bool | None:
     return None
 
 
-def _read_code_from_ttl(ttl_path: Path) -> "CodeState | None":
-    """The code the run in ``ttl_path`` was computed with, or ``None``.
+@contextmanager
+def _run_facts_kept(root: Path, prefix: str) -> Iterator[None]:
+    """Keep what a stored run's records say of the run while they are rewritten.
 
-    ``None`` also when the file is absent or unparseable: a rewrite then
-    records no commit rather than claim the running one.
+    A loaded run written again in place re-derives its card from a
+    checkpoint; nothing is trained.  The writers describe a new run: now, by
+    the current user, with the running code, on the files as they are today.
+    On exit the predicates in ``_RUN_FACTS`` go back to what the files stated
+    on entry, absent ones included; the modification stamps and the
+    re-derived values stay as written.
+
+    Parameters
+    ----------
+    root : pathlib.Path
+        The run folder.
+    prefix : str
+        What the two file names start with (``"<run_name>_"``, or ``""`` in a
+        staged ensemble).  A file that does not exist yet keeps nothing.
     """
-    from rdflib import Graph, URIRef
-
-    from dynamat.ontology.provenance import HAS_APP_COMMIT, read_code_stamps
-
-    try:
-        g = Graph()
-        g.parse(str(ttl_path), format="turtle")
-    except Exception:
-        logger.debug("Could not read the code commit from %s", ttl_path, exc_info=True)
-        return None
-    activity = next(g.subjects(URIRef(HAS_APP_COMMIT)), None)
-    return None if activity is None else read_code_stamps(g, activity)
+    stored = {
+        path: Graph().parse(path, format="turtle")
+        for basename in _RUN_FACTS
+        if (path := root / f"{prefix}{basename}").is_file()
+    }
+    yield
+    for path, before in stored.items():
+        anchor, *facts = _RUN_FACTS[path.name.removeprefix(prefix)]
+        after = Graph().parse(path, format="turtle")
+        old, new = (next(graph.subjects(anchor), None) for graph in (before, after))
+        if old is None:
+            logger.warning("%s: no stored run to keep the provenance of", path.name)
+            continue
+        for predicate in facts:
+            for value in list(after.objects(new, predicate)):
+                after.remove((new, predicate, value))
+                if isinstance(value, BNode):
+                    for triple in after.cbd(value):
+                        after.remove(triple)
+            for value in before.objects(old, predicate):
+                after.add((new, predicate, value))
+                if isinstance(value, BNode):
+                    after += before.cbd(value)
+        after.serialize(destination=str(path), format="turtle")
 
 
 def finalize_calibration_export(

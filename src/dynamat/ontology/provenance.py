@@ -52,11 +52,10 @@ Notes
 ``dyn:hasSoftware dyn:DynaMat_Platform``, the git commit
 (``dyn:hasAppCommit``, all 40 characters) and, only when the program had
 uncommitted edits, ``dyn:hasUncommittedChanges true``.  They are set when
-the computation runs (:func:`running_code`) and never refreshed: a writer
-that rewrites a stored run without computing it again passes what
-:func:`read_code_stamps` read, so a run saved without a commit keeps
-having none.  Outside a git checkout no commit is known and none is
-written.
+the computation runs (:func:`running_code`) and never refreshed: a stored
+run that is written again without being computed keeps the ones it has, and
+a run saved without a commit keeps having none.  Outside a git checkout no
+commit is known and none is written.
 
 **New vs edit is the caller's decision**, made from the form mode, not
 from the file on disk: a new record saved over an existing ID gets fresh
@@ -134,9 +133,8 @@ def code_stamps(code: CodeState | None) -> dict[str, Any]:
     Parameters
     ----------
     code : CodeState or None
-        :func:`running_code` for a computation made now; for a stored run
-        written again without computing, what :func:`read_code_stamps`
-        read from it.
+        The code the computation ran with: :func:`running_code` for one
+        made now.
 
     Returns
     -------
@@ -174,32 +172,6 @@ def add_code_stamps(graph: Graph, activity: Node, code: CodeState | None) -> Non
         else:
             obj = Literal(value, datatype=XSD.string)
         graph.add((activity, URIRef(predicate), obj))
-
-
-def read_code_stamps(graph: Graph, activity: Node) -> CodeState | None:
-    """
-    Read the code a stored run ran with.
-
-    Parameters
-    ----------
-    graph : rdflib.Graph
-        Graph holding the run (its TTL file, parsed).
-    activity : rdflib.term.Node
-        The run node.
-
-    Returns
-    -------
-    CodeState or None
-        ``None`` when the run records no commit.
-    """
-    commit = graph.value(activity, URIRef(HAS_APP_COMMIT))
-    if commit is None:
-        return None
-    flag = graph.value(activity, URIRef(HAS_UNCOMMITTED_CHANGES))
-    return CodeState(
-        commit=str(commit),
-        uncommitted=flag is not None and flag.toPython() is True,
-    )
 
 
 class MissingUserError(ValueError):

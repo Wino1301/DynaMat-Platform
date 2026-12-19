@@ -1392,38 +1392,26 @@ class TestEntityMetadata:
         assert str(g.value(act, DYN.hasAppVersion)) == Config.VERSION
         assert list(g.triples((None, DYN.hasOperator, None))) == []
 
-    @pytest.mark.parametrize("pinned, payload, expected", [
-        # A calibration computed now names the running code.
-        ("clean", {}, ("clean", None)),
-        ("edited", {}, ("edited", "true")),
-        ("none", {}, (None, None)),
-        # A rewrite passes what the stored run recorded, absence included.
-        ("clean", {"code": None}, (None, None)),
-        ("none", {"code": "stored"}, ("stored", None)),
-    ])
+    @pytest.mark.parametrize("uncommitted", [False, True, None])
     def test_activity_names_the_code_it_ran_with(
-        self, writer, tmp_path, pin_code, pinned, payload, expected,
+        self, writer, tmp_path, pin_code, uncommitted,
     ):
         from dynamat.code_version import CodeState
 
-        stored = "fedcba9876543210fedcba9876543210fedcba98"
-        codes = {"clean": CodeState(TEST_COMMIT),
-                 "edited": CodeState(TEST_COMMIT, uncommitted=True),
-                 "none": None, "stored": CodeState(stored)}
-        commits = {"clean": TEST_COMMIT, "edited": TEST_COMMIT, "stored": stored, None: None}
-        pin_code(codes[pinned])
-        data = {"created_by": _CREATOR, "activity_id": "Code_Act",
-                "method": "PINN", "timestamp": "2026-12-17T09:00:00"}
-        data.update({k: codes[v] if isinstance(v, str) else v for k, v in payload.items()})
+        known = uncommitted is not None
+        pin_code(CodeState(TEST_COMMIT, uncommitted) if known else None)
         out = tmp_path / "activity.ttl"
-        writer.write_activity(data, out)
+        writer.write_activity({
+            "created_by": _CREATOR, "activity_id": "Code_Act",
+            "method": "PINN", "timestamp": "2026-12-17T09:00:00",
+        }, out)
         g = Graph().parse(str(out), format="turtle")
         DYN = writer._ns.DYN
         act = DYN["Code_Act"]
-        commit = g.value(act, DYN.hasAppCommit)
-        flag = g.value(act, DYN.hasUncommittedChanges)
-        assert (str(commit) if commit else None) == commits[expected[0]]
-        assert (str(flag) if flag is not None else None) == expected[1]
+        assert [str(o) for o in g.objects(act, DYN.hasAppCommit)] == (
+            [TEST_COMMIT] if known else [])
+        assert [str(o) for o in g.objects(act, DYN.hasUncommittedChanges)] == (
+            ["true"] if uncommitted else [])
         assert list(g.objects(act, DYN.hasSoftware)) == [DYN.DynaMat_Platform]
 
     def test_card_carries_no_code_stamps(self, writer, tmp_path, pin_code):

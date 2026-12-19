@@ -129,9 +129,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
-from dynamat.code_version import CodeState
 from dynamat.ontology.core.namespace_manager import NamespaceManager
-from dynamat.ontology.provenance import running_code
 
 from ..core.config import TrainingConfig
 from ._aggregation import (
@@ -785,12 +783,6 @@ class EnsembleRunner:
         # activities' operator (``dyn:hasUser``); checked at the top of
         # __init__.
         self.created_by = created_by
-
-        # The code every activity the runner writes ran with: the running
-        # code for a training or a merge made now.  A rebuild of a stored
-        # ensemble sets what that ensemble's activity recorded (``None``
-        # when it recorded no commit), so rewriting it changes neither.
-        self.code: CodeState | None = running_code()
 
         # Material name for IDs
         self._mat_name = dataset.material_name.replace(" ", "").replace("-", "")
@@ -1470,7 +1462,6 @@ class EnsembleRunner:
         payload["modified_by"] = self.created_by
         payload["modified_date"] = timestamp
         payload["app_version"] = Config.VERSION
-        payload["code"] = self.code  # read on activities only
 
     def _write_ensemble_json(self, result: EnsembleResult) -> None:
         """Write ensemble-level training_card.json."""

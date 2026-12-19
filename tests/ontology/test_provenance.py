@@ -108,7 +108,7 @@ def test_read_creation_stamps():
 # ============================================================================
 
 class TestCodeStamps:
-    """``code_stamps`` / ``add_code_stamps`` / ``read_code_stamps``."""
+    """``code_stamps`` / ``add_code_stamps`` / ``running_code``."""
 
     _COMMIT = "0123456789abcdef0123456789abcdef01234567"
     _RUN = URIRef("https://dynamat.utep.edu/ontology#Run_1")
@@ -147,21 +147,6 @@ class TestCodeStamps:
 
         g = self._graph(None)
         assert [p for _s, p, _o in g] == [URIRef(HAS_SOFTWARE)]
-
-    @pytest.mark.parametrize("uncommitted", [False, True])
-    def test_read_back(self, uncommitted):
-        from dynamat.code_version import CodeState
-        from dynamat.ontology.provenance import read_code_stamps
-
-        code = CodeState(self._COMMIT, uncommitted=uncommitted)
-        reread = Graph().parse(
-            data=self._graph(code).serialize(format="turtle"), format="turtle")
-        assert read_code_stamps(reread, self._RUN) == code
-
-    def test_read_a_run_without_a_commit(self):
-        from dynamat.ontology.provenance import read_code_stamps
-
-        assert read_code_stamps(self._graph(None), self._RUN) is None
 
     def test_running_code_is_the_launch_reading(self, pin_code):
         from dynamat.code_version import CodeState

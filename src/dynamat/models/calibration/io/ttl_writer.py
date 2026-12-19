@@ -1206,12 +1206,6 @@ class CalibrationTTLWriter:
               defaults to the created date.
             - ``app_version`` (str) — ``hasAppVersion``; defaults to
               :data:`dynamat.config.Config.VERSION`.
-            - ``code`` (:class:`~dynamat.code_version.CodeState` or
-              None) — activity only: the code the calibration ran with.
-              Absent: the running code, for a calibration computed now.
-              A rewrite of a stored activity passes what it read,
-              ``None`` included, so a run keeps the commit it was
-              computed with, or keeps having none.
         is_activity : bool, optional
             ``True`` for an activity node, which also gets
             ``dyn:hasUser`` and the code stamps. Default ``False`` (card).
@@ -1240,10 +1234,7 @@ class CalibrationTTLWriter:
         graph.add((subject_uri, DYN.hasCreatedBy, creator))
         if is_activity:
             graph.add((subject_uri, DYN.hasUser, creator))
-            add_code_stamps(
-                graph, subject_uri,
-                data["code"] if "code" in data else running_code(),
-            )
+            add_code_stamps(graph, subject_uri, running_code())
 
         created_date = (
             data.get("created_date")

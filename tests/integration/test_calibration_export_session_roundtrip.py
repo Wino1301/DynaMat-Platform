@@ -77,8 +77,10 @@ from types import SimpleNamespace
 
 import pytest
 from rdflib import Graph, URIRef
-from rdflib.namespace import RDF
+from rdflib.compare import isomorphic
+from rdflib.namespace import PROV, RDF
 
+from dynamat.code_version import CodeState
 from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
     CalibrationState,
 )
@@ -389,6 +391,94 @@ class TestFinalizeCopy:
         assert dest_json.exists()
         if staged_json.exists():
             assert staged_json.read_bytes() == dest_json.read_bytes()
+
+
+# ============================================================================
+# A loaded run exported again into its own folder
+# ============================================================================
+
+class TestReExportInPlace:
+    """Nothing is trained again, so the run keeps its provenance."""
+
+    _STORED = """
+        @prefix dyn: <https://dynamat.utep.edu/ontology#> .
+        @prefix prov: <http://www.w3.org/ns/prov#> .
+        dyn:{run}_CalibActivity prov:used dyn:T1 ;
+            prov:wasInformedBy dyn:PINN_TestMat_000_CalibActivity ;
+            prov:qualifiedUsage [ a prov:Usage ; prov:entity dyn:T1_processed_csv ] .
+        """
+
+    @pytest.fixture
+    def exported(self, ontology_manager, state, destination, pin_code):
+        """A finished run in its own folder, forked from run 000."""
+        pin_code(None)
+        prepare_calibration_artefacts(
+            state, ontology_manager, destination=destination,
+            is_active=True, created_by="dyn:User_Owner",
+        )
+        finalize_calibration_export(state, destination, is_active=False)
+        path = destination / f"{TEST_RUN_NAME}_calibration_activity.ttl"
+        graph = Graph().parse(path)
+        graph.parse(data=self._STORED.format(run=TEST_RUN_NAME), format="turtle")
+        graph.serialize(path, format="turtle")
+        path = destination / f"{TEST_RUN_NAME}_parameter_card.ttl"
+        graph = Graph().parse(path)
+        graph.add((URIRef(f"{DYN_NS}{TEST_RUN_NAME}_CalibCard"), PROV.wasDerivedFrom,
+                   URIRef(f"{DYN_NS}PINN_TestMat_000_CalibCard")))
+        graph.serialize(path, format="turtle")
+        state.output_dir = destination
+        return destination
+
+    @staticmethod
+    def _read(folder):
+        """Both records without their modification stamps, and who made those."""
+        graph, modifiers = Graph(), set()
+        for name in ("calibration_activity", "parameter_card"):
+            graph.parse(folder / f"{TEST_RUN_NAME}_{name}.ttl")
+        for local in ("hasModifiedBy", "hasModifiedDate"):
+            for triple in list(graph.triples((None, URIRef(DYN_NS + local), None))):
+                graph.remove(triple)
+                if local == "hasModifiedBy":
+                    modifiers.add(str(triple[2]).removeprefix(DYN_NS))
+        return graph, modifiers
+
+    def test_only_the_modification_stamps_change(
+        self, ontology_manager, state, exported, pin_code,
+    ):
+        before, _ = self._read(exported)
+        pin_code(CodeState("0123456789abcdef0123456789abcdef01234567"))
+        prepare_calibration_artefacts(
+            state, ontology_manager, destination=exported,
+            created_by="dyn:User_Other",
+        )
+        after, modifiers = self._read(exported)
+        assert isomorphic(after, before)
+        assert modifiers == {"User_Other"}
+
+    def test_rederived_parameters_are_written(
+        self, ontology_manager, state, exported,
+    ):
+        state.training_result.jc_params["A"] = 250.0
+        prepare_calibration_artefacts(
+            state, ontology_manager, destination=exported,
+            created_by="dyn:User_Other",
+        )
+        graph, _ = self._read(exported)
+        values = {float(v) for v in graph.objects(
+            None, URIRef("http://qudt.org/schema/qudt/numericValue"))}
+        assert 250.0 in values and 200.0 not in values
+
+    def test_a_new_run_staged_again_is_described_anew(
+        self, ontology_manager, state, destination,
+    ):
+        # A fresh run whose first staging failed validation is not a loaded
+        # run: the second staging is by whoever exports it now.
+        for user in ("dyn:User_Owner", "dyn:User_Other"):
+            staged = prepare_calibration_artefacts(
+                state, ontology_manager, destination=destination, created_by=user)
+        graph, _ = self._read(staged)
+        assert set(graph.objects(None, URIRef(DYN_NS + "hasCreatedBy"))) == {
+            URIRef(DYN_NS + "User_Other")}
 
 
 # ============================================================================
