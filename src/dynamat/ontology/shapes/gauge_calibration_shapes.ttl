@@ -52,12 +52,13 @@ dyn:GaugeCalibrationCertificateShape a sh:NodeShape ;
         sh:severity sh:Violation ;
     ] ;
 
-    # Generation date
+    # Generation time: PROV-O's range is xsd:dateTime. Certificates written
+    # before 2026-12-19 hold the test's xsd:date, allowed until they are migrated.
     sh:property [
         sh:path prov:generatedAtTime ;
         sh:minCount 1 ; sh:maxCount 1 ;
-        sh:datatype xsd:date ;
-        sh:message "Certificate must have a generation date" ;
+        sh:or ( [ sh:datatype xsd:dateTime ] [ sh:datatype xsd:date ] ) ;
+        sh:message "Certificate must state once when it was generated (prov:generatedAtTime, an xsd:dateTime)" ;
         sh:severity sh:Violation ;
     ] ;
 

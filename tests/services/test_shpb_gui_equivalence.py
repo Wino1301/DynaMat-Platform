@@ -29,7 +29,8 @@ Ontology Terms
 --------------
 - ``dyn:SHPBCompression`` and its sub-instances; ``dyn:hasCreatedDate`` /
   ``dyn:hasAnalysisTimestamp`` (the only triples allowed to differ, with
-  the time in the name and end of the ``dyn:SHPBAnalysisActivity``)
+  the time in the name and end of the ``dyn:SHPBAnalysisActivity`` and on
+  the certificate)
 - ``dyn:ElasticTest`` / ``dyn:GaugeCalibrationCertificate`` /
   ``dyn:hasMeasuredWaveSpeed`` -- the elastic record
 
@@ -72,7 +73,7 @@ def seed_fixture_specimen(specimens_dir: Path) -> Path:
     (folder / source.name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
     return folder
 _VOLATILE = {URIRef(DYN + p) for p in ("hasCreatedDate", "hasAnalysisTimestamp", "hasModifiedDate")}
-_VOLATILE.add(PROV.endedAtTime)
+_VOLATILE |= {PROV.endedAtTime, PROV.generatedAtTime}
 
 
 def replayed_state(om):

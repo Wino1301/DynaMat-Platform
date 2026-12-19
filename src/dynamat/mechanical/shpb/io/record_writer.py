@@ -1119,21 +1119,27 @@ def _remove_values(final: Graph, subject: URIRef, prop: URIRef) -> None:
 
 
 def add_calibration_certificate(final: Graph, state: Any, test_id_clean: str) -> None:
-    """Elastic tests: the ``dyn:GaugeCalibrationCertificate`` with its TC metric."""
+    """
+    Elastic tests: the ``dyn:GaugeCalibrationCertificate`` with its TC metric.
+
+    Its ``prov:generatedAtTime`` is the time of the analysis that computed
+    the TC (``dyn:hasAnalysisTimestamp``), an ``xsd:dateTime`` as PROV-O
+    requires.  Until 2026-12-19 it was the test's date.
+    """
     if not (state.is_elastic and state.has_metrics()):
         return
     tc = state.get_metric('TC')
     inc_gauge, trs_gauge = state.gauge_mapping.get('incident'), state.gauge_mapping.get('transmitted')
-    test_date = (state.equipment_form_data or {}).get(f"{DYN_NS}hasTestDate")
-    if not (tc and not tc.skipped and inc_gauge and trs_gauge and test_date):
+    test_uri = _DYN[test_id_clean]
+    analysed = final.value(test_uri, _DYN.hasAnalysisTimestamp)
+    if not (tc and not tc.skipped and inc_gauge and trs_gauge and analysed is not None):
         return
     cert = _DYN[f"CalCert_{test_id_clean}"]
-    test_uri = _DYN[test_id_clean]
     final.add((cert, RDF.type, _DYN.GaugeCalibrationCertificate))
     final.add((cert, _DYN.hasIncidentGauge, URIRef(inc_gauge)))
     final.add((cert, _DYN.hasTransmissionGauge, URIRef(trs_gauge)))
     final.add((cert, _PROV.wasGeneratedBy, test_uri))
-    final.add((cert, _PROV.generatedAtTime, RDFLiteral(str(test_date), datatype=XSD.date)))
+    final.add((cert, _PROV.generatedAtTime, RDFLiteral(str(analysed), datatype=XSD.dateTime)))
     measurement = BNode()
     final.add((cert, _DQV.hasQualityMeasurement, measurement))
     final.add((measurement, _DQV.isMeasurementOf, _DYN.Metric_TC))

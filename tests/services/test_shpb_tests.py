@@ -1260,6 +1260,10 @@ class TestElasticAnalysis:
         test = URIRef(DYN + ELASTIC_ID)
         cert = URIRef(DYN + f"CalCert_{ELASTIC_ID}")
         assert (test, URIRef(DYN + "hasCalibrationCertificate"), cert) in graph
+        # PROV-O: a dateTime, the time of the analysis that computed the TC.
+        generated = graph.value(cert, URIRef("http://www.w3.org/ns/prov#generatedAtTime"))
+        assert str(generated.datatype).endswith("#dateTime")
+        assert str(generated) == str(graph.value(test, URIRef(DYN + "hasAnalysisTimestamp")))
         assert (test, URIRef(DYN + "hasMeasuredWaveSpeed"), None) not in graph   # only on a dyn:isEchoUnusable bar
         assert (test, URIRef(DYN + "hasPulseRiseTime"), None) in graph
         assert (test, URIRef(DYN + "hasReflectedDetectionParams"), None) not in graph
