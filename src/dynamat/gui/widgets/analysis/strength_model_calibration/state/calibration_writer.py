@@ -878,7 +878,10 @@ def finalize_calibration_export(
     Notes
     -----
     A copy of each test file the run read is kept in its specimen's
-    folder (:func:`~dynamat.ontology.kept_analyses.keep_run_inputs`).
+    folder (:func:`~dynamat.ontology.kept_analyses.keep_run_inputs`).  A
+    test analysed again since the run read it stays listed, in the
+    ensemble and in its members, without a link to a file version; a
+    loaded run written again in place keeps the links it has.
 
     Returns
     -------
@@ -896,6 +899,7 @@ def finalize_calibration_export(
         raise ValueError("state.output_dir is unset; cannot finalize export.")
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
+    members: list[Path] = []
     with log_wall_time("calibration_export.finalize"):
         try:
             in_place = (
@@ -917,7 +921,7 @@ def finalize_calibration_export(
             # rather than recognising there is nothing to move.
             pass
         elif state.is_ensemble():
-            _finalize_ensemble_export(state, destination, is_active=is_active)
+            members = _finalize_ensemble_export(state, destination, is_active=is_active)
         else:
             _copy_tree(Path(state.output_dir), destination)
             _prefix_top_level_files(destination, destination.name)
@@ -934,7 +938,7 @@ def finalize_calibration_export(
             _deactivate_other_cards(state, destination)
         # The run is saved: keep the version of each test file it read.
         # An ensemble's members read the same files as the ensemble.
-        keep_run_inputs(destination)
+        keep_run_inputs(destination, members=members, saved_before=in_place)
     state.exported_file_path = destination
     logger.info("Calibration session exported to %s", destination)
     return destination
@@ -1829,7 +1833,7 @@ def _finalize_ensemble_export(
     destination: Path,
     *,
     is_active: bool = False,
-) -> None:
+) -> list[Path]:
     """Promote the staged ensemble tree to ``destination`` + sibling seed slots.
 
     Layout transformation (temp → user-facing destination):
@@ -1870,6 +1874,11 @@ def _finalize_ensemble_export(
         Preallocated ensemble destination
         (``<material>/ensemble/<run_name>/``).  Already created by
         :func:`finalize_calibration_export`.
+
+    Returns
+    -------
+    list of pathlib.Path
+        The members' new ``single_seed/<seed_run_name>/`` folders.
 
     Raises
     ------
@@ -1982,6 +1991,7 @@ def _finalize_ensemble_export(
             _inject_mat224_tables_into_card(
                 card_ttl, f"{ensemble_run_name}_CalibCard", mat224_tables,
             )
+    return [dst_seed for _, dst_seed, _, _ in seed_slots]
 
 
 # Match the runner's ``seed_NN`` / ``seed_NNN`` / ``run_NN`` folder

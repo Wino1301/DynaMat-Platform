@@ -87,6 +87,24 @@ class TestCompare:
         assert PC.read_checksums(graph, CSV_NODE) == frozenset()
 
 
+class TestRunInputsListedWithoutAFile:
+    """A run whose test was analysed again before the save (``kept_analyses``)."""
+
+    FILES = {f"{DYN}DYNML_X_000{n}_SHPBTest_processed_csv_{str(n) * 8}": str(n) * 64 for n in (1, 2)}
+    TESTS = [f"{DYN}DYNML_X_000{n}_SHPBTest" for n in (1, 2, 3)]
+
+    def test_named_beside_the_others(self):
+        check = PC.compare_run_inputs(self.FILES, self.FILES, self.TESTS)
+        assert check.unlinked == (self.TESTS[2],) and not check.ok
+        assert check.summary().endswith("records no version of them: DYNML_X_0003")
+
+    def test_not_for_a_run_that_recorded_none(self):
+        assert PC.compare_run_inputs({}, self.FILES, self.TESTS) == PC.RunInputCheck()
+
+    def test_all_linked(self):
+        assert PC.compare_run_inputs(self.FILES, self.FILES, self.TESTS[:2]).ok
+
+
 class TestCheckFile:
     def test_same(self, files, caplog):
         csv, parquet, record = files

@@ -404,16 +404,21 @@ class RunInputCheck:
         Files the run read, by the node it recorded, whose bytes differ now.
     missing : tuple of str
         Files the run read that could not be loaded now.
+    unlinked : tuple of str
+        Tests the run lists without a file, beside others that have one:
+        their file was replaced before the run was saved
+        (:func:`~dynamat.ontology.kept_analyses.keep_run_inputs`).
     """
 
     recorded: int = 0
     changed: tuple[str, ...] = ()
     missing: tuple[str, ...] = ()
+    unlinked: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
         """True when every file the run recorded is still the one on disk."""
-        return self.recorded > 0 and not self.changed and not self.missing
+        return self.recorded > 0 and not (self.changed or self.missing or self.unlinked)
 
     def summary(self) -> str:
         """Say in one line what changed since the run."""
@@ -428,11 +433,14 @@ class RunInputCheck:
         if self.missing:
             parts.append(f"{len(self.missing)} of {self.recorded} input files not loaded now: "
                          f"{shorten_names([_test_name(uri) for uri in self.missing])}")
+        if self.unlinked:
+            parts.append("input files replaced before the run was saved, so it records no version of them: "
+                         f"{shorten_names([_test_name(uri) for uri in self.unlinked])}")
         return "; ".join(parts)
 
 
 def compare_run_inputs(
-    recorded: Mapping[str, str], current: Mapping[str, str],
+    recorded: Mapping[str, str], current: Mapping[str, str], tests: Collection[str] = (),
 ) -> RunInputCheck:
     """
     Compare the files a run recorded with the files loaded now.
@@ -444,15 +452,19 @@ def compare_run_inputs(
     current : mapping of str to str
         File node URI -> digest of the file as loaded now.  A file the run
         did not record is ignored.
+    tests : collection of str, optional
+        The tests the run rests on (:func:`~dynamat.ontology.run_inputs.run_tests`).
 
     Returns
     -------
     RunInputCheck
     """
+    linked = {name_of_test(uri) for uri in recorded}
     now = {without_version(uri): digest for uri, digest in current.items()}
     return RunInputCheck(
         recorded=len(recorded),
         changed=tuple(sorted(uri for uri, digest in recorded.items()
                              if now.get(without_version(uri), digest) != digest)),
         missing=tuple(sorted(uri for uri in recorded if without_version(uri) not in now)),
+        unlinked=tuple(sorted(uri for uri in tests if recorded and name_of_test(uri) not in linked)),
     )

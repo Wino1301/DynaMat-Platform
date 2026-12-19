@@ -43,7 +43,7 @@ Functions:
 
 `writer` is imported directly rather than re-exported through `__init__`:
 - `allocate_bounds_slot(bounds_root, family, material_slug) -> tuple[str, int]` — next free `<PREFIX>BOUNDS_<MAT>_<NNN>` slot
-- `write_bounds_derivation(..., created_by_uri=...) -> Path` — write one derivation folder (card TTL + activity TTL + JSON record); `created_by_uri` is required (`ValueError` without it) and lands as `dyn:hasCreatedBy` on the card and the activity and as the activity's `dyn:hasUser`, next to `dyn:hasCreatedDate` / `dyn:hasAppVersion`.  Once written, the version of each included test is kept (`dynamat.ontology.kept_analyses`)
+- `write_bounds_derivation(..., created_by_uri=...) -> Path` — write one derivation folder (card TTL + activity TTL + JSON record); `created_by_uri` is required (`ValueError` without it) and lands as `dyn:hasCreatedBy` on the card and the activity and as the activity's `dyn:hasUser`, next to `dyn:hasCreatedDate` / `dyn:hasAppVersion`.  Once written, the version of each included test is kept (`dynamat.ontology.kept_analyses`); one analysed again since the fit stays listed, without its file, and the export page says so
 - `mark_superseded(card_folder, successor_uri) -> None` — amend a folder card in place with `dyn:supersededBy`
 
 ## Usage

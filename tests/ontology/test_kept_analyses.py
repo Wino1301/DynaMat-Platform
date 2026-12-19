@@ -6,6 +6,8 @@ Validates that:
   for byte, once per version, under the day of the analysis;
 - nothing is kept when the file changed since, when the record does not
   describe it, or when there is no test; the run's other files still are;
+- a version that was replaced before the save loses its links in the run's
+  records, the test stays, and the run says so; nothing else changes;
 - a kept copy is never touched by a later analysis, and a failed copy leaves
   no partial folder;
 - a new record describes the kept versions, so a run's link to a replaced
@@ -25,9 +27,12 @@ import logging
 
 import pytest
 from rdflib import Graph, URIRef
+from rdflib.compare import isomorphic
 from rdflib.namespace import PROV, RDF
 
-from kept_analysis_helpers import CSV_NAME, SPECIMEN_ID as ID, TEST, V1, V2, analyse, save_run
+from kept_analysis_helpers import (
+    CSV_NAME, SPECIMEN_ID as ID, TEST, V1, V2, analyse, run_record, save_run,
+)
 
 from dynamat.config import config
 from dynamat.ontology import kept_analyses as KA
@@ -86,6 +91,7 @@ class TestKeepRunInputs:
         other = analyse(specimens, V1, specimen_id="DYNML-SS316-0041")
         with caplog.at_level(logging.WARNING, logger=KA.__name__):
             kept = KA.keep_run_inputs(save_run(tmp_path, files | other))
+        assert kept.replaced == (tuple(files) if case == "changed since" else ())
         assert kept.missing == tuple(files) and "JCFIT_SS316_001" in caplog.text and TEST in caplog.text
         assert [p.parents[1].name for p in kept.folders] == ["DYNML-SS316-0041"]
         assert not (specimens / ID / "analyses").exists()
@@ -104,6 +110,67 @@ class TestKeepRunInputs:
 
     def test_a_run_without_files(self, specimens, tmp_path):
         assert KA.keep_run_inputs(save_run(tmp_path, {})) == KA.KeptInputs()
+
+
+class TestAVersionReplacedBeforeTheSave:
+    @pytest.fixture
+    def files(self, specimens):
+        """What a run read of two tests; the first was analysed again since."""
+        self.other = analyse(specimens, V1, specimen_id="DYNML-SS316-0041")
+        self.read = analyse(specimens, V1)
+        analyse(specimens, V2, "2026-12-20T09:00:00")
+        return self.read | self.other
+
+    def test_the_test_stays_without_its_file(self, files, tmp_path):
+        run = save_run(tmp_path, files)
+        KA.keep_run_inputs(run)
+        expected = run_record(save_run(tmp_path / "expected", self.other))
+        activity, = set(expected.subjects(PROV.qualifiedUsage))
+        expected.add((activity, PROV.wasInformedBy, DYN[TEST]))
+        assert isomorphic(run_record(run), expected)
+        note = KA.unlinked_note(run)
+        assert note.startswith("The processed file of 1 test changed") and TEST in note
+        assert "0041" not in note
+
+    def test_the_members_of_an_ensemble_too(self, files, tmp_path):
+        run, member = (save_run(tmp_path, files, name) for name in ("ENS_001", "PINN_001"))
+        KA.keep_run_inputs(run, members=[member])
+        for folder in (run, member):
+            assert not set(run_record(folder).subjects(PROV.entity, URIRef(*self.read)))
+            assert KA.unlinked_note(folder)
+
+    def test_a_run_saved_before_keeps_its_links(self, files, tmp_path):
+        """Written again in place: its checksum is the evidence of what it read."""
+        run = save_run(tmp_path, files)
+        path, = run.glob("*.ttl")
+        before = path.read_bytes()
+        assert KA.keep_run_inputs(run, saved_before=True).replaced == tuple(self.read)
+        assert path.read_bytes() == before and KA.unlinked_note(run) == ""
+
+    def test_a_kept_version_is_not_replaced(self, specimens, tmp_path):
+        files = analyse(specimens, V1)
+        KA.keep_run_inputs(save_run(tmp_path, files))
+        analyse(specimens, V2, "2026-12-20T09:00:00")
+        run = save_run(tmp_path, files, "JCFIT_SS316_002")
+        assert KA.keep_run_inputs(run).replaced == () and KA.unlinked_note(run) == ""
+
+    def test_a_folder_that_cannot_be_seen_proves_nothing(self, specimens, tmp_path):
+        """A drive that is not connected: the link is kept."""
+        files = analyse(specimens, V1)
+        (specimens / ID).rename(tmp_path / "elsewhere")
+        run = save_run(tmp_path, files)
+        kept = KA.keep_run_inputs(run)
+        assert (kept.missing, kept.replaced) == (tuple(files), ())
+        assert KA.unlinked_note(run) == ""
+
+    def test_the_test_was_deleted(self, specimens, tmp_path):
+        files = analyse(specimens, V1)
+        for path in [p for p in (specimens / ID).rglob("*") if p.is_file()]:
+            path.unlink()
+        run = save_run(tmp_path, files)
+        assert KA.keep_run_inputs(run).replaced == tuple(files)
+        assert list(run_record(run).triples((None, None, None))) == [
+            (DYN.JCFIT_SS316_001_CalibActivity, PROV.wasInformedBy, DYN[TEST])]
 
 
 class TestKeptCopies:

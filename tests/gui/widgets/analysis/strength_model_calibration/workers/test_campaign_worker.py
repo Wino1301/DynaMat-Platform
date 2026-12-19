@@ -157,6 +157,12 @@ class TestCampaignLoop:
             r["surface_gate_passed"] == 1.0 for r in payload["report"]
         )
 
+    def test_report_rows_say_when_an_input_was_replaced(self, worker, stubs, monkeypatch):
+        monkeypatch.setattr(cw_mod, "unlinked_note", lambda folder: f"replaced in {folder.name}")
+        payload = worker._run_campaign()
+        assert [r["detail"] for r in payload["report"]] == [
+            f"replaced in JCPINN_SS316_0{seed}" for seed in (42, 43, 44)]
+
     def test_member_states_are_clones_not_the_live_state(
         self, worker, state, stubs,
     ):

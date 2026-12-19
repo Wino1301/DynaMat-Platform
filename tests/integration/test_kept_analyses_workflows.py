@@ -6,6 +6,8 @@ Workflow
 1. A test is analysed; its record names the processed CSV by checksum.
 2. A calibration, a bounds card or a simulation that read it is saved: the
    copy appears in the specimen's ``analyses/`` folder.
+   If the test was analysed again before that, the run lists it without a
+   link to a file, and the page that saved it says so.
 3. The run is pushed to the hub: the copy is in the same commit, its CSV as
    a Git LFS object, and the ignore rule for ``processed/`` does not catch it.
 4. The specimen is renumbered, or the test deleted: the copy follows.
@@ -27,14 +29,19 @@ import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
-from kept_analysis_helpers import CSV_NAME, SPECIMEN_ID, TEST, V1, analyse, save_run
-from rdflib import Graph
+from kept_analysis_helpers import (
+    CSV_NAME, SPECIMEN_ID, TEST, V1, V2, analyse, run_record, save_run,
+)
+from rdflib import Graph, URIRef
+from rdflib.namespace import PROV
 
 from dynamat.config import config
 from dynamat.ontology import kept_analyses as KA
 from dynamat.ontology.payload_checksum import DYN, digest_file
+from dynamat.ontology.run_inputs import run_tests
 
 TEMPLATES = Path(__file__).resolve().parents[2] / "tools" / "gitea" / "data-repo"
 
@@ -127,6 +134,95 @@ class TestSavingARunKeepsWhatItRead:
         assert not copy_dir.exists()  # staged and validated, not saved
         finalize_calibration_export(state, tmp_path / "data" / "calibration" / "JCFIT_SS316_001")
         assert (copy_dir / "processed" / CSV_NAME).read_bytes() == V1
+
+
+# ============================================================================
+# Saving a run whose test was analysed again since
+# ============================================================================
+
+class TestSavingARunAfterAReanalysis:
+    @pytest.fixture
+    def files(self, specimens):
+        """The version the run read, replaced since."""
+        read = analyse(specimens)
+        analyse(specimens, V2, "2026-12-20T09:00:00")
+        return read
+
+    def _assert_listed_without_a_file(self, folder):
+        graph = run_record(folder)
+        activity, = set(graph.subjects(PROV.wasInformedBy, DYN[TEST]))
+        assert run_tests(graph, activity) == [str(DYN[TEST])]
+        assert not list(graph.triples((None, PROV.qualifiedUsage, None)))
+        assert not [str(o) for o in graph.objects() if "_processed_csv_" in str(o) or "_Analysis_" in str(o)]
+        assert TEST in KA.unlinked_note(folder)
+
+    def test_simulation(self, ontology_manager, specimens, files):
+        """The record still passes the save gate."""
+        from dynamat.gui.parsers import simulation_writer as W
+        from dynamat.ontology.input_contract import get_cached_contract
+
+        record = TestSavingARunKeepsWhatItRead()._simulation(specimens, files)
+        result = W.write_sim_run_bundle(ontology_manager, record, run_number=1, skip_validation=True)
+        self._assert_listed_without_a_file(result.ttl_path.parent)
+        contract, graph = get_cached_contract(ontology_manager), run_record(result.ttl_path.parent)
+        linked = Graph().parse(data=graph.serialize(format="turtle"), format="turtle")
+        linked.parse(data=run_record(save_run(specimens.parent, files, "run", activity=next(
+            str(s).rsplit("#", 1)[-1] for s in graph.subjects(PROV.wasInformedBy, DYN[TEST])))).serialize(
+                format="turtle"), format="turtle")
+        assert ({v.message for v in contract.validate_graph(graph).violations}
+                <= {v.message for v in contract.validate_graph(linked).violations})
+
+    def test_ensemble_and_its_members(self, tmp_path, specimens, files):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state import CalibrationState
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_writer import (
+            finalize_calibration_export,
+        )
+
+        staged = save_run(tmp_path, files, "staged", activity="_ensemble_CalibActivity",
+                          file_name="calibration_activity.ttl")
+        for n in (1, 2):
+            save_run(staged, files, f"seed_{n:02d}", activity=f"_seed_{n}_CalibActivity",
+                     file_name="calibration_activity.ttl")
+        state = CalibrationState(material_name="SS316", method_uri=str(DYN.PINN), output_dir=staged,
+                                 training_result=SimpleNamespace(consensus_params={}))
+        root = tmp_path / "data" / "calibration" / "SS316"
+        ensemble = finalize_calibration_export(state, root / "ensemble" / "PINN_SS316_Ensemble_001")
+        members = sorted((root / "single_seed").iterdir())
+        assert len(members) == 2
+        for folder in (ensemble, *members):
+            self._assert_listed_without_a_file(folder)
+
+    def test_a_loaded_run_written_in_place_keeps_its_links(self, tmp_path, files):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state import CalibrationState
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_writer import (
+            finalize_calibration_export,
+        )
+
+        state = CalibrationState()
+        state.output_dir = save_run(tmp_path, files)
+        finalize_calibration_export(state, state.output_dir)
+        assert URIRef(*files) in set(run_record(state.output_dir).objects(None, PROV.used))
+
+    def test_the_bounds_page_says_so(self, tmp_path, files, monkeypatch):
+        from dynamat.gui.widgets.analysis.bounds_derivation.pages import export_page as page
+        from dynamat.models.calibration.bounds import writer
+
+        run = save_run(tmp_path, files, "JCBOUNDS_SS316_001")
+        KA.keep_run_inputs(run)
+        monkeypatch.setattr(writer, "write_bounds_derivation", lambda *_a, **_k: run)
+        shown, pushed = [], []
+        button = SimpleNamespace(setEnabled=lambda _on: None, isChecked=lambda: False)
+        stub = SimpleNamespace(
+            state=MagicMock(dataset=None, batch_uris=[], predecessor_folder=None),
+            get_current_user=lambda: "dyn:User_Test", _resolve_destination=lambda: (tmp_path, "SS316"),
+            _write_btn=button, _supersede_box=button, _refresh_summary=lambda: None,
+            set_status=lambda text, **_k: shown.append(text),
+            show_warning=lambda title, text: shown.append((title, text)),
+            _push_to_hub=lambda folder, _amended: pushed.append(folder))
+        page.BoundsExportPage._on_write.__wrapped__(stub)
+        note = KA.unlinked_note(run)
+        assert shown == [f"Written: {run}. {note}", ("Input Files Changed", note)]
+        assert pushed == [run]
 
 
 # ============================================================================

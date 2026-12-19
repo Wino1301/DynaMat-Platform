@@ -12,7 +12,9 @@ from rdflib import Graph, Literal
 from rdflib.namespace import PROV, RDF, XSD
 
 from dynamat.ontology import kept_analyses
-from dynamat.ontology.payload_checksum import DYN, digest_file, processed_file_name, write_checksum
+from dynamat.ontology.payload_checksum import (
+    DYN, digest_file, name_of_test, processed_file_name, write_checksum,
+)
 from dynamat.ontology.run_inputs import write_run_inputs
 
 SPECIMEN_ID = "DYNML-SS316-0040"
@@ -53,11 +55,22 @@ def analyse(specimens: Path, content: bytes = V1, ended: str = "2026-12-19T10:15
     return {str(node): digest}
 
 
-def save_run(root: Path, files: dict[str, str], name: str = "JCFIT_SS316_001") -> Path:
+def save_run(root: Path, files: dict[str, str], name: str = "JCFIT_SS316_001", *,
+             activity: str = "", file_name: str = "") -> Path:
     """Write the activity record of a run that read *files*; return its folder."""
     folder = root / name
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=True)
+    tests = [str(DYN[name_of_test(uri)]) for uri in files]
     graph = Graph()
-    write_run_inputs(graph, DYN[f"{name}_CalibActivity"], tests=[], files=files)
-    graph.serialize(folder / f"{name}_calibration_activity.ttl", format="turtle")
+    write_run_inputs(graph, DYN[activity or f"{name}_CalibActivity"], tests=tests, files=files,
+                     analyses=[f"{test}_Analysis_20261219T101500" for test in tests])
+    graph.serialize(folder / (file_name or f"{name}_calibration_activity.ttl"), format="turtle")
     return folder
+
+
+def run_record(folder: Path) -> Graph:
+    """A run's records as one graph."""
+    graph = Graph()
+    for path in sorted(folder.glob("*.ttl")):
+        graph.parse(path, format="turtle")
+    return graph

@@ -319,10 +319,14 @@ class TestRunOperatorAndVersion:
             return SimpleNamespace(ttl_path=None)
 
         monkeypatch.setattr(W, "write_sim_run_bundle", _fake_write)
-        R.run_specimen_simulation(
+        monkeypatch.setattr("dynamat.ontology.kept_analyses.unlinked_note",
+                            lambda folder: f"replaced in {folder.name}")
+        out = R.run_specimen_simulation(
             ontology_manager, "DYNML-X-0001", solve=False,
             operator_uri="dyn:User_Test",
         )
+        # What the batch runner shows: the test was analysed again meanwhile.
+        assert out.message.endswith("(SimRun_001). replaced in DYNML-X-0001_SimRun_001")
         rec = captured["record"]
         assert rec.app_version == Config.VERSION
         assert rec.code == Config.CODE  # the code the run is built with

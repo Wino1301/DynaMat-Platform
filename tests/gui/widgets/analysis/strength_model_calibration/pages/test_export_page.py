@@ -725,6 +725,32 @@ class TestExportPushesToHub:
 
         assert pushed == [(f"calibration: export {dest.name}", [dest])]
 
+    @pytest.mark.parametrize("in_place", [False, True])
+    def test_says_when_an_input_was_replaced(self, page, monkeypatch, tmp_path, in_place):
+        """Not for a loaded run written again in place: an old one records no file at all."""
+        dest, shown = tmp_path / "PINN_A356_001", []
+        monkeypatch.setattr(export_mod, "unlinked_note", lambda folder: f"replaced in {folder.name}")
+        monkeypatch.setattr(export_mod, "push_saved_paths", lambda *_a: None)
+        monkeypatch.setattr(page, "_attempt_run_claim", lambda _dest: None)
+        monkeypatch.setattr(page, "show_warning", lambda title, text: shown.append(text))
+        monkeypatch.setattr(page, "_render_validation", lambda v: None)
+        monkeypatch.setattr(page, "_populate_artefact_tree", lambda **k: None)
+        monkeypatch.setattr(page, "_write_mat224", lambda d: 0)
+        monkeypatch.setattr(page, "_write_residual_csvs", lambda d: 0)
+        monkeypatch.setattr(
+            "dynamat.gui.widgets.analysis.strength_model_calibration"
+            ".state.calibration_writer.finalize_calibration_export",
+            lambda state, destination, is_active: destination,
+        )
+        page.state.output_dir = dest if in_place else tmp_path / "staged"
+        page._pending_destination, page._pending_mark_active = dest, False
+
+        page._on_validation_done(self._validation(conforms=True))
+
+        note = "replaced in PINN_A356_001"
+        assert shown == ([] if in_place else [note])
+        assert page._last_export_status.endswith(note) is not in_place
+
     def test_no_push_when_shacl_blocks(self, page, monkeypatch):
         pushed = []
 

@@ -22,6 +22,11 @@ consensus and never listed as a test.  :func:`record_files` is the walk
 every recursive search of the data tree uses, and it does not enter
 ``analyses/``.
 
+A test can be analysed again between a run reading it and the run being
+saved.  Its version is gone then, and nothing can be kept: the run is
+saved without a link to that file, and still lists the test
+(:func:`unlinked_note` says so in one line).
+
 The test's own record describes the copies (:func:`add_kept_versions`,
 called when the test is analysed again), so a run's link to a file that
 has been replaced still leads to a checksum, a path and an analysis run.
@@ -54,6 +59,7 @@ Public API
 ----------
 - :data:`KEPT_DIR` / :func:`record_files`
 - :class:`KeptInputs` / :func:`keep_run_inputs` / :func:`kept_copies`
+- :func:`unlinked_note`
 - :func:`add_kept_versions`
 """
 
@@ -64,7 +70,7 @@ import logging
 import os
 import shutil
 import uuid
-from collections.abc import Iterator
+from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -82,6 +88,7 @@ from .payload_checksum import (
     shorten_names,
     version_of,
 )
+from .run_inputs import run_tests
 
 logger = logging.getLogger(__name__)
 
@@ -155,35 +162,53 @@ class KeptInputs:
     missing : tuple of str
         File nodes the run read that have no copy and cannot get one: the
         file changed since, or its record does not describe it.
+    replaced : tuple of str
+        Those of *missing* whose version exists nowhere any more.
     """
 
     folders: tuple[Path, ...] = ()
     missing: tuple[str, ...] = ()
+    replaced: tuple[str, ...] = ()
 
 
-def keep_run_inputs(run_folder: Path) -> KeptInputs:
+def keep_run_inputs(
+    run_folder: Path, *, members: Iterable[Path] = (), saved_before: bool = False,
+) -> KeptInputs:
     """
     Keep a copy of every test file a saved run read.
 
     Call it once the run is saved, so a run that was refused leaves no
     copy.  A version that has its copy is left alone.  Never raises for a
-    version that cannot be kept: the run is saved, and the caller may say
-    so.
+    version that cannot be kept: the run is saved.
+
+    A version that no longer exists is taken out of the run's records:
+    the file, its checksum and the analysis that made it would name
+    something nobody can open.  The test stays.  A version that is still
+    the current file keeps its links, whether or not it could be copied,
+    and so does one whose specimen folder cannot be seen.
 
     Parameters
     ----------
     run_folder : pathlib.Path
         The folder of the run; its records name the files and their
         checksums (``prov:qualifiedUsage``).
+    members : iterable of pathlib.Path, optional
+        The folders of an ensemble's members saved with it, which read the
+        same files: their records are corrected too.
+    saved_before : bool, optional
+        The run was saved earlier and is written again in place.  Its
+        records are left as they are: their checksums say what it read.
 
     Returns
     -------
     KeptInputs
     """
-    folders, missing = [], []
+    folders, missing, replaced = [], [], []
     for file_uri, digest in sorted(_files_read_by(run_folder).items()):
         try:
             folder = _find_copy(file_uri, digest) or _make_copy(file_uri, digest)
+            if folder is None and _is_replaced(file_uri, digest):
+                replaced.append(file_uri)
         except Exception as exc:  # the run is saved: a copy never undoes that
             logger.error("Keeping %s failed: %s", file_uri, exc, exc_info=True)
             folder = None
@@ -194,7 +219,42 @@ def keep_run_inputs(run_folder: Path) -> KeptInputs:
     if missing:
         logger.warning("%s: no copy of the version it read could be kept for %s", Path(run_folder).name,
                        shorten_names([name_of_test(uri) for uri in missing]))
-    return KeptInputs(tuple(folders), tuple(missing))
+    if replaced and not saved_before:
+        for folder in (run_folder, *members):
+            try:
+                _unlink_files(Path(folder), replaced)
+            except Exception as exc:  # as above
+                logger.error("%s keeps its links to replaced files: %s", folder, exc, exc_info=True)
+    return KeptInputs(tuple(folders), tuple(missing), tuple(replaced))
+
+
+def unlinked_note(run_folder: Path) -> str:
+    """
+    Say which tests a run lists without a link to the file it read.
+
+    For the page that saved the run: each is a test whose file was
+    replaced before the save (:func:`keep_run_inputs`).  Not for a run
+    written before files were recorded, which has none.
+
+    Parameters
+    ----------
+    run_folder : pathlib.Path
+        The folder of the run.
+
+    Returns
+    -------
+    str
+        One sentence or two; empty when every test has its file.
+    """
+    tests = set()
+    for record, activity in _run_activities(run_folder):
+        linked = {name_of_test(uri) for uri in read_used_files(record, activity)}
+        tests |= {name_of_test(uri) for uri in run_tests(record, activity)} - linked
+    if not tests:
+        return ""
+    count = f"{len(tests)} test" + ("s" if len(tests) > 1 else "")
+    return (f"The processed file of {count} changed after this run read it: {shorten_names(tests)}. "
+            f"The run lists {'them' if len(tests) > 1 else 'it'} without a link to a file version.")
 
 
 def kept_copies(run_folder: Path) -> list[Path]:
@@ -217,14 +277,38 @@ def kept_copies(run_folder: Path) -> list[Path]:
             for folder in _copies_named(uri, digest)]
 
 
+def _run_activities(run_folder: Path) -> Iterator[tuple[Graph, URIRef]]:
+    """Each activity in a run's records that is informed by or uses something, with its record."""
+    for path in sorted(Path(run_folder).glob("*.ttl")):
+        record = Graph().parse(path, format="turtle")
+        for activity in {*record.subjects(PROV.qualifiedUsage), *record.subjects(PROV.wasInformedBy)}:
+            yield record, activity
+
+
 def _files_read_by(run_folder: Path) -> dict[str, str]:
     """The files a run's records name, by node -> checksum as read."""
     used: dict[str, str] = {}
-    for path in sorted(Path(run_folder).glob("*.ttl")):
-        record = Graph().parse(path, format="turtle")
-        for activity in set(record.subjects(PROV.qualifiedUsage)):
-            used.update(read_used_files(record, activity))
+    for record, activity in _run_activities(run_folder):
+        used.update(read_used_files(record, activity))
     return used
+
+
+def _unlink_files(run_folder: Path, file_uris: Collection[str]) -> None:
+    """Take files, their checksums and their analyses out of a run's records; the tests stay."""
+    gone = {URIRef(uri) for uri in file_uris}
+    analyses = tuple(f"{DYN[name_of_test(uri)]}_Analysis_" for uri in file_uris)
+    for path in sorted(run_folder.glob("*.ttl")):
+        record = Graph().parse(path, format="turtle")
+        links = [triple for triple in record.triples((None, PROV.used, None)) if triple[2] in gone]
+        links += [triple for triple in record.triples((None, PROV.wasInformedBy, None))
+                  if str(triple[2]).startswith(analyses)]
+        for activity, predicate, usage in record.triples((None, PROV.qualifiedUsage, None)):
+            if record.value(usage, PROV.entity) in gone:
+                links += [(activity, predicate, usage), *record.triples((usage, None, None))]
+        if links:
+            for triple in links:
+                record.remove(triple)
+            record.serialize(destination=str(path), format="turtle")
 
 
 def _specimen_dir(test_name: str) -> Path:
@@ -254,6 +338,21 @@ def _find_copy(file_uri: str, digest: str) -> Path | None:
         if digest_file(_processed_csv(folder, test_name)) == digest:
             return folder
     return None
+
+
+def _is_replaced(file_uri: str, digest: str) -> bool:
+    """
+    Whether the test's processed CSV has other bytes than *digest* now, or is gone.
+
+    ``False`` when the specimen's folder cannot be seen (a drive that is
+    not connected, say): that says nothing about the version.
+    """
+    test_name = name_of_test(file_uri)
+    specimen_dir = _specimen_dir(test_name)
+    csv_path = _processed_csv(specimen_dir, test_name)
+    if not specimen_dir.is_dir():
+        return False
+    return not csv_path.is_file() or digest_file(csv_path) != digest
 
 
 def _make_copy(file_uri: str, digest: str) -> Path | None:

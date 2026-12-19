@@ -79,6 +79,7 @@ from rdflib import Graph, URIRef
 from rdflib.namespace import RDF, RDFS, XSD
 
 from dynamat.ontology.payload_checksum import RunInputCheck, compare_run_inputs, read_used_files
+from dynamat.ontology.run_inputs import run_tests
 
 from ..constants import DYN_NS, METHOD_PINN, METHOD_SIMPLIFIED_FIT
 
@@ -1338,7 +1339,7 @@ def _check_inputs(activity_graph, activity_uri, dataset, run_name) -> RunInputCh
     """
     recorded = read_used_files(activity_graph, activity_uri)
     current = dataset.used_files() if hasattr(dataset, "used_files") else {}
-    check = compare_run_inputs(recorded, current)
+    check = compare_run_inputs(recorded, current, run_tests(activity_graph, activity_uri))
     if check.recorded and not check.ok:
         logger.warning("%s: %s", run_name, check.summary())
     return check
