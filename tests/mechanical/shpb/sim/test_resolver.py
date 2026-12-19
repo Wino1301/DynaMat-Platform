@@ -23,6 +23,7 @@ from dynamat.mechanical.shpb.sim.material_cards import (
     MODEL_ZA_FCC,
     MaterialCardSpec,
 )
+from dynamat.ontology.payload_checksum import digest_file, write_checksum
 
 DYN = Namespace("https://dynamat.utep.edu/ontology#")
 QUDT = Namespace("http://qudt.org/schema/qudt/")
@@ -209,6 +210,65 @@ def patched_resolver(monkeypatch, tmp_path):
         lambda om, uri, **kw: _DUMMY_SPEC,
     )
     return root
+
+
+class TestSourceFile:
+    """The processed file a run reads its velocity from, and the analysis that made it."""
+
+    TEST = DYN.DYNML_A356_0001_SHPBTest
+    ANALYSIS = DYN.DYNML_A356_0001_SHPBTest_Analysis_20261219T101500
+
+    @pytest.fixture
+    def resolved(self, tmp_path):
+        from types import SimpleNamespace
+
+        folder = _make_specimen_tree(tmp_path, "DYNML-A356-0001")
+        made = folder / "processed" / "DYNML-A356-0001_SHPBTest_processed.parquet"
+        parquet = made.rename(made.with_name("DYNML_A356_0001_SHPBTest_processed.parquet"))
+        return SimpleNamespace(processed_parquet=parquet, source_test_uri=str(self.TEST))
+
+    def _record(self, path, *files):
+        record = Graph()
+        record.add((self.TEST, DYN.hasAnalysis, self.ANALYSIS))
+        for file in files:
+            node = DYN[file.name.replace(".", "_")]
+            record.add((node, DYN.hasFileName, Literal(file.name)))
+            write_checksum(record, node, digest_file(file))
+        record.serialize(path.parents[1] / "DYNML_A356_0001_SHPBTest.ttl", format="turtle")
+
+    def test_recorded_file(self, resolved):
+        path = resolved.processed_parquet
+        self._record(path, path)
+        digest = digest_file(path)
+        name = f"DYNML_A356_0001_SHPBTest_processed_parquet_{digest[:8]}"
+        assert R.source_file(resolved) == ({str(DYN[name]): digest}, str(self.ANALYSIS))
+
+    def test_rebuilt_parquet_is_of_the_same_analysis(self, resolved):
+        import pandas as pd
+
+        path = resolved.processed_parquet
+        frame = pd.read_parquet(path)
+        frame.to_csv(path.with_suffix(".csv"), index=False, float_format="%.6e")
+        self._record(path, path, path.with_suffix(".csv"))
+        before = digest_file(path)
+        frame.to_parquet(path, compression="gzip")
+        files, analysis = R.source_file(resolved)
+        assert list(files.values()) == [digest_file(path)] != [before]
+        assert analysis == str(self.ANALYSIS)
+
+    def test_changed_or_undescribed_file_names_no_analysis(self, resolved):
+        import pandas as pd
+
+        path = resolved.processed_parquet
+        assert R.source_file(resolved)[1] is None  # no record
+        self._record(path, path)
+        pd.DataFrame({"time_windowed": [0.0], "deformation_velocity": [9.0]}).to_parquet(path)
+        files, analysis = R.source_file(resolved)
+        assert list(files.values()) == [digest_file(path)] and analysis is None
+
+    def test_without_a_file_or_a_test(self, resolved):
+        resolved.source_test_uri = None
+        assert R.source_file(resolved) == ({}, None)
 
 
 class TestResolveSpecimenSimInputs:

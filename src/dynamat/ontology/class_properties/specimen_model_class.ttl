@@ -54,7 +54,7 @@ dyn:SpecimenModel rdf:type owl:Class ;
 dyn:LatticeManufacturingInstance rdf:type owl:Class ;
     rdfs:subClassOf dyn:SpecimenModel ;
     rdfs:label "Lattice Manufacturing Instance"@en ;
-    rdfs:comment "Batch-level realisation of a LatticeDesign for the printer. Carries explicit user-input geometry (specimen size, shape, cylinder radius) plus manufacturing-only ring features (outer ring band, Z-axis ring extension). Does not carry porosity — observed cast/AM porosity is recorded on the SpecimenBatchID (dyn:hasObservedPorosity) and propagated to FEA instances via prov:wasInformedBy."@en .
+    rdfs:comment "Batch-level realisation of a LatticeDesign for the printer. Carries explicit user-input geometry (specimen size, shape, cylinder radius) plus manufacturing-only ring features (outer ring band, Z-axis ring extension). Does not carry porosity — observed cast/AM porosity is recorded on the SpecimenBatchID (dyn:hasObservedPorosity) and propagated to FEA instances via prov:used."@en .
 
 dyn:MonolithicManufacturingInstance rdf:type owl:Class ;
     rdfs:subClassOf dyn:SpecimenModel ;
@@ -107,7 +107,7 @@ dyn:hasModelBatch rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasSelectorRole "detail" ;
     gui:hasSelectorRole "filter" ;
     gui:hasSelectorOrder 2 ;
-    rdfs:comment "Link to the SpecimenBatchID a Model belongs to. Written at save time so the entity-selector picker can surface the batch as a column without traversing the parent Activity's prov:wasInformedBy edge. Emitted by (1) manufacturing-Model saves and (2) batch-scoped FEA mesh-variant saves — for a batch-scoped dyn:ModelInstance this is its primary derivation back-link (the SpecimenBatchIDHasModelShape inverse: Batch hasModel -> variant; variant hasModelBatch -> Batch). NOT emitted by per-specimen FEA override saves, which instead carry dyn:wasDerivedFromSpecimen (-> dyn:isMemberOfBatch reaches the batch). ModelInstanceShape's sh:or requires exactly one of the two derivation sources. Not rendered as a form field — the batch picker in the aux panel is the user-visible surface. See [[batch-mesh-models-migration]]."@en .
+    rdfs:comment "Link to the SpecimenBatchID a Model belongs to. Written at save time so the entity-selector picker can surface the batch as a column without traversing the parent Activity's prov:used edge. Emitted by (1) manufacturing-Model saves and (2) batch-scoped FEA mesh-variant saves — for a batch-scoped dyn:ModelInstance this is its primary derivation back-link (the SpecimenBatchIDHasModelShape inverse: Batch hasModel -> variant; variant hasModelBatch -> Batch). NOT emitted by per-specimen FEA override saves, which instead carry dyn:wasDerivedFromSpecimen (-> dyn:isMemberOfBatch reaches the batch). ModelInstanceShape's sh:or requires exactly one of the two derivation sources. Not rendered as a form field — the batch picker in the aux panel is the user-visible surface. See [[batch-mesh-models-migration]]."@en .
 
 dyn:wasDerivedFromSpecimen rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SpecimenModel ;
@@ -522,5 +522,5 @@ dyn:hasBulkSeedPhase2 rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
 #################################################################
 
 # FEA instances point at the SpecimenBatchID whose measured porosity informed
-# their porosity targets via prov:wasInformedBy. Standard PROV predicate,
+# their porosity targets via prov:used. Standard PROV predicate,
 # no DynaMat alias needed. SHACL nudges authors toward setting it.

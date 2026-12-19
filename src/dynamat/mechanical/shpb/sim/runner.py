@@ -57,6 +57,7 @@ from .resolver import (
     ResolvedSimInputs,
     list_specimen_mesh_candidates,
     resolve_specimen_sim_inputs,
+    source_file,
 )
 
 if TYPE_CHECKING:
@@ -738,6 +739,7 @@ def run_specimen_simulation(
             resolved, run_dir, deck_config=cfg,
             deck_filename=f"{base}_Sim_{n:03d}.k",
         )
+        source_files, source_analysis = source_file(resolved)
     except Exception as exc:
         logger.exception("Deck assembly failed for %s", specimen_id)
         return SimRunOutcome(
@@ -795,6 +797,8 @@ def run_specimen_simulation(
         mesh_model_uri=resolved.mesh_model_uri,
         jc_card_uri=resolved.jc_card_uri,
         source_test_uri=resolved.source_test_uri,
+        source_files=source_files,
+        source_analysis_uri=source_analysis,
         status=status,
         ncpu=ncpu, memory_gb=float(memory_gb),
         run_duration_s=duration_s,

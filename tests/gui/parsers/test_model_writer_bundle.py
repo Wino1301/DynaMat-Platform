@@ -13,7 +13,7 @@ Validates:
 
 - The three-node bundle shape: one :class:`dyn:ModelGenerationActivity`,
   one Model instance, N :class:`dyn:ModelGenArtifact` files.
-- ``prov:used`` → design, ``prov:wasInformedBy`` → batch (optional),
+- ``prov:used`` → design and batch (optional),
   ``prov:generated`` → Model, ``prov:wasGeneratedBy`` back-links on
   both the Model and every file.
 - ``dyn:hasAnalysisFile`` attaches every file to the Activity.
@@ -148,12 +148,12 @@ class TestBundleShape:
 
         assert (activity, URIRef(f"{PROV}used"), URIRef(f"{DYN}GyrTest_001")) in g
         assert (activity, URIRef(f"{PROV}generated"), model) in g
-        assert (activity, URIRef(f"{PROV}wasInformedBy"), URIRef(f"{DYN}BATCH_X")) in g
+        assert (activity, URIRef(f"{PROV}used"), URIRef(f"{DYN}BATCH_X")) in g
 
     def test_batch_optional(
         self, ontology_manager, staged_files, activity_extra,
     ):
-        """Without batch_uri the wasInformedBy edge is omitted entirely."""
+        """Without batch_uri the run uses the design only."""
         activity_dir, files = staged_files
         g = _build(
             dict(
@@ -170,8 +170,7 @@ class TestBundleShape:
             ontology_manager,
         )
         activity = URIRef(f"{DYN}BATCH_X_ModelGen_001")
-        # Zero wasInformedBy triples on the activity.
-        assert list(g.objects(activity, URIRef(f"{PROV}wasInformedBy"))) == []
+        assert list(g.objects(activity, URIRef(f"{PROV}used"))) == [URIRef(f"{DYN}GyrTest_001")]
 
     def test_model_back_link(
         self, ontology_manager, staged_files, activity_extra,
@@ -270,7 +269,7 @@ class TestHasModelBatchEmission:
 
     Manufacturing flows emit a denormalised ``Model → Batch`` link so
     the entity-selector grid can surface the batch column without
-    traversing the parent Activity's ``prov:wasInformedBy``.  FEA
+    traversing the parent Activity's ``prov:used``.  FEA
     flows leave it off — the batch is reachable via the specimen's
     ``isMemberOfBatch`` edge, and an extra denormalised hop here would
     be redundant + would mint a spurious manufacturing-style link off
@@ -325,9 +324,9 @@ class TestHasModelBatchEmission:
         model = URIRef(f"{DYN}DYNML_SS316A356_0001_Model_001")
         # Zero hasModelBatch triples on the FEA model.
         assert list(g.objects(model, URIRef(f"{DYN}hasModelBatch"))) == []
-        # But wasInformedBy on the Activity still fires (separate edge).
+        # But the Activity still names it (separate edge).
         activity = URIRef(f"{DYN}DYNML_SS316A356_0001_ModelGen_001")
-        assert (activity, URIRef(f"{PROV}wasInformedBy"), URIRef(f"{DYN}BATCH_X")) in g
+        assert (activity, URIRef(f"{PROV}used"), URIRef(f"{DYN}BATCH_X")) in g
 
     def test_omitted_when_flag_true_but_batch_none(
         self, ontology_manager, staged_files, activity_extra,

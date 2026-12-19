@@ -42,7 +42,7 @@ The package is the source of truth for the PINN ontology coupling.  Direct write
 
 **Classes**:
 - `dyn:JCCalibrationActivity` — per-seed PROV-O activity.
-- `dyn:EnsembleCalibrationActivity` — ensemble-level activity with `prov:wasInformedBy` links.
+- `dyn:EnsembleCalibrationActivity` — ensemble-level activity with `prov:wasInformedBy` links to its seeds, tests and analyses.
 - `dyn:JCParameterCard` — per-seed fitted-parameters output (`is_active=False`).
 - `dyn:EnsembleParameterCard` — consensus card (`is_active=True`) with `prov:hadMember` to seed cards.
 - `dyn:PINNHyperparameterConfig` — BNode carrying 33 training hyperparameter properties.

@@ -226,11 +226,16 @@ dyn:JCCalibrationActivityShape a sh:NodeShape ;
     sh:targetClass dyn:JCCalibrationActivity ;
     rdfs:comment "Validates single-seed JC calibration activities" ;
 
+    # A run is informed by its tests (they are activities) and uses the files
+    # read from them; a run written before 2026-12-19 names a test with
+    # prov:used. Its members and its parent run do not count: the test is
+    # recognised by its name, as dynamat.ontology.run_inputs does.
     sh:property [
-        sh:path prov:used ;
-        sh:minCount 1 ;
-        sh:name "Used Tests" ;
-        sh:description "At least one test URI used as training data" ;
+        sh:path [ sh:alternativePath ( prov:wasInformedBy prov:used ) ] ;
+        sh:qualifiedValueShape [ sh:pattern "#(.+_SHPBTest|ELASTIC_SHPB_[0-9]{8}_[0-9]+)$" ] ;
+        sh:qualifiedMinCount 1 ;
+        sh:name "Tests" ;
+        sh:message "A calibration run names at least one SHPB test it rests on (prov:wasInformedBy)" ;
     ] ;
 
     sh:property [

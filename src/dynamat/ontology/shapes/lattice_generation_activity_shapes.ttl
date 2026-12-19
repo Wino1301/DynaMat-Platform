@@ -23,15 +23,15 @@
 
 dyn:ModelGenerationActivityShape a sh:NodeShape ;
     sh:targetClass dyn:ModelGenerationActivity ;
-    rdfs:comment "Validates a model-generation activity: exactly one design (prov:used) and one SpecimenModel (prov:generated), at least one emitted file (dyn:hasAnalysisFile), optionally bound to a SpecimenBatchID via prov:wasInformedBy." ;
+    rdfs:comment "Validates a model-generation activity: one design and optionally one SpecimenBatchID (prov:used), one SpecimenModel (prov:generated), at least one emitted file (dyn:hasAnalysisFile)." ;
 
     sh:property [
         sh:path prov:used ;
         sh:nodeKind sh:IRI ;
         sh:minCount 1 ;
-        sh:maxCount 1 ;
-        sh:name "Used Design" ;
-        sh:description "Exactly one GeometryDesign drives the generation run." ;
+        sh:maxCount 2 ;
+        sh:name "Used Design and Batch" ;
+        sh:description "The GeometryDesign that drives the generation run, and the SpecimenBatchID when there is one: required for manufacturing runs (set by the writer); FEA runs may attach to a batch to inherit observed porosity targets." ;
     ] ;
     sh:property [
         sh:path prov:generated ;
@@ -40,13 +40,6 @@ dyn:ModelGenerationActivityShape a sh:NodeShape ;
         sh:maxCount 1 ;
         sh:name "Generated Model" ;
         sh:description "Exactly one SpecimenModel produced per activity (one model per activity per batch — multi-model batches are out of scope)." ;
-    ] ;
-    sh:property [
-        sh:path prov:wasInformedBy ;
-        sh:nodeKind sh:IRI ;
-        sh:maxCount 1 ;
-        sh:name "Source Batch" ;
-        sh:description "Optional SpecimenBatchID link. Required for manufacturing runs (set by the writer); FEA runs may attach to a batch to inherit observed porosity targets." ;
     ] ;
     sh:property [
         sh:path dyn:hasAnalysisFile ;

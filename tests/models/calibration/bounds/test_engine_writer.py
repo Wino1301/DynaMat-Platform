@@ -305,16 +305,24 @@ class TestRoundTrip:
 
     def test_included_files_are_recorded(self, tmp_path):
         from rdflib import Graph, URIRef
+        from rdflib.namespace import PROV
 
         from dynamat.ontology.payload_checksum import read_used_files
 
         folder = self._write(tmp_path, test_manifest=[
-            {"test_uri": "http://x/T0", "included": True, "file_uri": "http://x/F0", "file_checksum": "a" * 64},
-            {"test_uri": "http://x/T1", "included": False, "file_uri": "", "file_checksum": ""},
-        ])
+            {"test_uri": "http://x/T0", "included": True, "file_uri": "http://x/F0",
+             "file_checksum": "a" * 64, "analysis_uri": "http://x/A0"},
+            {"test_uri": "http://x/T1", "included": False, "file_uri": "", "file_checksum": "",
+             "analysis_uri": ""},
+        ], predecessor_uri=f"{DYN}SS316_JCBounds")
         graph = Graph().parse(folder / "JCBOUNDS_SS316_001_derivation_activity.ttl", format="turtle")
-        activity = next(graph.subjects(URIRef("http://www.w3.org/ns/prov#used"), None))
+        activity = next(graph.subjects(PROV.used, None))
         assert read_used_files(graph, activity) == {"http://x/F0": "a" * 64}
+        # An input is used, an activity informs: the card it started from is the first.
+        assert set(graph.objects(activity, PROV.used)) == {
+            URIRef("http://x/F0"), URIRef(f"{DYN}SS316_JCBounds")}
+        assert set(graph.objects(activity, PROV.wasInformedBy)) == {
+            URIRef("http://x/T0"), URIRef("http://x/A0")}
 
     def test_corridors_are_typed(self, tmp_path):
         from rdflib import Graph, Namespace

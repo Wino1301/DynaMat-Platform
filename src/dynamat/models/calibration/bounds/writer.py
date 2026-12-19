@@ -16,8 +16,9 @@ Serialises one bounds derivation into its folder under
   :class:`dyn:BoundsDerivationActivity`: method ``dyn:UnboundedFit``,
   window settings on a ``dyn:CalibrationConfig`` BNode,
   ``dyn:hasProposalSigmaMultiplier``, the operator (``dyn:hasUser``),
-  the creation stamps, ``prov:used`` per included test and the checksum of
-  each file read (``prov:qualifiedUsage``).
+  the creation stamps, ``prov:wasInformedBy`` per included test and
+  analysis, ``prov:used`` per file read with its checksum
+  (``prov:qualifiedUsage``) and for the card the derivation started from.
 - ``<Folder>_derivation_card.json`` — the numeric record: fitted
   theta +/- sigma (Jacobian AND bootstrap), rms, replicate settings,
   full test manifest, proposed vs authored corridors.
@@ -43,8 +44,10 @@ Ontology Terms
 - ``dyn:hasCorridorProvenanceFlag`` — per-corridor provenance markers
 - ``dyn:supersededBy`` — predecessor chaining, amended by
   :func:`mark_superseded`
-- ``prov:wasGeneratedBy`` / ``prov:used`` — card → activity, activity →
-  each included test
+- ``prov:wasGeneratedBy`` — card → activity
+- ``prov:wasInformedBy`` / ``prov:used`` — activity → each included test
+  and its analysis / each file read and the card it started from
+  (:func:`~dynamat.ontology.run_inputs.write_run_inputs`)
 - ``dyn:hasUser`` — the operator, on the activity (required by
   ``dyn:ActivityShape``)
 - ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` / ``dyn:hasAppVersion`` —
@@ -79,7 +82,7 @@ from rdflib import OWL, RDF, XSD, BNode, Graph, Literal, Namespace, URIRef
 
 from dynamat.config import Config
 from dynamat.models.constitutive import ConstitutiveModel
-from dynamat.ontology.payload_checksum import write_used_files
+from dynamat.ontology.run_inputs import write_run_inputs
 from dynamat.ontology.provenance import add_code_stamps, running_code
 
 if TYPE_CHECKING:
@@ -226,7 +229,8 @@ def write_bounds_derivation(
         Loader window settings recorded on the activity's config BNode.
     test_manifest : list or None, optional
         Manifest rows from ``CalibrationDataset.manifest_records``; each
-        becomes a ``prov:used`` link.
+        becomes a ``prov:wasInformedBy`` link, the file it was read from a
+        ``prov:used`` one.
     created_by_uri : str
         ``dyn:User`` URI of the person deriving the bounds. Required
         despite the ``None`` default (kept for keyword compatibility):
@@ -337,7 +341,7 @@ def write_bounds_derivation(
            Literal(float(sigma_multiplier), datatype=XSD.double)))
     a.add((activity_uri, PROV.generated, card_uri))
     if predecessor_uri:
-        a.add((activity_uri, PROV.wasInformedBy, URIRef(predecessor_uri)))
+        a.add((activity_uri, PROV.used, URIRef(predecessor_uri)))
     a.add((activity_uri, DYN.hasUser, creator))
     a.add((activity_uri, DYN.hasCreatedBy, creator))
     a.add((activity_uri, DYN.hasCreatedDate, created))
@@ -367,10 +371,12 @@ def write_bounds_derivation(
             a.add((cfg, DYN.hasSpecimenBatchFilter, URIRef(batch)))
         a.add((activity_uri, DYN.hasCalibrationConfig, cfg))
     used = [row for row in (test_manifest or []) if row.get("included")]
-    for row in used:
-        a.add((activity_uri, PROV.used, URIRef(row["test_uri"])))
-    write_used_files(a, activity_uri, {
-        row["file_uri"]: row["file_checksum"] for row in used if row.get("file_checksum")})
+    write_run_inputs(
+        a, activity_uri,
+        tests=[row["test_uri"] for row in used],
+        files={row["file_uri"]: row["file_checksum"] for row in used if row.get("file_checksum")},
+        analyses=[row.get("analysis_uri", "") for row in used],
+    )
     activity_path = folder / f"{folder_name}_derivation_activity.ttl"
     a.serialize(destination=str(activity_path), format="turtle")
 

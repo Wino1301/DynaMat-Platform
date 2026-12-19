@@ -9,9 +9,10 @@ the ModelGen bundle pattern in :mod:`dynamat.gui.parsers.model_writer`.
 The bundle holds three node kinds:
 
 - ``dyn:SHPBSimulationActivity`` — the run record: ``prov:used`` the FEA
-  mesh ModelInstance + the JCParameterCard + the source SHPB test;
-  ``prov:wasInformedBy`` the SpecimenBatchID; ``prov:generated`` the
-  result; ``dyn:hasSoftwareModel`` / ``hasMaterialModel`` / solver
+  mesh ModelInstance + the JCParameterCard + the processed file the
+  incident velocity was read from (+ the SpecimenBatchID);
+  ``prov:wasInformedBy`` the source SHPB test and the analysis that made
+  that file; ``prov:generated`` the result; ``dyn:hasSoftwareModel`` / ``hasMaterialModel`` / solver
   settings / status / timestamps / provenance stamps;
   ``dyn:hasAnalysisFile`` → each emitted artifact.
 - ``dyn:SHPBSimulationResult`` — the curated output (present only when the
@@ -67,6 +68,8 @@ Ontology Terms
   ``dyn:ActivityShape``).
 - ``prov:used`` / ``prov:generated`` / ``prov:wasInformedBy`` /
   ``prov:wasGeneratedBy`` / ``prov:startedAtTime`` / ``prov:endedAtTime``.
+- ``prov:qualifiedUsage`` with ``dyn:hasChecksum`` — that file as read
+  (:func:`~dynamat.ontology.run_inputs.write_run_inputs`).
 - ``dyn:hasAnalysisFile`` / ``dyn:hasFilePath`` / ``dyn:hasFileFormat`` /
   ``dyn:hasFileName`` / ``dyn:hasFileSize`` — artifact records.
 - ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` / ``dyn:hasAppVersion``.
@@ -98,6 +101,7 @@ from rdflib.namespace import RDF
 from ...code_version import CodeState
 from ...ontology.provenance import add_code_stamps
 from ...ontology.query.quantity_helpers import QUANTITY_VALUE_PATTERN
+from ...ontology.run_inputs import write_run_inputs
 from . import rdf_core
 
 if TYPE_CHECKING:
@@ -301,9 +305,15 @@ class SimRunRecord:
     jc_card_uri : str or None
         Calibrated ``dyn:JCParameterCard`` URI (``prov:used``).
     source_test_uri : str or None
-        Source SHPB test URI — incident-velocity origin (``prov:used``).
+        Source SHPB test URI — incident-velocity origin
+        (``prov:wasInformedBy``).
+    source_files : dict of str to str
+        The processed file it was read from -> its checksum as read
+        (``prov:used`` + ``prov:qualifiedUsage``).
+    source_analysis_uri : str or None
+        The analysis that made that file (``prov:wasInformedBy``).
     batch_uri : str or None
-        SpecimenBatchID that launched the campaign (``prov:wasInformedBy``).
+        SpecimenBatchID the campaign was launched for (``prov:used``).
     material_model_uri : str or None
         Material-model individual (``dyn:hasMaterialModel``).
     solver_uri : str
@@ -344,6 +354,8 @@ class SimRunRecord:
     mesh_model_uri: str
     jc_card_uri: str | None = None
     source_test_uri: str | None = None
+    source_files: dict[str, str] = field(default_factory=dict)
+    source_analysis_uri: str | None = None
     batch_uri: str | None = None
     material_model_uri: str | None = None
     solver_uri: str = _DEFAULT_SOLVER_URI
@@ -444,14 +456,19 @@ def build_sim_run_graph(
         activity_ref, RDF.type,
         rdf_core.resolve_uri("dyn:SHPBSimulationActivity", ns),
     ))
-    # prov:used inputs (mesh required; card + test when known).
+    # prov:used inputs (mesh required; card, batch and file when known),
+    # prov:wasInformedBy the test and its analysis: activities, not inputs.
     add(activity_ref, "prov:used", record.mesh_model_uri)
     if record.jc_card_uri:
         add(activity_ref, "prov:used", record.jc_card_uri)
-    if record.source_test_uri:
-        add(activity_ref, "prov:used", record.source_test_uri)
     if record.batch_uri:
-        add(activity_ref, "prov:wasInformedBy", record.batch_uri)
+        add(activity_ref, "prov:used", record.batch_uri)
+    write_run_inputs(
+        graph, activity_ref,
+        tests=[rdf_core.resolve_uri(uri, ns) for uri in [record.source_test_uri] if uri],
+        files=record.source_files,
+        analyses=[record.source_analysis_uri or ""],
+    )
 
     add(activity_ref, "dyn:hasSoftwareModel", record.solver_uri)
     if record.material_model_uri:

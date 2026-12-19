@@ -24,7 +24,8 @@ Properties:
 - `dyn:hasCorridorProvenanceFlag` — marks corridors carried over from another card
 - `dyn:hasTargetMaterial` — card → material
 - `dyn:supersededBy` — predecessor chaining
-- `prov:wasGeneratedBy` / `prov:used` — card → activity, activity → each included test
+- `prov:wasGeneratedBy` — card → activity
+- `prov:wasInformedBy` / `prov:used` — activity → each included test and its analysis / each file read and the card it started from
 - `dyn:hasSoftware` (`dyn:DynaMat_Platform`) / `dyn:hasAppCommit` / `dyn:hasUncommittedChanges` — the code the derivation ran with, on the activity only (`dynamat.ontology.provenance.add_code_stamps`, from `Config.CODE`)
 
 Patterns:

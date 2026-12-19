@@ -85,6 +85,9 @@ def _record(folder: Path, *, status="Completed", with_result=True) -> W.SimRunRe
         mesh_model_uri="dyn:DYNML_A356_0001_Model_001",
         jc_card_uri="dyn:PINN_A356_001_CalibCard",
         source_test_uri="dyn:DYNML_A356_0001_SHPBTest",
+        source_files={str(DYN.DYNML_A356_0001_SHPBTest_processed_parquet_aaaaaaaa): "a" * 64},
+        source_analysis_uri=str(DYN.DYNML_A356_0001_SHPBTest_Analysis_20261219T101500),
+        batch_uri="dyn:BATCH_A356",
         status=status,
         ncpu=24, memory_gb=80.0, run_duration_s=412.5,
         started_at="2026-06-15T10:00:00", ended_at="2026-06-15T10:06:52",
@@ -122,6 +125,24 @@ class TestBuildSimRunGraph:
         assert statuses == [Literal("Completed")]
         # plain literal: no datatype (SHACL sh:in uses plain literals)
         assert statuses[0].datatype is None
+
+    def test_inputs_are_used_activities_inform(self, ontology_manager, tmp_path):
+        from dynamat.ontology.payload_checksum import read_used_files
+
+        rec = _record(tmp_path / "f")
+        g = W.build_sim_run_graph(
+            ontology_manager, rec,
+            activity_local="DYNML-A356-0001_SimRun_001",
+            result_local="DYNML-A356-0001_SimResult_001",
+            activity_folder=tmp_path / "f",
+        )
+        act = next(g.subjects(RDF.type, DYN.SHPBSimulationActivity))
+        assert set(g.objects(act, PROV.used)) == {
+            DYN.DYNML_A356_0001_Model_001, DYN.PINN_A356_001_CalibCard, DYN.BATCH_A356,
+            DYN.DYNML_A356_0001_SHPBTest_processed_parquet_aaaaaaaa}
+        assert set(g.objects(act, PROV.wasInformedBy)) == {
+            DYN.DYNML_A356_0001_SHPBTest, DYN.DYNML_A356_0001_SHPBTest_Analysis_20261219T101500}
+        assert read_used_files(g, act) == rec.source_files
 
     def test_invalid_status_raises(self, ontology_manager, tmp_path):
         rec = _record(tmp_path / "f", status="Bogus")

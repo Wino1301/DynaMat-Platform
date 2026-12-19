@@ -79,6 +79,12 @@ from dynamat.models.constitutive import get_model
 from .material_cards import MODEL_SIMPLIFIED_JC, MaterialCardSpec
 from .ic import _TIME_COLUMN, _VELOCITY_COLUMN
 from ._rdf import DYN, parse_ttl, qv_numeric
+from dynamat.ontology.payload_checksum import (
+    SAME,
+    check_saved_file,
+    digest_file,
+    processed_file_name,
+)
 
 if TYPE_CHECKING:
     from ....ontology.manager import OntologyManager
@@ -131,7 +137,8 @@ class ResolvedSimInputs:
         Display-only — the batch runner names the calibration a specimen
         will be solved with instead of only flagging that one exists.
     source_test_uri : str or None
-        The source SHPB test URI — incident-velocity origin (``prov:used``).
+        The source SHPB test URI — incident-velocity origin
+        (``prov:wasInformedBy``; the file it is read from: :func:`source_file`).
     mesh_has_boundary_sets : bool
         Whether ``mesh_kfile`` carries the P3 boundary sets.
     material_spec : MaterialCardSpec or None
@@ -280,6 +287,41 @@ def _source_test_uri(specimen_dir: Path) -> str | None:
         if isinstance(s, URIRef) and str(s).endswith("SHPBTest"):
             return str(s)
     return None
+
+
+def source_file(resolved: "ResolvedSimInputs") -> tuple[dict[str, str], str | None]:
+    """
+    Name the processed file a run reads its incident velocity from, and its analysis.
+
+    Call it as the deck is built: the file can be replaced by a new
+    analysis while the solver runs.
+
+    Parameters
+    ----------
+    resolved : ResolvedSimInputs
+        The run's inputs.
+
+    Returns
+    -------
+    files : dict of str to str
+        The file's node -> its checksum; empty without a file or a test.
+    analysis_uri : str or None
+        The analysis that made it; ``None`` when the test's record does not
+        describe this version.
+    """
+    path, test_uri = resolved.processed_parquet, resolved.source_test_uri
+    if path is None or test_uri is None:
+        return {}, None
+    test_name = test_uri.rsplit("#", 1)[-1]
+    digest = digest_file(path)
+    files = {str(DYN[processed_file_name(test_name, path.suffix.lstrip("."), digest)]): digest}
+    record = path.parents[1] / f"{path.stem.removesuffix('_processed')}.ttl"
+    # A Parquet file rebuilt from the raw signals has other bytes than the
+    # recorded one and the same numbers: the check takes it as the same.
+    if check_saved_file(path, record) != SAME:
+        return files, None
+    analysis = parse_ttl(record).value(DYN[test_name], DYN.hasAnalysis)
+    return files, str(analysis) if analysis is not None else None
 
 
 class CardProvenance(TypedDict, total=False):

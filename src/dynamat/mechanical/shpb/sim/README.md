@@ -21,6 +21,7 @@ Runner (`gui.widgets.analysis.shpb_sim`) is the primary consumer.
 
 Classes:
 - `dyn:ModelInstance` — the FEA mesh bundle (`prov:used` on the sim activity)
+- `dyn:SHPBAnalysisActivity` — the analysis that made the processed Parquet the incident velocity is read from; the sim activity is `prov:wasInformedBy` it and its test, and `prov:used` the file (`resolver.source_file`, taken as the deck is built)
 - `dyn:JCParameterCard` / `dyn:ZAParameterCard` / `dyn:EnsembleParameterCard` / `dyn:ZAEnsembleParameterCard` — calibrated material card the spec is read from. Nothing here enumerates these classes: the card is resolved by predicate presence (`resolve_card_model`), because a hardcoded class list is how ZA ensemble cards once lost their reference strain rate
 
 Properties:

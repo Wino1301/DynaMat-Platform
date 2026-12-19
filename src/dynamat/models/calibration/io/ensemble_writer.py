@@ -52,9 +52,10 @@ Ontology Terms section) plus the ensemble-only:
   classes.
 - ``dyn:hasEnsembleSize`` (integer literal).
 - ``dyn:hasEnsembleIQR`` (double literal on each JC param QV BNode).
-- ``prov:wasInformedBy`` (ensemble activity → seed activities).
+- ``prov:wasInformedBy`` (ensemble activity → seed activities, the tests
+  and the analyses whose files were read).
 - ``prov:hadMember`` (ensemble card → seed cards).
-- ``prov:qualifiedUsage`` / ``dyn:hasChecksum`` (each processed CSV read).
+- ``prov:used`` / ``prov:qualifiedUsage`` / ``dyn:hasChecksum`` (each processed CSV read).
 
 Related Modules
 ---------------
@@ -79,7 +80,7 @@ from typing import Any
 from rdflib import OWL, RDF, XSD, Graph, Literal
 
 from dynamat.models.constitutive import JOHNSON_COOK
-from dynamat.ontology.payload_checksum import write_used_files
+from dynamat.ontology.run_inputs import write_run_inputs
 from dynamat.ontology.value_roles import DETERMINED
 from .ttl_writer import JC_PARAM_MAP, CalibrationTTLWriter  # noqa: F401  (JC_PARAM_MAP re-exported)
 
@@ -127,8 +128,8 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
             - ``card_uri`` : str — generated ensemble card URI.
             - ``material_uri`` : str.
             - ``test_uris`` : list[str].
-            - ``used_files`` : dict[str, str], optional — as in
-              :meth:`CalibrationTTLWriter.write_activity`.
+            - ``used_files`` / ``analyses`` : dict[str, str], optional —
+              as in :meth:`CalibrationTTLWriter.write_activity`.
             - ``config`` : dict — calibration config form data.
               Threaded from the wizard's
               ``state.calibration_config_form_data``; required by
@@ -197,10 +198,13 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         if "card_uri" in data:
             g.add((activity_uri, PROV.generated, self._uri(data["card_uri"])))
 
-        # PROV-O: used tests
-        for test_uri in data.get("test_uris", []):
-            g.add((activity_uri, PROV.used, self._uri(test_uri)))
-        write_used_files(g, activity_uri, data.get("used_files", {}))
+        # PROV-O: informed by the tests and their analyses, used the files
+        write_run_inputs(
+            g, activity_uri,
+            tests=[self._uri(uri) for uri in data.get("test_uris", [])],
+            files=data.get("used_files"),
+            analyses=(data.get("analyses") or {}).values(),
+        )
 
         # CalibrationConfig BNode (same structure as single-run)
         cfg = data.get("config", {})

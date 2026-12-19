@@ -14,7 +14,7 @@ Validates that:
 - ``write_ensemble_activity`` emits the documented
   ``EnsembleCalibrationActivity`` type triples + ``hasEnsembleSize``
   + ``prov:wasInformedBy`` per seed activity + ``prov:generated``
-  on the ensemble card + ``prov:used`` per test URI.
+  on the ensemble card + ``prov:wasInformedBy`` per test URI.
 - ``write_ensemble_parameter_card`` emits the documented
   ``EnsembleParameterCard`` type triples + ``forMaterial`` +
   ``isActive`` + ``prov:wasGeneratedBy`` + ``prov:hadMember`` for
@@ -162,7 +162,7 @@ class TestWriteEnsembleActivity:
         gen = list(g.objects(DYN["EnsembleAct_5"], PROV.generated))[0]
         assert str(gen).endswith("EnsembleCard_A356")
 
-    def test_test_uris_emit_as_prov_used(self, writer, tmp_path):
+    def test_test_uris_emit_as_informed_by(self, writer, tmp_path):
         out = tmp_path / "act.ttl"
         data = {"created_by": _CREATOR,
             "activity_id": "EnsembleAct_6",
@@ -175,8 +175,9 @@ class TestWriteEnsembleActivity:
         g.parse(str(out), format="turtle")
         DYN = writer._ns.DYN
         PROV = writer._ns.PROV
-        used = list(g.objects(DYN["EnsembleAct_6"], PROV.used))
-        assert len(used) == 2
+        act = DYN["EnsembleAct_6"]
+        assert set(g.objects(act, PROV.wasInformedBy)) == {DYN.T1, DYN.T2}
+        assert list(g.objects(act, PROV.used)) == []
 
     def test_start_time_required_auto_populated(self, writer, tmp_path):
         # SHACL requires prov:startedAtTime; auto-supplied when absent.

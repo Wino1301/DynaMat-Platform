@@ -2027,7 +2027,7 @@ class TestEnsembleRebuildKeepsTheRun:
         assert values["hasCreatedBy"] == values["hasUser"] == "User_Owner"
         assert "hasAppCommit" not in values
         assert {str(t).removeprefix(DYN_NS)
-                for t in graph.objects(activity, PROV.used)} == {"T1", "T2"}
+                for t in graph.objects(activity, PROV.wasInformedBy)} >= {"T1", "T2"}
         assert set(read_used_files(graph, activity).values()) == {"a" * 64}
         # The usages the writer had put there are gone, not orphaned.
         assert len(list(graph.subjects(PROV.entity))) == 2
