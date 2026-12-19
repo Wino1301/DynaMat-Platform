@@ -40,6 +40,7 @@ Related Modules
   each processed file it reads
 - :mod:`dynamat.ontology.run_inputs` -- writes a run's usages beside its
   links to the tests and their analyses
+- :mod:`dynamat.ontology.kept_analyses` -- keeps the version a run read
 - ``ontology/shapes/information_object_shapes.ttl`` -- ``dyn:ChecksumShape``
   and ``dyn:FileUsageShape``
 
@@ -59,7 +60,8 @@ Public API
 - :data:`SAME` / :data:`DIFFERS` / :data:`NOT_RECORDED` / :data:`MISSING`
 - :func:`digest_bytes` / :func:`digest_file`
 - :func:`write_checksum` / :func:`read_checksums` / :func:`compare`
-- :func:`processed_file_name` / :func:`without_version`
+- :func:`processed_file_name` / :func:`without_version` / :func:`version_of`
+- :func:`name_of_test`
 - :func:`check_file` / :func:`check_saved_file` / :func:`recorded_checksums`
 - :func:`write_used_files` / :func:`read_used_files`
 - :class:`RunInputCheck` / :func:`compare_run_inputs`
@@ -146,7 +148,32 @@ def processed_file_name(test_name: str, file_format: str, digest: str) -> str:
     str
         ``DYNML_SS316_0040_SHPBTest_processed_csv_1f0c9a3e``.
     """
-    return f"{test_name}_processed_{file_format}_{digest[:_VERSION_CHARS]}"
+    return f"{test_name}_processed_{file_format}_{version_of(digest)}"
+
+
+def version_of(digest: str) -> str:
+    """Return the part of a checksum that names a version (``1f0c9a3e``)."""
+    return digest[:_VERSION_CHARS]
+
+
+def name_of_test(file_uri: str) -> str:
+    """
+    Name the test a file node belongs to.
+
+    Parameters
+    ----------
+    file_uri : str
+        Full URI or local name of the node, with or without a version.
+
+    Returns
+    -------
+    str
+        Local name of the test node (``DYNML_SS316_0040_SHPBTest``).
+    """
+    name = without_version(file_uri).rsplit("#", 1)[-1]
+    for suffix in _FILE_NODE_SUFFIXES:
+        name = name.removesuffix(suffix)
+    return name
 
 
 def without_version(file_uri: str) -> str:
@@ -353,11 +380,8 @@ def read_used_files(graph: Graph, activity: URIRef) -> dict[str, str]:
 
 
 def _test_name(file_uri: str) -> str:
-    """Name a file node after its test: ``DYNML_SS316_0040``."""
-    name = without_version(file_uri).rsplit("#", 1)[-1]
-    for suffix in _FILE_NODE_SUFFIXES:
-        name = name.removesuffix(suffix)
-    return name.removesuffix("_SHPBTest")
+    """Name a file node after its test, for a message: ``DYNML_SS316_0040``."""
+    return name_of_test(file_uri).removesuffix("_SHPBTest")
 
 
 def shorten_names(names: Collection[str]) -> str:

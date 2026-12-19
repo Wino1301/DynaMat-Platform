@@ -587,6 +587,46 @@ class TestAnalysis:
         assert again.ok and again.wave_speed_from_catalog
         assert (again.raw_status, again.csv_status) == (PC.DIFFERS, PC.DIFFERS)
 
+    def test_a_version_a_run_read_outlives_the_next_analysis(self, om, setup_record, tmp_path, monkeypatch):
+        """Analysed, read by a saved run, analysed again with another shift."""
+        from kept_analysis_helpers import save_run
+
+        from dynamat.config import config
+        from dynamat.mechanical.shpb import regenerate as R
+        from dynamat.ontology import kept_analyses, payload_checksum as PC
+
+        monkeypatch.setattr(config, "resolve_specimen_dir", lambda _id: setup_record)
+
+        def analyse(shifts):
+            result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                           windows=STORED_WINDOWS, shifts=shifts, dry_run=False, run_search_checks=False)
+            assert result.written, _messages(result)
+            csv = setup_record / "processed" / f"{TEST_ID}_processed.csv"
+            digest = PC.digest_file(csv)
+            return DYN + PC.processed_file_name(TEST_ID, "csv", digest), digest
+
+        old, digest = analyse(STORED_SHIFTS)
+        kept, = kept_analyses.keep_run_inputs(save_run(tmp_path, {old: digest})).folders
+        stored = {path: path.read_bytes() for path in kept.rglob("*") if path.is_file()}
+        new, current = analyse(tuple(shift + 5 for shift in STORED_SHIFTS))
+        assert new != old
+
+        assert {path: path.read_bytes() for path in stored} == stored
+        graph = Graph().parse(setup_record / f"{TEST_ID}.ttl", format="turtle")
+        path = setup_record / str(graph.value(URIRef(old), URIRef(DYN + "hasFilePath")))
+        assert path.is_relative_to(kept) and PC.digest_file(path) == digest
+        test = URIRef(DYN + TEST_ID)
+        assert URIRef(old) not in set(graph.objects(test, URIRef(DYN + "hasAnalysisFile")))
+        assert URIRef(new) in set(graph.objects(test, URIRef(DYN + "hasAnalysisFile")))
+        assert len(set(graph.subjects(RDF.type, URIRef(DYN + "SHPBAnalysisActivity")))) == 2
+        # the record with its history obeys the same rules, and rebuilds the current file
+        from dynamat.ontology.input_contract import get_cached_contract
+
+        report = get_cached_contract(om).validate_graph(graph, scope_subjects={old})
+        assert report.conforms, report.violations
+        again = R.regenerate_specimen(SPECIMEN, om, specimens_dir=setup_record.parent, force=True)
+        assert again.csv_status == PC.SAME
+
     def test_alignment_output_is_not_a_choice(self, om, setup_record):
         result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
                        analysis={"alignment": {"hasTransmittedShiftValue": 1000}})

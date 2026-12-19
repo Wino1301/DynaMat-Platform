@@ -56,6 +56,8 @@ Related Modules
   ``pattern`` tags the index formatter dispatches on.
 - :mod:`dynamat.ontology.core` — supplies
   :class:`NamespaceManager` when an ontology manager is injected.
+- :mod:`dynamat.ontology.kept_analyses` — the recursive walk, which
+  leaves out the copies kept for saved runs.
 - :mod:`dynamat.ontology.query.binding_helpers` — clause + binding
   builders consumed by every query method.
 - :mod:`dynamat.ontology.manager` — primary owner of this builder.
@@ -72,6 +74,7 @@ from rdflib import Graph, Literal, Namespace, RDF, URIRef
 from rdflib.namespace import XSD
 from rdflib.plugins.sparql import prepareQuery
 
+from ..kept_analyses import record_files
 from .binding_helpers import bind_literal, bind_uri, finalize
 from .quantity_helpers import (
     BOUNDS_PATTERN,
@@ -198,8 +201,8 @@ class InstanceQueryBuilder:
         file_pattern : str, optional
             Glob pattern for TTL files.  Defaults to ``"*.ttl"``.
         recursive : bool, optional
-            When ``True``, walks the full tree under *entity_dir* with
-            :meth:`Path.rglob` — needed for nested-bundle layouts like
+            When ``True``, walks the full tree under *entity_dir*
+            (:func:`~dynamat.ontology.kept_analyses.record_files`) — needed for nested-bundle layouts like
             ``batches/{BatchID}/{BatchID}_ModelGen_{NNN}/*.ttl``.
             Defaults to ``False`` for back-compat with specimens / batches /
             designs which only need flat or one-level-nested walks.
@@ -233,10 +236,10 @@ class InstanceQueryBuilder:
 
             if recursive:
                 # Full-tree walk — needed for nested bundle layouts like
-                # batches/{BatchID}/{BatchID}_ModelGen_{NNN}/*.ttl.
-                for ttl_file in entity_dir.rglob(file_pattern):
-                    if ttl_file.is_file():
-                        _try_index(ttl_file)
+                # batches/{BatchID}/{BatchID}_ModelGen_{NNN}/*.ttl.  Kept analyses
+                # are left out: a copied test record is not a second test.
+                for ttl_file in record_files(entity_dir, file_pattern):
+                    _try_index(ttl_file)
             else:
                 # Accept both layouts:
                 #   * flat — TTLs directly under entity_dir (e.g. lattice_designs/)

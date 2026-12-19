@@ -50,7 +50,10 @@ shot); whoever analyses it is the ``dyn:hasUser`` of the analysis run.
 Each save writes a new run and points the test's ``dyn:hasAnalysis`` at
 it.  The processed files are named after their bytes
 (:func:`~dynamat.ontology.payload_checksum.processed_file_name`), so a
-calibration's link names the version it read.
+calibration's link names the version it read.  A version a saved run
+read is kept under ``analyses/``
+(:mod:`dynamat.ontology.kept_analyses`); the new record describes each of
+them, so that link still resolves.  The copies themselves are not touched.
 
 Ontology Terms
 --------------
@@ -103,6 +106,7 @@ Related Modules
   files' format, shared with the regenerator
 - :mod:`dynamat.ontology.payload_checksum` -- the checksums and the
   processed files' names
+- :mod:`dynamat.ontology.kept_analyses` -- the versions saved runs read
 - :mod:`dynamat.ontology.input_contract` -- the gate
 - :mod:`dynamat.ontology.provenance` -- the stamps
 
@@ -1562,6 +1566,7 @@ def write_test_bundle(
     """
     from dynamat.gui.parsers import InstanceWriter, rdf_core
     from dynamat.ontology.input_contract import augment_with_external_types, get_cached_contract
+    from dynamat.ontology.kept_analyses import add_kept_versions
     from dynamat.ontology.provenance import MissingUserError
     from dynamat.ontology.record_stages import SHPB_SETUP_SHAPE
 
@@ -1619,6 +1624,10 @@ def write_test_bundle(
         for s, o in list(final.subject_objects(RDF.type)):
             if not set(final.predicates(s)) - {RDF.type}:
                 final.remove((s, RDF.type, o))
+        if stage == "analysis":
+            # After the gate: each kept version passed it when it was saved,
+            # and a rule added since must not stop a new analysis.
+            add_kept_versions(final, test_node, save_dir)
         rdf_core.save_graph(final, staging_dir / f"{clean}.ttl", exact=_pulse_speed_values(final, test_node))
         files = promote_staging(staging_dir, save_dir)
         promoted = True
