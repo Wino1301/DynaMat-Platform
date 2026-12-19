@@ -31,6 +31,7 @@ Properties:
 - `dyn:hasDensity` / `dyn:hasElasticModulus` / `dyn:hasPoissonsRatio` — material properties
 - `dyn:hasOriginalHeight` / `dyn:hasOriginalCrossSection` / `dyn:hasOriginalDiameter` — specimen geometry for the reduction
 - `dyn:hasSpecimenBatchID` — links a specimen to its shared batch-level mesh
+- `dyn:hasSoftware` (`dyn:DynaMat_Platform`) / `dyn:hasAppCommit` / `dyn:hasUncommittedChanges` — the code the run was built and post-processed with, on the activity only (`dynamat.ontology.provenance.add_code_stamps`, from `Config.CODE`); written by `run_specimen_simulation` through `SimRunRecord.code`, beside the solver's `dyn:hasSoftwareModel`
 
 Patterns:
 - `qudt:QuantityValue` — every measurement read is a BNode unwrapped via `qudt:numericValue`

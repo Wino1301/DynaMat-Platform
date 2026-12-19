@@ -50,6 +50,9 @@ Ontology Terms
 - ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` / ``dyn:hasAppVersion`` —
   on the card and the activity (required by ``dyn:ProvenanceStampRequiredShape``;
   the creator is a required argument)
+- ``dyn:hasSoftware`` / ``dyn:hasAppCommit`` / ``dyn:hasUncommittedChanges`` —
+  on the activity only: the code the derivation ran with
+  (:func:`dynamat.ontology.provenance.add_code_stamps`)
 
 Related Modules
 ---------------
@@ -77,6 +80,7 @@ from rdflib import OWL, RDF, XSD, BNode, Graph, Literal, Namespace, URIRef
 from dynamat.config import Config
 from dynamat.models.constitutive import ConstitutiveModel
 from dynamat.ontology.payload_checksum import write_used_files
+from dynamat.ontology.provenance import add_code_stamps, running_code
 
 if TYPE_CHECKING:
     from .engine import UnboundedFitResult
@@ -338,6 +342,7 @@ def write_bounds_derivation(
     a.add((activity_uri, DYN.hasCreatedBy, creator))
     a.add((activity_uri, DYN.hasCreatedDate, created))
     a.add((activity_uri, DYN.hasAppVersion, app_version))
+    add_code_stamps(a, activity_uri, running_code())
     if window_settings:
         cfg = BNode()
         a.add((cfg, RDF.type, DYN.CalibrationConfig))

@@ -55,6 +55,10 @@ from dynamat.models.calibration.io.ttl_writer import (
 # Module-level constants
 # ============================================================================
 
+#: A commit for the tests that pin the code a run records.
+TEST_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+
 class TestJCParamMap:
     """JC_PARAM_MAP: 5 JC parameters with ontology metadata."""
 
@@ -1387,6 +1391,54 @@ class TestEntityMetadata:
         assert str(g.value(act, DYN.hasCreatedDate)) == "2026-09-30T09:00:00"
         assert str(g.value(act, DYN.hasAppVersion)) == Config.VERSION
         assert list(g.triples((None, DYN.hasOperator, None))) == []
+
+    @pytest.mark.parametrize("pinned, payload, expected", [
+        # A calibration computed now names the running code.
+        ("clean", {}, ("clean", None)),
+        ("edited", {}, ("edited", "true")),
+        ("none", {}, (None, None)),
+        # A rewrite passes what the stored run recorded, absence included.
+        ("clean", {"code": None}, (None, None)),
+        ("none", {"code": "stored"}, ("stored", None)),
+    ])
+    def test_activity_names_the_code_it_ran_with(
+        self, writer, tmp_path, pin_code, pinned, payload, expected,
+    ):
+        from dynamat.code_version import CodeState
+
+        stored = "fedcba9876543210fedcba9876543210fedcba98"
+        codes = {"clean": CodeState(TEST_COMMIT),
+                 "edited": CodeState(TEST_COMMIT, uncommitted=True),
+                 "none": None, "stored": CodeState(stored)}
+        commits = {"clean": TEST_COMMIT, "edited": TEST_COMMIT, "stored": stored, None: None}
+        pin_code(codes[pinned])
+        data = {"created_by": _CREATOR, "activity_id": "Code_Act",
+                "method": "PINN", "timestamp": "2026-12-17T09:00:00"}
+        data.update({k: codes[v] if isinstance(v, str) else v for k, v in payload.items()})
+        out = tmp_path / "activity.ttl"
+        writer.write_activity(data, out)
+        g = Graph().parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        act = DYN["Code_Act"]
+        commit = g.value(act, DYN.hasAppCommit)
+        flag = g.value(act, DYN.hasUncommittedChanges)
+        assert (str(commit) if commit else None) == commits[expected[0]]
+        assert (str(flag) if flag is not None else None) == expected[1]
+        assert list(g.objects(act, DYN.hasSoftware)) == [DYN.DynaMat_Platform]
+
+    def test_card_carries_no_code_stamps(self, writer, tmp_path, pin_code):
+        from dynamat.code_version import CodeState
+
+        pin_code(CodeState(TEST_COMMIT, uncommitted=True))
+        out = tmp_path / "card.ttl"
+        writer.write_parameter_card({
+            "created_by": _CREATOR, "card_id": "Code_Card",
+            "material_uri": "dyn:A356",
+        }, out)
+        g = Graph().parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        for pred in (DYN.hasAppCommit, DYN.hasUncommittedChanges, DYN.hasSoftware):
+            assert list(g.triples((None, pred, None))) == []
 
     def test_card_carries_stamps_but_no_operator(self, writer, tmp_path):
         out = tmp_path / "card.ttl"

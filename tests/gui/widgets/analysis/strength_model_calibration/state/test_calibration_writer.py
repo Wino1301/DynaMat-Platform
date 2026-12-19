@@ -1863,3 +1863,102 @@ class TestBuildJsonDataUncertaintyAudit:
         for key in ("standard_errors_curvature", "uncertainty_basis",
                     "n_clusters", "robust_correlation_matrix"):
             assert key not in data
+
+
+# ============================================================================
+# The code commit of a run that is written again without computing
+# ============================================================================
+
+class TestEnsembleRebuildKeepsTheCode:
+    """A rebuild recomputes nothing, so the ensemble activity keeps its commit.
+
+    ``rewrite_ensemble_artefacts`` writes the ensemble activity again through
+    :class:`EnsembleRunner`, whose ``code`` is otherwise the running code.
+    """
+
+    _RUN = "JCPINN_SS316_E01"
+    _STORED = "fedcba9876543210fedcba9876543210fedcba98"
+    _RUNNING = "0123456789abcdef0123456789abcdef01234567"
+
+    def _rebuild(self, tmp_path, monkeypatch, pin_code, stored_ttl):
+        from dynamat.code_version import CodeState
+        from dynamat.models.calibration.pinn.ensemble import runner as R
+        from dynamat.models.calibration.pinn.ensemble import snapshot as S
+
+        pin_code(CodeState(self._RUNNING))
+        written = {}
+
+        class Runner(R.EnsembleRunner):
+            def __init__(self, *_a, **_k):
+                self.code = R.running_code()
+
+            def _build_applicability(self):
+                return []
+
+            def _write_ensemble_outputs(self, *_a):
+                written["code"] = self.code
+
+        monkeypatch.setattr(R, "EnsembleRunner", Runner)
+        monkeypatch.setattr(R, "EnsembleConfig", lambda **_k: None)
+        monkeypatch.setattr(S, "rewrite_seed_cards", lambda *_a, **_k: [])
+        root = tmp_path / self._RUN
+        root.mkdir(parents=True)
+        if stored_ttl is not None:
+            (root / f"{self._RUN}_calibration_activity.ttl").write_text(
+                stored_ttl, encoding="utf-8")
+        state = SimpleNamespace(
+            training_result=SimpleNamespace(seed_results=[]), output_dir=root,
+            dataset=None, training_config=None, model=None,
+            calibration_config_form_data={},
+        )
+        bundle = SimpleNamespace(
+            requested_stage="final", surface_grid_data=None,
+            stage_summary=lambda: "",
+        )
+        cw.rewrite_ensemble_artefacts(
+            state, None, bundle, run_name=self._RUN, created_by=_CREATOR)
+        return written["code"]
+
+    def test_keeps_the_stored_commit(self, tmp_path, monkeypatch, pin_code):
+        from dynamat.code_version import CodeState
+
+        stored = (
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            f'dyn:{self._RUN}_Calib dyn:hasAppCommit "{self._STORED}" ;\n'
+            "    dyn:hasUncommittedChanges true .\n"
+        )
+        code = self._rebuild(tmp_path, monkeypatch, pin_code, stored)
+        assert code == CodeState(self._STORED, uncommitted=True)
+
+    def test_a_run_without_a_commit_keeps_having_none(
+        self, tmp_path, monkeypatch, pin_code,
+    ):
+        stored = (
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            f'dyn:{self._RUN}_Calib dyn:hasAppVersion "0.1.0" .\n'
+        )
+        assert self._rebuild(tmp_path, monkeypatch, pin_code, stored) is None
+
+    def test_an_unreadable_activity_records_no_commit(
+        self, tmp_path, monkeypatch, pin_code,
+    ):
+        assert self._rebuild(tmp_path, monkeypatch, pin_code, None) is None
+        assert self._rebuild(tmp_path / "b", monkeypatch, pin_code, "not turtle") is None
+
+
+class TestEnsembleRunnerCode:
+    """Every activity an ensemble training or merge writes names the running code."""
+
+    def test_payload_carries_the_runners_code(self, tmp_path, pin_code):
+        from dynamat.code_version import CodeState
+        from dynamat.models.calibration.pinn.ensemble.runner import EnsembleRunner
+
+        code = pin_code(CodeState("0123456789abcdef0123456789abcdef01234567"))
+        runner = EnsembleRunner(
+            dataset=SimpleNamespace(material_name="SS316"), config=None,
+            output_dir=tmp_path / "ens", created_by=_CREATOR,
+        )
+        assert runner.code is code
+        payload: dict = {}
+        runner._attach_entity_metadata(payload, "2026-12-17T09:00:00")
+        assert payload["code"] is code

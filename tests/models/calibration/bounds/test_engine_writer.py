@@ -452,6 +452,29 @@ class TestRoundTrip:
         assert list(act_g.objects(act, URIRef(f"{DYN}hasUser"))) == [user]
         assert list(card_g.objects(card, URIRef(f"{DYN}hasUser"))) == []
 
+    @pytest.mark.parametrize("uncommitted", [False, True])
+    def test_activity_names_the_code_it_ran_with(self, tmp_path, pin_code, uncommitted):
+        from rdflib import Graph, Literal, URIRef
+        from rdflib.namespace import XSD
+
+        from dynamat.code_version import CodeState
+
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        pin_code(CodeState(commit, uncommitted=uncommitted))
+        folder = self._write(tmp_path)
+        card_g = Graph().parse(folder / "SS316_JCBounds_001_bounds_card.ttl")
+        act_g = Graph().parse(folder / "JCBOUNDS_SS316_001_derivation_activity.ttl")
+        act = URIRef(f"{DYN}JCBOUNDS_SS316_001_Derivation")
+        # Typed xsd:string, as the shape's sh:datatype requires.
+        assert act_g.value(act, URIRef(f"{DYN}hasAppCommit")) == Literal(
+            commit, datatype=XSD.string)
+        assert list(act_g.objects(act, URIRef(f"{DYN}hasSoftware"))) == [
+            URIRef(f"{DYN}DynaMat_Platform")]
+        flag = act_g.value(act, URIRef(f"{DYN}hasUncommittedChanges"))
+        assert (flag is not None and flag.toPython()) is uncommitted
+        # The card is not a computation: no code stamps on it.
+        assert list(card_g.triples((None, URIRef(f"{DYN}hasAppCommit"), None))) == []
+
     def test_partial_corridors_rejected_before_disk(self, tmp_path):
         partial = {k: v for k, v in self.CORRIDORS.items() if k != "m"}
         result = UnboundedFitResult(params=dict(TRUE), sigma={},

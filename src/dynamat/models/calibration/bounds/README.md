@@ -25,6 +25,7 @@ Properties:
 - `dyn:hasTargetMaterial` — card → material
 - `dyn:supersededBy` — predecessor chaining
 - `prov:wasGeneratedBy` / `prov:used` — card → activity, activity → each included test
+- `dyn:hasSoftware` (`dyn:DynaMat_Platform`) / `dyn:hasAppCommit` / `dyn:hasUncommittedChanges` — the code the derivation ran with, on the activity only (`dynamat.ontology.provenance.add_code_stamps`, from `Config.CODE`)
 
 Patterns:
 - `qudt:QuantityValue` — the point-valued reference strain rate (see `rdf_core`)

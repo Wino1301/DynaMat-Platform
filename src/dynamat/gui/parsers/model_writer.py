@@ -36,7 +36,10 @@ Ontology Terms
   ``dyn:hasGenerationDuration``, ``dyn:hasUser`` (the operator), and
   the ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` /
   ``dyn:hasAppVersion`` provenance stamps, which the Model node
-  carries too).
+  carries too, and the code the generation ran with
+  (``dyn:hasSoftware`` / ``dyn:hasAppCommit`` /
+  ``dyn:hasUncommittedChanges``, activity only: every save follows a
+  generation run, an overwrite included).
 - :class:`dyn:ModelGenArtifact` (subClassOf :class:`dyn:AnalysisFile`)
   — one node per emitted file; carries ``dyn:hasFilePath`` (relative
   to the activity folder for portability), ``dyn:hasFileFormat``,
@@ -76,6 +79,7 @@ if TYPE_CHECKING:
     from dynamat.lattice_generation.monolithic.config import MonolithicConfig
     from dynamat.ontology import OntologyManager
 
+from ...ontology.provenance import code_stamps, running_code
 from . import rdf_core
 from .lattice_writer_helpers import (
     ModelGenFile,
@@ -897,6 +901,9 @@ def _activity_extra(
     }
     if operator_uri is not None:
         extra["dyn:hasUser"] = operator_uri
+    # An overwrite saves a new generation run, so it names the running code
+    # too; only the creation stamps are kept from the stored bundle.
+    extra.update(code_stamps(running_code()))
 
     is_edit = modified_by is not None
     if is_edit and preserved_created:

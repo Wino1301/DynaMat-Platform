@@ -46,6 +46,7 @@ Both TTL writers **require** an `OntologyManager` at construction (Decision 8 of
 
 **Properties** (activity and card, every writer entry-point):
 - `dyn:hasCreatedBy`, `dyn:hasCreatedDate`, `dyn:hasAppVersion`, `dyn:hasModifiedBy`, `dyn:hasModifiedDate` on both, and `dyn:hasUser` (the operator, set to the creator) on the activity.  `created_by` is required in every payload: `_write_entity_metadata` raises `ValueError` without it (review finding H8); `created_date` defaults to `timestamp` or the write moment, `app_version` to `Config.VERSION`.
+- On the activity only: `dyn:hasSoftware` (`dyn:DynaMat_Platform`), `dyn:hasAppCommit` and, for uncommitted edits, `dyn:hasUncommittedChanges true` — the code the calibration ran with.  The payload's `code` key (a `CodeState` or `None`) names it; without the key the writer takes the running code (`Config.CODE`).  A rewrite of a stored activity must pass what it read, `None` included, so a run keeps its commit, or keeps having none.
 
 **Properties** (parameter card):
 - `dyn:forMaterial`, `dyn:isActive`, `dyn:hasIdentifiabilityFlag_M`, `dyn:hasApplicabilityCondition`, `dyn:hasJCYieldStrength`, `dyn:hasHardeningConstant`, `dyn:hasJCHardeningExponent`, `dyn:hasStrainRateCoefficient`, `dyn:hasThermalSofteningCoefficient` (A/n are gray-zone JC subproperties of the shared material parents).

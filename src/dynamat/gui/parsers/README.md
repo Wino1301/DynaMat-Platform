@@ -33,6 +33,8 @@ Properties:
 - `oa:hasTarget`, `oa:hasBody`, `oa:motivatedBy` — predicates on `dqv:QualityCertificate` (DQV annotation) BNodes.
 - `dce:source`, `prov:wasGeneratedBy` — optional provenance on QV BNodes.
 
+- `dyn:hasSoftware` (`dyn:DynaMat_Platform`) / `dyn:hasAppCommit` / `dyn:hasUncommittedChanges` — the code the run ran with, on the activity only (`dynamat.ontology.provenance.add_code_stamps`, from `Config.CODE`) — on the `dyn:SHPBSimulationActivity` (`SimRunRecord.code`) and the `dyn:ModelGenerationActivity` (always the running code: an overwrite saves a new generation run)
+
 Patterns:
 - `qudt:QuantityValue` — measurement BNode emitted by `rdf_core.create_quantity_value` whenever form data contains a `{'pattern': 'quantity_value', ...}` dict.
 - `dyn:SpecifiedValue` / `dyn:MeasuredValue` / `dyn:DeterminedValue` — the value role `rdf_core.create_quantity_value` and `create_bounds_quantity_value` also type the node with (2026-12-10): Determined for a `'source'` of `"Computed"` / `"Consensus"` (whatever `'role'` the dict carries: a widget's role from a loaded value does not describe the engine's refill), else the dict's `'role'`, else the property's `dyn:hasLiteratureValueRole` for a `"Literature"` value, else its `dyn:hasValueRole`; a corridor is Specified where the property allows it.  The rule is `dynamat.ontology.value_roles.write_role`.

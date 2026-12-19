@@ -4,7 +4,8 @@ Provenance stamps on a saved record: who created it, when, with which build.
 Role
 ----
 The one implementation of the creation / modification stamps every
-saved record carries (review finding H8, 2026-09-30):
+saved record carries (review finding H8, 2026-09-30), and of the code
+stamps on a computational run.  The stamps every record carries:
 
 - ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` / ``dyn:hasAppVersion``
   on a new record;
@@ -26,7 +27,10 @@ Ontology Terms
 - ``dyn:hasCreatedBy`` / ``dyn:hasModifiedBy`` -- the ``dyn:User`` URI
 - ``dyn:hasCreatedDate`` / ``dyn:hasModifiedDate`` -- ISO 8601 timestamp
   (the writer types it per the property's range)
-- ``dyn:hasAppVersion`` -- ``dynamat.config.Config.VERSION``
+- ``dyn:hasAppVersion`` -- ``dynamat.config.Config.VERSION``, the release
+  number of the code that made the last save
+- ``dyn:hasAppCommit`` / ``dyn:hasUncommittedChanges`` / ``dyn:hasSoftware`` --
+  the code a computation ran with, on its run only (:func:`add_code_stamps`)
 - ``dyn:ProvenanceStampShape`` / ``dyn:ProvenanceStampRequiredShape`` --
   the shapes (``shapes/core_shapes.ttl``) the save gate checks them with
 
@@ -43,6 +47,17 @@ Related Modules
 
 Notes
 -----
+**The code stamps are not part of the record stamps.**  A run
+(``dyn:ComputationalActivity``) names the code its computation ran with:
+``dyn:hasSoftware dyn:DynaMat_Platform``, the git commit
+(``dyn:hasAppCommit``, all 40 characters) and, only when the program had
+uncommitted edits, ``dyn:hasUncommittedChanges true``.  They are set when
+the computation runs (:func:`running_code`) and never refreshed: a writer
+that rewrites a stored run without computing it again passes what
+:func:`read_code_stamps` read, so a run saved without a commit keeps
+having none.  Outside a git checkout no commit is known and none is
+written.
+
 **New vs edit is the caller's decision**, made from the form mode, not
 from the file on disk: a new record saved over an existing ID gets fresh
 creation stamps (commit 9468e3b3).  The caller passes ``existing=None``
@@ -68,9 +83,11 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from rdflib import Graph, URIRef
+from rdflib import Graph, Literal, URIRef
+from rdflib.namespace import XSD
 from rdflib.term import Node
 
+from dynamat.code_version import CodeState
 from dynamat.config import config
 
 logger = logging.getLogger(__name__)
@@ -83,6 +100,12 @@ HAS_MODIFIED_BY = _DYN + "hasModifiedBy"
 HAS_MODIFIED_DATE = _DYN + "hasModifiedDate"
 HAS_APP_VERSION = _DYN + "hasAppVersion"
 
+HAS_APP_COMMIT = _DYN + "hasAppCommit"
+HAS_UNCOMMITTED_CHANGES = _DYN + "hasUncommittedChanges"
+HAS_SOFTWARE = _DYN + "hasSoftware"
+#: The software individual every computation of the platform names.
+DYNAMAT_PLATFORM = _DYN + "DynaMat_Platform"
+
 #: The stamps an edit keeps from the stored record.
 CREATION_STAMPS = (HAS_CREATED_BY, HAS_CREATED_DATE)
 
@@ -90,6 +113,93 @@ CREATION_STAMPS = (HAS_CREATED_BY, HAS_CREATED_DATE)
 STAMP_PREDICATES = (
     HAS_CREATED_BY, HAS_CREATED_DATE, HAS_MODIFIED_BY, HAS_MODIFIED_DATE, HAS_APP_VERSION,
 )
+
+
+def running_code() -> CodeState | None:
+    """
+    The code this process runs, as read at launch (``config.CODE``).
+
+    Returns
+    -------
+    CodeState or None
+        ``None`` outside a git checkout.
+    """
+    return config.CODE
+
+
+def code_stamps(code: CodeState | None) -> dict[str, Any]:
+    """
+    The code stamps of a run, as form data.
+
+    Parameters
+    ----------
+    code : CodeState or None
+        :func:`running_code` for a computation made now; for a stored run
+        written again without computing, what :func:`read_code_stamps`
+        read from it.
+
+    Returns
+    -------
+    dict of str to Any
+        Full predicate URI -> value: always ``dyn:hasSoftware``; the
+        commit when *code* is known; ``dyn:hasUncommittedChanges`` only as
+        ``True``.
+    """
+    stamps: dict[str, Any] = {HAS_SOFTWARE: DYNAMAT_PLATFORM}
+    if code is not None:
+        stamps[HAS_APP_COMMIT] = code.commit
+        if code.uncommitted:
+            stamps[HAS_UNCOMMITTED_CHANGES] = True
+    return stamps
+
+
+def add_code_stamps(graph: Graph, activity: Node, code: CodeState | None) -> None:
+    """
+    Add a run's code stamps to *graph* (see :func:`code_stamps`).
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Graph being written.
+    activity : rdflib.term.Node
+        The run node.
+    code : CodeState or None
+        The code its computation ran with.
+    """
+    for predicate, value in code_stamps(code).items():
+        if predicate == HAS_SOFTWARE:
+            obj: Node = URIRef(value)
+        elif isinstance(value, bool):
+            obj = Literal(value, datatype=XSD.boolean)
+        else:
+            obj = Literal(value, datatype=XSD.string)
+        graph.add((activity, URIRef(predicate), obj))
+
+
+def read_code_stamps(graph: Graph, activity: Node) -> CodeState | None:
+    """
+    Read the code a stored run ran with.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Graph holding the run (its TTL file, parsed).
+    activity : rdflib.term.Node
+        The run node.
+
+    Returns
+    -------
+    CodeState or None
+        ``None`` when the run records no commit.
+    """
+    commit = graph.value(activity, URIRef(HAS_APP_COMMIT))
+    if commit is None:
+        return None
+    flag = graph.value(activity, URIRef(HAS_UNCOMMITTED_CHANGES))
+    return CodeState(
+        commit=str(commit),
+        uncommitted=flag is not None and flag.toPython() is True,
+    )
 
 
 class MissingUserError(ValueError):

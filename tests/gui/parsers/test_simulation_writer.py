@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from rdflib import Graph, Literal, Namespace, URIRef
-from rdflib.namespace import RDF
+from rdflib.namespace import RDF, XSD
 
 from dynamat.gui.parsers import simulation_writer as W
 
@@ -168,6 +168,32 @@ class TestBuildSimRunGraph:
         act = next(g.subjects(RDF.type, DYN.SHPBSimulationActivity))
         for pred in (DYN.hasCreatedBy, DYN.hasCreatedDate, DYN.hasAppVersion):
             assert len(list(g.objects(act, pred))) == 1, pred
+
+    @pytest.mark.parametrize("uncommitted", [False, True, None])
+    def test_activity_names_the_code_it_ran_with(
+        self, ontology_manager, tmp_path, uncommitted,
+    ):
+        from dataclasses import replace
+
+        from dynamat.code_version import CodeState
+
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        code = None if uncommitted is None else CodeState(commit, uncommitted)
+        rec = replace(_record(tmp_path / "f"), code=code)
+        g = W.build_sim_run_graph(
+            ontology_manager, rec,
+            activity_local="DYNML-A356-0001_SimRun_001",
+            result_local="DYNML-A356-0001_SimResult_001",
+            activity_folder=tmp_path / "f",
+        )
+        act = next(g.subjects(RDF.type, DYN.SHPBSimulationActivity))
+        # DynaMat built the run, LS-DYNA solved it.
+        assert list(g.objects(act, DYN.hasSoftware)) == [DYN.DynaMat_Platform]
+        assert len(list(g.objects(act, DYN.hasSoftwareModel))) == 1
+        expected = [] if code is None else [Literal(commit, datatype=XSD.string)]
+        assert list(g.objects(act, DYN.hasAppCommit)) == expected
+        expected = [Literal(True)] if uncommitted else []
+        assert list(g.objects(act, DYN.hasUncommittedChanges)) == expected
 
     def test_no_specimen_link_in_bundle(self, ontology_manager, tmp_path):
         # The specimen → activity back-link now lives on the specimen TTL

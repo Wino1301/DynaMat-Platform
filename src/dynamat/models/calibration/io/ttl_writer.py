@@ -89,6 +89,9 @@ Writes:
   the card, and ``dyn:hasUser`` (the operator) on the activity
   (:meth:`CalibrationTTLWriter._write_entity_metadata`). The creator is
   required: a payload without ``created_by`` raises ``ValueError``.
+- ``dyn:hasSoftware`` / ``dyn:hasAppCommit`` / ``dyn:hasUncommittedChanges``
+  on the activity only: the code the calibration ran with
+  (:func:`dynamat.ontology.provenance.add_code_stamps`).
 
 Related Modules
 ---------------
@@ -150,6 +153,7 @@ from dynamat.gui.parsers.rdf_core import (
 )
 from dynamat.models.constitutive import JOHNSON_COOK, ConstitutiveModel
 from dynamat.ontology.payload_checksum import write_used_files
+from dynamat.ontology.provenance import add_code_stamps, running_code
 from dynamat.ontology.query.binding_helpers import bind_literal, bind_uri, finalize
 from dynamat.ontology.value_roles import DETERMINED, SPECIFIED
 
@@ -1202,9 +1206,15 @@ class CalibrationTTLWriter:
               defaults to the created date.
             - ``app_version`` (str) — ``hasAppVersion``; defaults to
               :data:`dynamat.config.Config.VERSION`.
+            - ``code`` (:class:`~dynamat.code_version.CodeState` or
+              None) — activity only: the code the calibration ran with.
+              Absent: the running code, for a calibration computed now.
+              A rewrite of a stored activity passes what it read,
+              ``None`` included, so a run keeps the commit it was
+              computed with, or keeps having none.
         is_activity : bool, optional
             ``True`` for an activity node, which also gets
-            ``dyn:hasUser``. Default ``False`` (card).
+            ``dyn:hasUser`` and the code stamps. Default ``False`` (card).
 
         Raises
         ------
@@ -1230,6 +1240,10 @@ class CalibrationTTLWriter:
         graph.add((subject_uri, DYN.hasCreatedBy, creator))
         if is_activity:
             graph.add((subject_uri, DYN.hasUser, creator))
+            add_code_stamps(
+                graph, subject_uri,
+                data["code"] if "code" in data else running_code(),
+            )
 
         created_date = (
             data.get("created_date")

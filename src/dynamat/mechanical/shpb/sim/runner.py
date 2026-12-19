@@ -700,6 +700,7 @@ def run_specimen_simulation(
         If ``operator_uri`` is empty and the specimen is sim-ready.
     """
     from dynamat.config import config
+    from dynamat.ontology.provenance import running_code
     from .deck_config import SimDeckConfig
     from ....gui.parsers.simulation_writer import (
         SimArtifact, SimRunRecord, next_simrun_number, simrun_local_name,
@@ -803,6 +804,7 @@ def run_specimen_simulation(
         created_by_uri=operator_uri,
         created_date=ended.isoformat(),
         app_version=app_version,
+        code=running_code(),
         artifacts=artifacts,
     )
     write_result = write_sim_run_bundle(

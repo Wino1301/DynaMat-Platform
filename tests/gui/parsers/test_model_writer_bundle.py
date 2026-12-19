@@ -224,6 +224,11 @@ class TestBundleShape:
         for local in ("hasCreatedBy", "hasCreatedDate", "hasAppVersion"):
             pred = URIRef(f"{DYN}{local}")
             assert list(g.objects(model, pred)) == list(g.objects(activity, pred)) != []
+        # The code stamps name a computation: the Activity only.
+        assert list(g.objects(activity, URIRef(f"{DYN}hasSoftware"))) == [
+            URIRef(f"{DYN}DynaMat_Platform")]
+        for local in ("hasSoftware", "hasAppCommit", "hasUncommittedChanges"):
+            assert list(g.objects(model, URIRef(f"{DYN}{local}"))) == []
         # The operator stays on the Activity only.
         assert list(g.objects(activity, URIRef(f"{DYN}hasUser"))) == [
             URIRef(f"{DYN}User_TestUser")
@@ -636,6 +641,27 @@ class TestActivityExtraStamps:
         assert "dyn:hasCreatedDate" in extra
         # hasCreatedDate defaults to end_time when no created_at supplied.
         assert extra["dyn:hasCreatedDate"] == end.isoformat()
+
+    @pytest.mark.parametrize("modified_by", [None, "dyn:User_Y"])
+    def test_names_the_running_code_also_on_an_overwrite(self, pin_code, modified_by):
+        # An overwrite saves a new generation run: its code is the running one.
+        from dynamat.code_version import CodeState
+        from dynamat.ontology.provenance import (
+            DYNAMAT_PLATFORM, HAS_APP_COMMIT, HAS_SOFTWARE, HAS_UNCOMMITTED_CHANGES,
+        )
+
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        pin_code(CodeState(commit, uncommitted=True))
+        start = datetime(2026, 5, 24, 12, 0, 0, tzinfo=timezone.utc)
+        end = datetime(2026, 5, 24, 12, 0, 5, tzinfo=timezone.utc)
+        extra = _activity_extra(
+            start_time=start, end_time=end, operator_uri="dyn:User_X",
+            max_workers=1, modified_by=modified_by,
+            preserved_created={"dyn:hasAppVersion": "0.0.9"},
+        )
+        assert extra[HAS_SOFTWARE] == DYNAMAT_PLATFORM
+        assert extra[HAS_APP_COMMIT] == commit
+        assert extra[HAS_UNCOMMITTED_CHANGES] is True
 
     def test_stamps_omit_user_when_operator_none(self):
         start = datetime(2026, 5, 24, 12, 0, 0, tzinfo=timezone.utc)

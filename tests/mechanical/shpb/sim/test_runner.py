@@ -325,6 +325,7 @@ class TestRunOperatorAndVersion:
         )
         rec = captured["record"]
         assert rec.app_version == Config.VERSION
+        assert rec.code == Config.CODE  # the code the run is built with
         assert rec.operator_uri == "dyn:User_Test"
         assert rec.created_by_uri == "dyn:User_Test"
 

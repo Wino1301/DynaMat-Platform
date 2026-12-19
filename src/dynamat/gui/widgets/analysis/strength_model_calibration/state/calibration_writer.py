@@ -91,6 +91,7 @@ from dynamat.ontology.core.namespace_manager import (
 )
 
 if TYPE_CHECKING:
+    from dynamat.code_version import CodeState
     from dynamat.ontology import OntologyManager
 
     from .calibration_state import CalibrationState
@@ -688,6 +689,12 @@ def rewrite_ensemble_artefacts(
         created_by=created_by,
         run_name=effective_run_name,
     )
+    # Nothing is computed again: the ensemble activity keeps the code it
+    # was computed with (the seed activities are only edited in place).
+    runner.code = _read_code_from_ttl(root / (
+        "calibration_activity.ttl" if staged
+        else f"{run_name}_calibration_activity.ttl"
+    ))
 
     # 1. Per-seed cards — identity comes from the seed results, whose
     # card / activity IDs already match the on-disk URIs (the loader
@@ -744,6 +751,26 @@ def _read_is_active_from_ttl(ttl_path: Path) -> bool | None:
     ):
         return bool(o.toPython())
     return None
+
+
+def _read_code_from_ttl(ttl_path: Path) -> "CodeState | None":
+    """The code the run in ``ttl_path`` was computed with, or ``None``.
+
+    ``None`` also when the file is absent or unparseable: a rewrite then
+    records no commit rather than claim the running one.
+    """
+    from rdflib import Graph, URIRef
+
+    from dynamat.ontology.provenance import HAS_APP_COMMIT, read_code_stamps
+
+    try:
+        g = Graph()
+        g.parse(str(ttl_path), format="turtle")
+    except Exception:
+        logger.debug("Could not read the code commit from %s", ttl_path, exc_info=True)
+        return None
+    activity = next(g.subjects(URIRef(HAS_APP_COMMIT)), None)
+    return None if activity is None else read_code_stamps(g, activity)
 
 
 def finalize_calibration_export(

@@ -70,6 +70,12 @@ Ontology Terms
 - ``dyn:hasAnalysisFile`` / ``dyn:hasFilePath`` / ``dyn:hasFileFormat`` /
   ``dyn:hasFileName`` / ``dyn:hasFileSize`` — artifact records.
 - ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` / ``dyn:hasAppVersion``.
+- ``dyn:hasSoftware`` / ``dyn:hasAppCommit`` / ``dyn:hasUncommittedChanges`` —
+  on the activity only: the code the simulation ran with
+  (:func:`dynamat.ontology.provenance.add_code_stamps`).
+  ``dyn:hasSoftware dyn:DynaMat_Platform`` sits beside the solver's
+  ``dyn:hasSoftwareModel``, its sub-property: DynaMat built and
+  post-processed the run, LS-DYNA solved it.
 
 Public API
 ----------
@@ -89,6 +95,8 @@ from typing import TYPE_CHECKING, Any
 from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF
 
+from ...code_version import CodeState
+from ...ontology.provenance import add_code_stamps
 from ...ontology.query.quantity_helpers import QUANTITY_VALUE_PATTERN
 from . import rdf_core
 
@@ -322,6 +330,10 @@ class SimRunRecord:
         (:func:`~dynamat.mechanical.shpb.sim.runner.run_specimen_simulation`)
         fills them from its required ``operator_uri`` and
         ``Config.VERSION``.
+    code : CodeState or None
+        The code the run was built and post-processed with
+        (``dyn:hasAppCommit``); the runner passes the running code.
+        ``None``: no commit is recorded.
     artifacts : list of SimArtifact
         Emitted files. Activity-attached artifacts must include at least
         the deck (SHACL ``hasAnalysisFile`` minCount 1).
@@ -345,6 +357,7 @@ class SimRunRecord:
     created_by_uri: str | None = None
     created_date: str | None = None
     app_version: str | None = None
+    code: CodeState | None = None
     artifacts: list[SimArtifact] = field(default_factory=list)
 
 
@@ -471,6 +484,7 @@ def build_sim_run_graph(
         add(activity_ref, "dyn:hasCreatedDate", record.created_date)
     if record.app_version:
         add(activity_ref, "dyn:hasAppVersion", record.app_version)
+    add_code_stamps(graph, activity_ref, record.code)
 
     # The specimen → activity back-link (dyn:hasSimulation) is NOT emitted
     # here — write_sim_run_bundle appends it onto the specimen TTL via
