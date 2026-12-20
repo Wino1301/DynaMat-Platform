@@ -167,7 +167,7 @@ from rdflib import Graph
 from ....base.base_wizard_page import BaseWizardPage
 from .....sync_ui import push_saved_paths, start_background_sync
 from dynamat.ontology.input_contract import InputContract, get_cached_contract
-from dynamat.ontology.kept_analyses import kept_copies, unlinked_note
+from dynamat.ontology.kept_analyses import kept_copies, unkept_note
 from ......models.calibration.io.run_names import (
     parse_run_name, renumbered_run_name,
 )
@@ -2569,12 +2569,12 @@ class ExportPage(BaseWizardPage):
         else:
             self._claim_attempts = 0
             self._attempt_run_claim(Path(exported))
-            # A test analysed again between training and this save.
-            note = unlinked_note(Path(exported))
+            # A test analysed again between training and this save, or a copy that failed.
+            note = unkept_note(Path(exported))
             if note:
                 self._last_export_status += f". {note}"
                 self.set_status(self._last_export_status)
-                self.show_warning("Input Files Changed", note)
+                self.show_warning("Test Files Not Kept", note)
 
         # Surface non-blocking warnings / infos after a successful
         # write so the user sees them but isn't gated on them.

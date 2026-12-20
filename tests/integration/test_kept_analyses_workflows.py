@@ -154,7 +154,7 @@ class TestSavingARunAfterAReanalysis:
         assert run_tests(graph, activity) == [str(DYN[TEST])]
         assert not list(graph.triples((None, PROV.qualifiedUsage, None)))
         assert not [str(o) for o in graph.objects() if "_processed_csv_" in str(o) or "_Analysis_" in str(o)]
-        assert TEST in KA.unlinked_note(folder)
+        assert TEST in KA.unkept_note(folder)
 
     def test_simulation(self, ontology_manager, specimens, files):
         """The record still passes the save gate."""
@@ -220,8 +220,8 @@ class TestSavingARunAfterAReanalysis:
             show_warning=lambda title, text: shown.append((title, text)),
             _push_to_hub=lambda folder, _amended: pushed.append(folder))
         page.BoundsExportPage._on_write.__wrapped__(stub)
-        note = KA.unlinked_note(run)
-        assert shown == [f"Written: {run}. {note}", ("Input Files Changed", note)]
+        note = KA.unkept_note(run)
+        assert shown == [f"Written: {run}. {note}", ("Test Files Not Kept", note)]
         assert pushed == [run]
 
 

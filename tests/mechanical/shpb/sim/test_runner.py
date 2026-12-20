@@ -319,7 +319,7 @@ class TestRunOperatorAndVersion:
             return SimpleNamespace(ttl_path=None)
 
         monkeypatch.setattr(W, "write_sim_run_bundle", _fake_write)
-        monkeypatch.setattr("dynamat.ontology.kept_analyses.unlinked_note",
+        monkeypatch.setattr("dynamat.ontology.kept_analyses.unkept_note",
                             lambda folder: f"replaced in {folder.name}")
         out = R.run_specimen_simulation(
             ontology_manager, "DYNML-X-0001", solve=False,

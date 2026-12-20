@@ -10,6 +10,8 @@ Validates that:
   records, the test stays, and the run says so; nothing else changes;
 - a kept copy is never touched by a later analysis, and a failed copy leaves
   no partial folder;
+- a copy waits for a program that has one of its files open, and the user is
+  told when it fails all the same;
 - a new record describes the kept versions, so a run's link to a replaced
   file resolves, while the test still names only its current file;
 - the shared walk leaves the copies out, and so do the reference index, the
@@ -24,6 +26,8 @@ Ontology Terms
 from __future__ import annotations
 
 import logging
+import sys
+import threading
 
 import pytest
 from rdflib import Graph, URIRef
@@ -112,6 +116,100 @@ class TestKeepRunInputs:
         assert KA.keep_run_inputs(save_run(tmp_path, {})) == KA.KeptInputs()
 
 
+class TestACopyThatIsRefused:
+    """Windows refuses to rename a folder while a file in it is open elsewhere."""
+
+    @pytest.fixture
+    def refuse(self, monkeypatch):
+        """Refuse the first *times* renames; returns the list of all tries."""
+        rename, tries = KA.Path.rename, []
+
+        def arrange(times):
+            def refused(path, target):
+                tries.append(path)
+                if len(tries) <= times:
+                    raise PermissionError(13, "Access is denied", str(path))
+                return rename(path, target)
+
+            monkeypatch.setattr(KA.Path, "rename", refused)
+            monkeypatch.setattr(KA, "_RENAME_PAUSE", 0.0)
+            return tries
+
+        return arrange
+
+    def test_is_tried_again(self, specimens, tmp_path, refuse):
+        files = analyse(specimens, V1)
+        tries, run = refuse(times=3), save_run(tmp_path, files)
+        folder, = KA.keep_run_inputs(run).folders
+        assert len(tries) == 4 and (folder / "processed" / CSV_NAME).read_bytes() == V1
+        assert [p.name for p in folder.parent.iterdir()] == [folder.name]
+        assert KA.unkept_note(run) == ""
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="other systems rename a folder that is in use")
+    def test_a_file_that_another_program_reads(self, specimens, tmp_path, monkeypatch):
+        files, rename, held = analyse(specimens, V1), KA._rename_when_free, []
+
+        def while_it_is_read(source, target):
+            reader = open(source / "processed" / CSV_NAME, "rb")
+            with pytest.raises(PermissionError):
+                source.rename(target)
+            held.append(source)
+            threading.Timer(0.3, reader.close).start()
+            rename(source, target)
+
+        monkeypatch.setattr(KA, "_rename_when_free", while_it_is_read)
+        folder, = KA.keep_run_inputs(save_run(tmp_path, files)).folders
+        assert held and (folder / "processed" / CSV_NAME).read_bytes() == V1
+
+    def test_the_user_is_told_when_it_stays_refused(self, specimens, tmp_path, monkeypatch, refuse, caplog):
+        files = analyse(specimens, V1) | analyse(specimens, V1, specimen_id="DYNML-SS316-0041")
+        monkeypatch.setattr(KA, "_RENAME_PATIENCE", 0.0)
+        refuse(times=1)
+        run = save_run(tmp_path, files)
+        before = run_record(run)
+        kept = KA.keep_run_inputs(run)
+        # one refused, the other kept; the run says the same as before
+        assert (len(kept.folders), kept.missing, kept.replaced) == (1, (next(iter(files)),), ())
+        assert isomorphic(run_record(run), before)
+        assert "Access is denied" in caplog.text
+        assert not list((specimens / ID / "analyses").iterdir())
+        note = KA.unkept_note(run)
+        assert note.startswith("No copy of the processed file of 1 test could be kept") and TEST in note
+        assert "0041" not in note and "changed after" not in note
+        # saving a run that read the same version makes the copy after all
+        KA.keep_run_inputs(save_run(tmp_path, files, "JCFIT_SS316_002"))
+        assert KA.unkept_note(run) == ""
+
+    def test_another_run_made_the_copy_meanwhile(self, specimens, tmp_path, monkeypatch):
+        files = analyse(specimens, V1)
+
+        def overtaken(source, target):
+            target.mkdir()
+            for path in source.iterdir():
+                path.rename(target / path.name) if path.is_file() else KA.shutil.copytree(path, target / path.name)
+            raise PermissionError(13, "Access is denied", str(source))
+
+        monkeypatch.setattr(KA, "_rename_when_free", overtaken)
+        kept = KA.keep_run_inputs(save_run(tmp_path, files))
+        assert len(kept.folders) == 1 and kept.missing == ()
+        assert list(kept.folders[0].parent.iterdir()) == list(kept.folders)
+
+    def test_both_reasons_in_one_note(self, specimens, tmp_path, monkeypatch, refuse):
+        replaced = analyse(specimens, V1)
+        analyse(specimens, V2, "2026-12-20T09:00:00")
+        current = {}
+        for n in (41, 42):
+            current |= analyse(specimens, V1, specimen_id=f"DYNML-SS316-00{n}")
+        monkeypatch.setattr(KA, "_RENAME_PATIENCE", 0.0)
+        refuse(times=2)
+        run = save_run(tmp_path, replaced | current)
+        KA.keep_run_inputs(run)
+        changed, uncopied = KA.unkept_note(run).split("No copy of ")
+        assert changed.startswith("The processed file of 1 test changed") and TEST in changed
+        assert uncopied.startswith("the processed file of 2 tests") and "0041" in uncopied and "0042" in uncopied
+        assert "links to them break" in uncopied
+
+
 class TestAVersionReplacedBeforeTheSave:
     @pytest.fixture
     def files(self, specimens):
@@ -128,8 +226,8 @@ class TestAVersionReplacedBeforeTheSave:
         activity, = set(expected.subjects(PROV.qualifiedUsage))
         expected.add((activity, PROV.wasInformedBy, DYN[TEST]))
         assert isomorphic(run_record(run), expected)
-        note = KA.unlinked_note(run)
-        assert note.startswith("The processed file of 1 test changed") and TEST in note
+        note = KA.unkept_note(run)
+        assert "No copy" not in note and note.startswith("The processed file of 1 test changed") and TEST in note
         assert "0041" not in note
 
     def test_the_members_of_an_ensemble_too(self, files, tmp_path):
@@ -137,7 +235,7 @@ class TestAVersionReplacedBeforeTheSave:
         KA.keep_run_inputs(run, members=[member])
         for folder in (run, member):
             assert not set(run_record(folder).subjects(PROV.entity, URIRef(*self.read)))
-            assert KA.unlinked_note(folder)
+            assert KA.unkept_note(folder)
 
     def test_a_run_saved_before_keeps_its_links(self, files, tmp_path):
         """Written again in place: its checksum is the evidence of what it read."""
@@ -145,23 +243,23 @@ class TestAVersionReplacedBeforeTheSave:
         path, = run.glob("*.ttl")
         before = path.read_bytes()
         assert KA.keep_run_inputs(run, saved_before=True).replaced == tuple(self.read)
-        assert path.read_bytes() == before and KA.unlinked_note(run) == ""
+        assert path.read_bytes() == before and "without a link" not in KA.unkept_note(run)
 
     def test_a_kept_version_is_not_replaced(self, specimens, tmp_path):
         files = analyse(specimens, V1)
         KA.keep_run_inputs(save_run(tmp_path, files))
         analyse(specimens, V2, "2026-12-20T09:00:00")
         run = save_run(tmp_path, files, "JCFIT_SS316_002")
-        assert KA.keep_run_inputs(run).replaced == () and KA.unlinked_note(run) == ""
+        assert KA.keep_run_inputs(run).replaced == () and KA.unkept_note(run) == ""
 
     def test_a_folder_that_cannot_be_seen_proves_nothing(self, specimens, tmp_path):
-        """A drive that is not connected: the link is kept."""
+        """A drive that is not connected: the link is kept, and the user told there is no copy."""
         files = analyse(specimens, V1)
         (specimens / ID).rename(tmp_path / "elsewhere")
         run = save_run(tmp_path, files)
         kept = KA.keep_run_inputs(run)
         assert (kept.missing, kept.replaced) == (tuple(files), ())
-        assert KA.unlinked_note(run) == ""
+        assert KA.unkept_note(run).startswith("No copy of the processed file of 1 test")
 
     def test_the_test_was_deleted(self, specimens, tmp_path):
         files = analyse(specimens, V1)

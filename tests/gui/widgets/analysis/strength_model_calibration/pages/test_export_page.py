@@ -729,7 +729,7 @@ class TestExportPushesToHub:
     def test_says_when_an_input_was_replaced(self, page, monkeypatch, tmp_path, in_place):
         """Not for a loaded run written again in place: an old one records no file at all."""
         dest, shown = tmp_path / "PINN_A356_001", []
-        monkeypatch.setattr(export_mod, "unlinked_note", lambda folder: f"replaced in {folder.name}")
+        monkeypatch.setattr(export_mod, "unkept_note", lambda folder: f"replaced in {folder.name}")
         monkeypatch.setattr(export_mod, "push_saved_paths", lambda *_a: None)
         monkeypatch.setattr(page, "_attempt_run_claim", lambda _dest: None)
         monkeypatch.setattr(page, "show_warning", lambda title, text: shown.append(text))

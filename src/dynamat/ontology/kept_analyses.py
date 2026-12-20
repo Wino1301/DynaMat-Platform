@@ -24,8 +24,12 @@ every recursive search of the data tree uses, and it does not enter
 
 A test can be analysed again between a run reading it and the run being
 saved.  Its version is gone then, and nothing can be kept: the run is
-saved without a link to that file, and still lists the test
-(:func:`unlinked_note` says so in one line).
+saved without a link to that file, and still lists the test.
+
+A copy can also fail while its version is still the current file (a full
+disk, a drive that is not connected): the run is saved with its link, which
+breaks when the test is analysed again.  :func:`unkept_note` gives the
+sentence that tells the user of either.
 
 The test's own record describes the copies (:func:`add_kept_versions`,
 called when the test is analysed again), so a run's link to a file that
@@ -59,7 +63,7 @@ Public API
 ----------
 - :data:`KEPT_DIR` / :func:`record_files`
 - :class:`KeptInputs` / :func:`keep_run_inputs` / :func:`kept_copies`
-- :func:`unlinked_note`
+- :func:`unkept_note`
 - :func:`add_kept_versions`
 """
 
@@ -69,6 +73,7 @@ import fnmatch
 import logging
 import os
 import shutil
+import time
 import uuid
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
@@ -96,6 +101,12 @@ logger = logging.getLogger(__name__)
 KEPT_DIR = "analyses"
 
 _PROCESSED_DIR = "processed"
+
+#: Seconds to keep trying to rename a new copy, and between two tries.  Windows
+#: refuses it while another program (a virus scanner, a backup) has one of the
+#: files just written open: about 1 copy in 50, for a fraction of a second.
+_RENAME_PATIENCE = 5.0
+_RENAME_PAUSE = 0.1
 
 
 # ----------------------------------------------------------------------
@@ -228,13 +239,15 @@ def keep_run_inputs(
     return KeptInputs(tuple(folders), tuple(missing), tuple(replaced))
 
 
-def unlinked_note(run_folder: Path) -> str:
+def unkept_note(run_folder: Path) -> str:
     """
-    Say which tests a run lists without a link to the file it read.
+    Say which of the versions a run read have no kept copy.
 
-    For the page that saved the run: each is a test whose file was
-    replaced before the save (:func:`keep_run_inputs`).  Not for a run
-    written before files were recorded, which has none.
+    For the page that has just saved the run.  Either the file was
+    replaced before the save, and the run lists the test without a link to
+    it, or the copy failed, and the run's link leads to the current file
+    (:func:`keep_run_inputs`).  Not for a run written before files were
+    recorded, which links to none.
 
     Parameters
     ----------
@@ -244,17 +257,30 @@ def unlinked_note(run_folder: Path) -> str:
     Returns
     -------
     str
-        One sentence or two; empty when every test has its file.
+        Two sentences per case; empty when every version has its copy.
     """
-    tests = set()
+    unlinked, uncopied = set(), set()
     for record, activity in _run_activities(run_folder):
-        linked = {name_of_test(uri) for uri in read_used_files(record, activity)}
-        tests |= {name_of_test(uri) for uri in run_tests(record, activity)} - linked
-    if not tests:
-        return ""
-    count = f"{len(tests)} test" + ("s" if len(tests) > 1 else "")
-    return (f"The processed file of {count} changed after this run read it: {shorten_names(tests)}. "
-            f"The run lists {'them' if len(tests) > 1 else 'it'} without a link to a file version.")
+        files = read_used_files(record, activity)
+        linked = {name_of_test(uri) for uri in files}
+        unlinked |= {name_of_test(uri) for uri in run_tests(record, activity)} - linked
+        uncopied |= {name_of_test(uri) for uri, digest in files.items() if not _copies_named(uri, digest)}
+    parts = []
+    if unlinked:
+        parts.append(f"The processed file of {_count(unlinked)} changed after this run read it: "
+                     f"{shorten_names(unlinked)}. The run lists {'them' if len(unlinked) > 1 else 'it'} "
+                     "without a link to a file version.")
+    if uncopied:
+        parts.append(f"No copy of the processed file of {_count(uncopied)} could be kept (the log says why): "
+                     f"{shorten_names(uncopied)}. The run's "
+                     + ("links to them break when those tests are" if len(uncopied) > 1
+                        else "link to it breaks when the test is") + " analysed again.")
+    return " ".join(parts)
+
+
+def _count(tests: Collection[str]) -> str:
+    """``1 test``, ``3 tests``."""
+    return f"{len(tests)} test" + ("s" if len(tests) > 1 else "")
 
 
 def kept_copies(run_folder: Path) -> list[Path]:
@@ -405,12 +431,34 @@ def _write_copy(target: Path, files: dict[Path, bytes]) -> None:
             path = staging / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
-        staging.rename(target)
+        _rename_when_free(staging, target)
     except OSError:
         if not target.is_dir():
             raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+
+
+def _rename_when_free(source: Path, target: Path) -> None:
+    """
+    Rename the folder *source*, waiting for a program that still has a file in it open.
+
+    Raises
+    ------
+    PermissionError
+        Still refused after ``_RENAME_PATIENCE`` seconds, or *target*
+        appeared meanwhile.
+    """
+    deadline = time.monotonic() + _RENAME_PATIENCE
+    while True:
+        try:
+            source.rename(target)
+            return
+        except PermissionError as exc:
+            if target.is_dir() or time.monotonic() >= deadline:
+                raise
+            logger.debug("%s is in use, trying again: %s", source, exc)
+            time.sleep(_RENAME_PAUSE)
 
 
 # ----------------------------------------------------------------------

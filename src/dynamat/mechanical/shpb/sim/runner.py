@@ -701,7 +701,7 @@ def run_specimen_simulation(
         If ``operator_uri`` is empty and the specimen is sim-ready.
     """
     from dynamat.config import config
-    from dynamat.ontology.kept_analyses import unlinked_note
+    from dynamat.ontology.kept_analyses import unkept_note
     from dynamat.ontology.provenance import running_code
     from .deck_config import SimDeckConfig
     from ....gui.parsers.simulation_writer import (
@@ -815,8 +815,8 @@ def run_specimen_simulation(
     write_result = write_sim_run_bundle(
         om, record, run_number=n, skip_validation=skip_validation,
     )
-    # The test analysed again while the solver ran.
-    note = unlinked_note(run_dir)
+    # The test analysed again while the solver ran, or a copy that failed.
+    note = unkept_note(run_dir)
 
     return SimRunOutcome(
         specimen_id=specimen_id, status=status, resolved=resolved,

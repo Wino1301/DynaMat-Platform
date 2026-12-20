@@ -158,7 +158,7 @@ class TestCampaignLoop:
         )
 
     def test_report_rows_say_when_an_input_was_replaced(self, worker, stubs, monkeypatch):
-        monkeypatch.setattr(cw_mod, "unlinked_note", lambda folder: f"replaced in {folder.name}")
+        monkeypatch.setattr(cw_mod, "unkept_note", lambda folder: f"replaced in {folder.name}")
         payload = worker._run_campaign()
         assert [r["detail"] for r in payload["report"]] == [
             f"replaced in JCPINN_SS316_0{seed}" for seed in (42, 43, 44)]

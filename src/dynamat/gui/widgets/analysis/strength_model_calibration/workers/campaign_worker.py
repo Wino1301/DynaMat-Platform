@@ -95,7 +95,7 @@ from typing import TYPE_CHECKING, Any
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
-from dynamat.ontology.kept_analyses import kept_copies, unlinked_note
+from dynamat.ontology.kept_analyses import kept_copies, unkept_note
 from ..constants import DYN_NS
 
 if TYPE_CHECKING:
@@ -434,7 +434,7 @@ class CampaignWorker(QThread):
                 else:
                     row = build_report_row(
                         seed, Path(destination).name, "exported",
-                        summary=summary, detail=unlinked_note(Path(destination)),
+                        summary=summary, detail=unkept_note(Path(destination)),
                     )
                     last_result = result
                     last_destination = Path(destination)

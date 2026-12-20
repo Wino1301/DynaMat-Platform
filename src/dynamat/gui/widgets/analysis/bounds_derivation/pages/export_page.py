@@ -48,7 +48,7 @@ from PyQt6.QtWidgets import (
     QCheckBox, QLabel, QPushButton, QTextEdit, QVBoxLayout,
 )
 
-from dynamat.ontology.kept_analyses import kept_copies, unlinked_note
+from dynamat.ontology.kept_analyses import kept_copies, unkept_note
 from ....base.base_wizard_page import BaseWizardPage, guarded_slot
 from .....sync_ui import push_saved_paths, start_background_sync
 
@@ -338,15 +338,15 @@ class BoundsExportPage(BaseWizardPage):
         self._write_btn.setEnabled(False)
         self._supersede_box.setEnabled(False)
         self._last_write_status = f"Written: {folder}"
-        # A test analysed again between the fit and this save.
-        note = unlinked_note(Path(folder))
+        # A test analysed again between the fit and this save, or a copy that failed.
+        note = unkept_note(Path(folder))
         if note:
             self._last_write_status += f". {note}"
         self.set_status(self._last_write_status)
         self._refresh_summary()
         self._push_to_hub(Path(folder), amended_predecessor)
         if note:
-            self.show_warning("Input Files Changed", note)
+            self.show_warning("Test Files Not Kept", note)
 
     # ------------------------------------------------------------------
     # Hub sync
