@@ -33,11 +33,11 @@ Submodules
 - :mod:`.export_control` — ``dyn:isExportControlled`` flag lookup and
   restricted-root path routing for export-controlled materials.
 - :mod:`.reference_index` — reverse-reference index over TTL trees
-  (``prov:used`` / ``prov:hadMember`` / ``dyn:usedDesign``), refreshed
-  by file mtime on every lookup; one shared instance per root set via
-  ``OntologyManager.get_reference_index``.
+  (``prov:used`` / ``prov:wasInformedBy`` / ``prov:hadMember`` /
+  ``dyn:usedDesign``), refreshed by file mtime on every lookup; one
+  shared instance per root set via ``OntologyManager.get_reference_index``.
 - :mod:`.reference_check` — block-on-referrer integrity checks for
-  delete flows (calibration ``prov:used`` tests, ensemble
+  delete flows (a calibration's tests, ensemble
   ``prov:hadMember`` seed cards, model ``dyn:usedDesign`` designs).
 """
 

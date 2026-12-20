@@ -579,6 +579,12 @@ class TestExtractQuantityValueDict:
         assert result["contributor"] == str(_CONTRIBUTOR)
         assert result["created"] == date(2026, 9, 25)
 
+    def test_a_nested_activity_is_not_read(self):
+        """A Consensus value's run is a blank node: its label names nothing outside this graph."""
+        g, b = _qv_graph(provenance=True)
+        g.set((b, URIRef("http://www.w3.org/ns/prov#wasGeneratedBy"), BNode()))
+        assert "activity" not in extract_quantity_value_dict(g, b)
+
     def test_provenance_absent_leaves_keys_out(self):
         g, b = _qv_graph()
         assert not (_PROVENANCE_KEYS & set(extract_quantity_value_dict(g, b)))

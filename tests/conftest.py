@@ -86,9 +86,12 @@ except ImportError:
 from rdflib import Graph
 from rdflib.compare import isomorphic, graph_diff, to_isomorphic
 
+from dynamat.config import Config
 from dynamat.ontology import OntologyManager
 from dynamat.ontology.qudt import QUDTManager
 
+# Read here, before any fixture points the configuration at a tmp tree.
+_REAL_DATA_ROOTS = tuple(Path(root).resolve() for root in (Config.USER_DATA_DIR, Config.RESTRICTED_DATA_DIR))
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -251,6 +254,42 @@ def assert_ttl_isomorphic_fixture():
     importable as a package (not always the case on CI without an
     ``__init__.py``)."""
     return assert_ttl_isomorphic
+
+
+@pytest.fixture(autouse=True)
+def _no_copies_in_the_real_data_tree(monkeypatch):
+    """Fail a test that would keep an analysis in the real data tree.
+
+    Saving a run copies the test files it read into their specimen's
+    folder.  A test may read real specimens and write its run to a tmp
+    folder; the copy would still land in the lab's (synced) tree.
+    """
+    from dynamat.ontology import kept_analyses
+
+    write = kept_analyses._write_copy
+
+    def guarded(target, files):
+        if any(target.resolve().is_relative_to(root) for root in _REAL_DATA_ROOTS):
+            pytest.fail(f"this test would write into the real data tree: {target}")
+        write(target, files)
+
+    monkeypatch.setattr(kept_analyses, "_write_copy", guarded)
+
+
+@pytest.fixture
+def pin_code(monkeypatch):
+    """Set the code this process runs (``Config.CODE``) for one test.
+
+    Returns the setter: ``pin_code(CodeState(...))`` or ``pin_code(None)``
+    (no git checkout); it returns what it set.
+    """
+    from dynamat.config import Config
+
+    def pin(code):
+        monkeypatch.setattr(Config, "CODE", code)
+        return code
+
+    return pin
 
 
 @pytest.fixture(scope="session")

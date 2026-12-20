@@ -26,7 +26,7 @@
 
 ###  https://dynamat.utep.edu/ontology#GaugeCalibrationCertificate
 dyn:GaugeCalibrationCertificate rdf:type owl:Class ;
-    rdfs:subClassOf dqv:QualityCertificate ;
+    rdfs:subClassOf dqv:QualityCertificate , prov:Entity ;
     rdfs:label "Gauge Calibration Certificate"@en ;
     rdfs:comment "DQV quality certificate for elastic bar-to-bar gauge calibration. Links a gauge pair to the elastic test that generated the calibration, with the Transmission Coefficient (TC) as the quality measurement."@en .
 

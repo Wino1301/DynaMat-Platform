@@ -24,7 +24,9 @@ Properties:
 - `dyn:hasCorridorProvenanceFlag` — marks corridors carried over from another card
 - `dyn:hasTargetMaterial` — card → material
 - `dyn:supersededBy` — predecessor chaining
-- `prov:wasGeneratedBy` / `prov:used` — card → activity, activity → each included test
+- `prov:wasGeneratedBy` — card → activity
+- `prov:wasInformedBy` / `prov:used` — activity → each included test and its analysis / each file read and the card it started from
+- `dyn:hasSoftware` (`dyn:DynaMat_Platform`) / `dyn:hasAppCommit` / `dyn:hasUncommittedChanges` — the code the derivation ran with, on the activity only (`dynamat.ontology.provenance.add_code_stamps`, from `Config.CODE`)
 
 Patterns:
 - `qudt:QuantityValue` — the point-valued reference strain rate (see `rdf_core`)
@@ -41,7 +43,7 @@ Functions:
 
 `writer` is imported directly rather than re-exported through `__init__`:
 - `allocate_bounds_slot(bounds_root, family, material_slug) -> tuple[str, int]` — next free `<PREFIX>BOUNDS_<MAT>_<NNN>` slot
-- `write_bounds_derivation(..., created_by_uri=...) -> Path` — write one derivation folder (card TTL + activity TTL + JSON record); `created_by_uri` is required (`ValueError` without it) and lands as `dyn:hasCreatedBy` on the card and the activity and as the activity's `dyn:hasUser`, next to `dyn:hasCreatedDate` / `dyn:hasAppVersion`
+- `write_bounds_derivation(..., created_by_uri=...) -> Path` — write one derivation folder (card TTL + activity TTL + JSON record); `created_by_uri` is required (`ValueError` without it) and lands as `dyn:hasCreatedBy` on the card and the activity and as the activity's `dyn:hasUser`, next to `dyn:hasCreatedDate` / `dyn:hasAppVersion`.  Once written, the version of each included test is kept (`dynamat.ontology.kept_analyses`); one analysed again since the fit stays listed, without its file, and the export page says so
 - `mark_superseded(card_folder, successor_uri) -> None` — amend a folder card in place with `dyn:supersededBy`
 
 ## Usage

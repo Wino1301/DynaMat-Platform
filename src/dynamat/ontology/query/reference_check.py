@@ -24,10 +24,10 @@ unchanged tree cost a stat pass.
 
 Ontology Terms
 --------------
-- ``prov:used`` — calibration *activity* → the ``dyn:SHPBCompression``
-  test individuals it trained on (and ``ModelGenerationActivity`` →
-  the design it consumed).  A test delete is blocked when any
-  calibration activity still lists it here.
+- ``prov:wasInformedBy`` / ``prov:used`` — calibration *activity* → the
+  ``dyn:SHPBCompression`` tests it rests on (runs written before
+  2026-12-19 have the second).  A test delete is blocked when any
+  calibration activity still names it by either.
 - ``prov:hadMember`` — ensemble *parameter card* → its constituent
   single-seed ``dyn:JCParameterCard`` individuals.  A single-seed run
   delete is blocked when an ensemble still lists its card here.
@@ -65,6 +65,7 @@ from .reference_index import (
     DYN_USED_DESIGN,
     PROV_HAD_MEMBER,
     PROV_USED,
+    PROV_WAS_INFORMED_BY,
     Referrer,
 )
 
@@ -84,7 +85,10 @@ def calibrations_using_tests(
     ontology_manager: "OntologyManager", test_uris: set[str]
 ) -> list[Referrer]:
     """
-    Return every calibration activity that lists one of *test_uris* via ``prov:used``.
+    Return every calibration activity that rests on one of *test_uris*.
+
+    ``prov:wasInformedBy``, or ``prov:used`` in a run written before
+    2026-12-19.
 
     Parameters
     ----------
@@ -102,9 +106,8 @@ def calibrations_using_tests(
     """
     ns = ontology_manager.namespace_manager
     targets = {ns.resolve_prefixed_uri(u) for u in test_uris if u}
-    return ontology_manager.get_reference_index(
-        config.calibration_roots()
-    ).referrers(PROV_USED, targets)
+    index = ontology_manager.get_reference_index(config.calibration_roots())
+    return index.referrers(PROV_WAS_INFORMED_BY, targets) + index.referrers(PROV_USED, targets)
 
 
 def ensembles_referencing(

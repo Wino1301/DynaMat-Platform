@@ -16,7 +16,8 @@ writers, headless producers that never signal the
 :class:`~dynamat.ontology.manager.OntologyManager` (the PINN ensemble
 runner, the classical-fit writer), and a data-repo pull from the Gitea
 hub, which writes files with no writer at all.  An unchanged tree costs
-one stat pass.
+one stat pass.  Kept analyses are not indexed: the copy of a test's
+record inside its own specimen is not a referrer.
 
 The delete guards in :mod:`.reference_check` are the consumers;
 :meth:`OntologyManager.get_reference_index` owns one shared index per
@@ -24,20 +25,24 @@ root set.
 
 Ontology Terms
 --------------
-- ``prov:used`` — calibration activity → the SHPB test individuals it
-  trained on; ``ModelGenerationActivity`` → the design it consumed.
+- ``prov:wasInformedBy`` — calibration activity → the SHPB tests it rests
+  on, and the analyses that made the files it read.
+- ``prov:used`` — calibration activity → those files, and in a run written
+  before 2026-12-19 the tests themselves; ``ModelGenerationActivity`` →
+  the design it consumed.
 - ``prov:hadMember`` — ensemble parameter card → its single-seed member
   cards.
 - ``dyn:usedDesign`` — manufacturing / FEA model instance → the
   ``dyn:LatticeDesign`` / ``dyn:MonolithicDesign`` it was built from.
 
-These three are the default indexed predicates
+These four are the default indexed predicates
 (:data:`DEFAULT_PREDICATES`); a caller may index others.
 
 Related Modules
 ---------------
 - :mod:`dynamat.ontology.query.reference_check` — the delete guards,
   which look referrers up through this index.
+- :mod:`dynamat.ontology.kept_analyses` — :func:`record_files`, the walk.
 - :mod:`dynamat.ontology.manager` — :meth:`OntologyManager.get_reference_index`,
   the shared registry keyed by resolved root tuple.
 - :mod:`dynamat.ontology.query.instance_query_builder` — the other
@@ -47,23 +52,24 @@ Related Modules
 """
 from __future__ import annotations
 
-import fnmatch
 import logging
-import os
 import stat
 import threading
 import time
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from rdflib import Graph, URIRef
+
+from ..kept_analyses import record_files
 
 logger = logging.getLogger(__name__)
 
 PROV = "http://www.w3.org/ns/prov#"
 DYN = "https://dynamat.utep.edu/ontology#"
 PROV_USED = URIRef(f"{PROV}used")
+PROV_WAS_INFORMED_BY = URIRef(f"{PROV}wasInformedBy")
 PROV_HAD_MEMBER = URIRef(f"{PROV}hadMember")
 DYN_USED_DESIGN = URIRef(f"{DYN}usedDesign")
 
@@ -71,53 +77,10 @@ DYN_USED_DESIGN = URIRef(f"{DYN}usedDesign")
 #: label reported on :attr:`Referrer.predicate`.
 DEFAULT_PREDICATES: Mapping[URIRef, str] = {
     PROV_USED: "prov:used",
+    PROV_WAS_INFORMED_BY: "prov:wasInformedBy",
     PROV_HAD_MEMBER: "prov:hadMember",
     DYN_USED_DESIGN: "dyn:usedDesign",
 }
-
-# Files indexed under each root (recursive); matched with ``fnmatch``,
-# so case-insensitively on Windows, as ``Path.rglob`` would.
-_TTL_GLOB = "*.ttl"
-
-
-def _ttl_files(root: Path) -> Iterator[Path]:
-    """
-    Yield every ``*.ttl`` file under *root*, recursively.
-
-    Same file set as ``root.rglob("*.ttl")`` but walked with
-    :func:`os.scandir`, which halves the listing cost on the real data
-    tree (~0.55 s to ~0.28 s over the ~650-file specimen + batch roots,
-    whose folders are dominated by CSV data files).  Symlinked
-    directories are not followed.  A missing or unreadable directory
-    yields nothing (logged at DEBUG).
-
-    Parameters
-    ----------
-    root : pathlib.Path
-        Directory to walk.
-
-    Yields
-    ------
-    pathlib.Path
-        Each matching file path, below *root*.
-    """
-    stack = [root]
-    while stack:
-        directory = stack.pop()
-        try:
-            entries = list(os.scandir(directory))
-        except OSError as e:
-            logger.debug(f"ReferenceIndex: cannot list {directory}: {e}")
-            continue
-        for entry in entries:
-            try:
-                is_dir = entry.is_dir(follow_symlinks=False)
-            except OSError:
-                continue
-            if is_dir:
-                stack.append(Path(entry.path))
-            elif fnmatch.fnmatch(entry.name, _TTL_GLOB):
-                yield Path(entry.path)
 
 
 @dataclass(frozen=True)
@@ -134,7 +97,7 @@ class Referrer:
         they know which run to remove first.
     predicate : str
         The linking predicate's prefixed label (``prov:used`` /
-        ``prov:hadMember`` / ``dyn:usedDesign``).
+        ``prov:wasInformedBy`` / ``prov:hadMember`` / ``dyn:usedDesign``).
     target_uri : str
         The referenced URI that blocks the delete.
     """
@@ -332,7 +295,7 @@ class ReferenceIndex:
         seen: set[Path] = set()
         parsed = failures = 0
         for root in self.roots:
-            for path in _ttl_files(root):
+            for path in record_files(root):
                 if path in seen:
                     continue  # overlapping roots
                 try:

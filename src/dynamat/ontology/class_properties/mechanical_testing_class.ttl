@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 University of Texas at El Paso
 # SPDX-License-Identifier: CC-BY-4.0
+@prefix prov: <http://www.w3.org/ns/prov#> .
 @prefix dc: <http://purl.org/dc/terms/> .
 @prefix dyn: <https://dynamat.utep.edu/ontology#> .
 @prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
@@ -25,6 +26,7 @@
 
 ###  https://dynamat.utep.edu/ontology#hasStrainGauge
 dyn:hasStrainGauge rdf:type owl:ObjectProperty ;
+                   rdfs:subPropertyOf prov:used ;
                    rdfs:domain dyn:MechanicalTest ;
                    rdfs:range dyn:StrainGauge ;
                    rdfs:comment "Strain gauge used in test"@en ;
@@ -39,6 +41,7 @@ dyn:hasStrainGauge rdf:type owl:ObjectProperty ;
 ###  https://dynamat.utep.edu/ontology#hasTestingMachine
 dyn:hasTestingMachine rdf:type owl:ObjectProperty ,
                                owl:FunctionalProperty ;
+                      rdfs:subPropertyOf prov:used ;
                       rdfs:domain dyn:QuasistaticTest ;
                       rdfs:range dyn:Equipment ;
                       rdfs:comment "Universal testing machine used"@en ;

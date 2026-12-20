@@ -57,6 +57,7 @@ from .resolver import (
     ResolvedSimInputs,
     list_specimen_mesh_candidates,
     resolve_specimen_sim_inputs,
+    source_file,
 )
 
 if TYPE_CHECKING:
@@ -401,7 +402,7 @@ def prepare_deck(
     Writes a ``*MAT``-free copy of the resolved mesh k-file, reads the
     incident-velocity IC, and assembles + exports the deck (``*INCLUDE``ing
     the stripped mesh by basename so the run folder is portable). Requires
-    a sim-ready :class:`ResolvedSimInputs` (mesh + spec + parquet present).
+    a sim-ready :class:`ResolvedSimInputs` (mesh + spec + processed CSV present).
 
     When the resolved material is deviatoric-only (Zerilli-Armstrong /
     MAT_065) the mesh copy also gets its ``*PART`` ``EOSID`` stamped, to
@@ -410,7 +411,7 @@ def prepare_deck(
     Parameters
     ----------
     resolved : ResolvedSimInputs
-        Must carry ``mesh_kfile``, ``material_spec``, ``processed_parquet``.
+        Must carry ``mesh_kfile``, ``material_spec``, ``processed_csv``.
     run_dir : pathlib.Path
         Destination folder (created if absent).
     deck_config : SimDeckConfig, optional
@@ -440,13 +441,13 @@ def prepare_deck(
         raise ValueError("resolved.mesh_kfile is None — nothing to assemble")
     if resolved.material_spec is None:
         raise ValueError("resolved.material_spec is None — no material card")
-    if resolved.processed_parquet is None:
-        raise ValueError("resolved.processed_parquet is None — no incident velocity")
+    if resolved.processed_csv is None:
+        raise ValueError("resolved.processed_csv is None — no incident velocity")
 
     run_dir = Path(run_dir)
     run_dir.mkdir(parents=True, exist_ok=True)
 
-    ic = read_incident_velocity(resolved.processed_parquet)
+    ic = read_incident_velocity(resolved.processed_csv)
 
     spec = resolved.material_spec
     if spec.mid != mid:
@@ -700,6 +701,8 @@ def run_specimen_simulation(
         If ``operator_uri`` is empty and the specimen is sim-ready.
     """
     from dynamat.config import config
+    from dynamat.ontology.kept_analyses import unlinked_note
+    from dynamat.ontology.provenance import running_code
     from .deck_config import SimDeckConfig
     from ....gui.parsers.simulation_writer import (
         SimArtifact, SimRunRecord, next_simrun_number, simrun_local_name,
@@ -737,6 +740,7 @@ def run_specimen_simulation(
             resolved, run_dir, deck_config=cfg,
             deck_filename=f"{base}_Sim_{n:03d}.k",
         )
+        source_files, source_analysis = source_file(resolved)
     except Exception as exc:
         logger.exception("Deck assembly failed for %s", specimen_id)
         return SimRunOutcome(
@@ -794,6 +798,8 @@ def run_specimen_simulation(
         mesh_model_uri=resolved.mesh_model_uri,
         jc_card_uri=resolved.jc_card_uri,
         source_test_uri=resolved.source_test_uri,
+        source_files=source_files,
+        source_analysis_uri=source_analysis,
         status=status,
         ncpu=ncpu, memory_gb=float(memory_gb),
         run_duration_s=duration_s,
@@ -803,17 +809,20 @@ def run_specimen_simulation(
         created_by_uri=operator_uri,
         created_date=ended.isoformat(),
         app_version=app_version,
+        code=running_code(),
         artifacts=artifacts,
     )
     write_result = write_sim_run_bundle(
         om, record, run_number=n, skip_validation=skip_validation,
     )
+    # The test analysed again while the solver ran.
+    note = unlinked_note(run_dir)
 
     return SimRunOutcome(
         specimen_id=specimen_id, status=status, resolved=resolved,
         run_number=n, deck_path=deck_path, csv_path=csv_path,
         ttl_path=write_result.ttl_path,
-        message=message or f"{status} (SimRun_{n:03d})",
+        message=". ".join(part for part in (message or f"{status} (SimRun_{n:03d})", note) if part),
         warnings=list(resolved.warnings),
     )
 

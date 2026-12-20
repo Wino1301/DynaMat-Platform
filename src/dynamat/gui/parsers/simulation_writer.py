@@ -9,9 +9,10 @@ the ModelGen bundle pattern in :mod:`dynamat.gui.parsers.model_writer`.
 The bundle holds three node kinds:
 
 - ``dyn:SHPBSimulationActivity`` — the run record: ``prov:used`` the FEA
-  mesh ModelInstance + the JCParameterCard + the source SHPB test;
-  ``prov:wasInformedBy`` the SpecimenBatchID; ``prov:generated`` the
-  result; ``dyn:hasSoftwareModel`` / ``hasMaterialModel`` / solver
+  mesh ModelInstance + the JCParameterCard + the processed file the
+  incident velocity was read from (+ the SpecimenBatchID);
+  ``prov:wasInformedBy`` the source SHPB test and the analysis that made
+  that file; ``prov:generated`` the result; ``dyn:hasSoftwareModel`` / ``hasMaterialModel`` / solver
   settings / status / timestamps / provenance stamps;
   ``dyn:hasAnalysisFile`` → each emitted artifact.
 - ``dyn:SHPBSimulationResult`` — the curated output (present only when the
@@ -67,9 +68,17 @@ Ontology Terms
   ``dyn:ActivityShape``).
 - ``prov:used`` / ``prov:generated`` / ``prov:wasInformedBy`` /
   ``prov:wasGeneratedBy`` / ``prov:startedAtTime`` / ``prov:endedAtTime``.
+- ``prov:qualifiedUsage`` with ``dyn:hasChecksum`` — that file as read
+  (:func:`~dynamat.ontology.run_inputs.write_run_inputs`).
 - ``dyn:hasAnalysisFile`` / ``dyn:hasFilePath`` / ``dyn:hasFileFormat`` /
   ``dyn:hasFileName`` / ``dyn:hasFileSize`` — artifact records.
 - ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` / ``dyn:hasAppVersion``.
+- ``dyn:hasSoftware`` / ``dyn:hasAppCommit`` / ``dyn:hasUncommittedChanges`` —
+  on the activity only: the code the simulation ran with
+  (:func:`dynamat.ontology.provenance.add_code_stamps`).
+  ``dyn:hasSoftware dyn:DynaMat_Platform`` sits beside the solver's
+  ``dyn:hasSoftwareModel``, its sub-property: DynaMat built and
+  post-processed the run, LS-DYNA solved it.
 
 Public API
 ----------
@@ -89,7 +98,11 @@ from typing import TYPE_CHECKING, Any
 from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import RDF
 
+from ...code_version import CodeState
+from ...ontology.kept_analyses import keep_run_inputs
+from ...ontology.provenance import add_code_stamps
 from ...ontology.query.quantity_helpers import QUANTITY_VALUE_PATTERN
+from ...ontology.run_inputs import write_run_inputs
 from . import rdf_core
 
 if TYPE_CHECKING:
@@ -293,9 +306,15 @@ class SimRunRecord:
     jc_card_uri : str or None
         Calibrated ``dyn:JCParameterCard`` URI (``prov:used``).
     source_test_uri : str or None
-        Source SHPB test URI — incident-velocity origin (``prov:used``).
+        Source SHPB test URI — incident-velocity origin
+        (``prov:wasInformedBy``).
+    source_files : dict of str to str
+        The processed file it was read from -> its checksum as read
+        (``prov:used`` + ``prov:qualifiedUsage``).
+    source_analysis_uri : str or None
+        The analysis that made that file (``prov:wasInformedBy``).
     batch_uri : str or None
-        SpecimenBatchID that launched the campaign (``prov:wasInformedBy``).
+        SpecimenBatchID the campaign was launched for (``prov:used``).
     material_model_uri : str or None
         Material-model individual (``dyn:hasMaterialModel``).
     solver_uri : str
@@ -322,6 +341,10 @@ class SimRunRecord:
         (:func:`~dynamat.mechanical.shpb.sim.runner.run_specimen_simulation`)
         fills them from its required ``operator_uri`` and
         ``Config.VERSION``.
+    code : CodeState or None
+        The code the run was built and post-processed with
+        (``dyn:hasAppCommit``); the runner passes the running code.
+        ``None``: no commit is recorded.
     artifacts : list of SimArtifact
         Emitted files. Activity-attached artifacts must include at least
         the deck (SHACL ``hasAnalysisFile`` minCount 1).
@@ -332,6 +355,8 @@ class SimRunRecord:
     mesh_model_uri: str
     jc_card_uri: str | None = None
     source_test_uri: str | None = None
+    source_files: dict[str, str] = field(default_factory=dict)
+    source_analysis_uri: str | None = None
     batch_uri: str | None = None
     material_model_uri: str | None = None
     solver_uri: str = _DEFAULT_SOLVER_URI
@@ -345,6 +370,7 @@ class SimRunRecord:
     created_by_uri: str | None = None
     created_date: str | None = None
     app_version: str | None = None
+    code: CodeState | None = None
     artifacts: list[SimArtifact] = field(default_factory=list)
 
 
@@ -431,14 +457,19 @@ def build_sim_run_graph(
         activity_ref, RDF.type,
         rdf_core.resolve_uri("dyn:SHPBSimulationActivity", ns),
     ))
-    # prov:used inputs (mesh required; card + test when known).
+    # prov:used inputs (mesh required; card, batch and file when known),
+    # prov:wasInformedBy the test and its analysis: activities, not inputs.
     add(activity_ref, "prov:used", record.mesh_model_uri)
     if record.jc_card_uri:
         add(activity_ref, "prov:used", record.jc_card_uri)
-    if record.source_test_uri:
-        add(activity_ref, "prov:used", record.source_test_uri)
     if record.batch_uri:
-        add(activity_ref, "prov:wasInformedBy", record.batch_uri)
+        add(activity_ref, "prov:used", record.batch_uri)
+    write_run_inputs(
+        graph, activity_ref,
+        tests=[rdf_core.resolve_uri(uri, ns) for uri in [record.source_test_uri] if uri],
+        files=record.source_files,
+        analyses=[record.source_analysis_uri or ""],
+    )
 
     add(activity_ref, "dyn:hasSoftwareModel", record.solver_uri)
     if record.material_model_uri:
@@ -471,6 +502,7 @@ def build_sim_run_graph(
         add(activity_ref, "dyn:hasCreatedDate", record.created_date)
     if record.app_version:
         add(activity_ref, "dyn:hasAppVersion", record.app_version)
+    add_code_stamps(graph, activity_ref, record.code)
 
     # The specimen → activity back-link (dyn:hasSimulation) is NOT emitted
     # here — write_sim_run_bundle appends it onto the specimen TTL via
@@ -624,6 +656,8 @@ def write_sim_run_bundle(
     slot, builds the bundle graph via :func:`build_sim_run_graph`,
     validates it against the platform shapes, and serializes it to
     ``{specimen}/{SpecimenID}_SimRun_NNN/{SpecimenID}_SimRun_NNN.ttl``.
+    A copy of the test file the run read is kept beside it
+    (:func:`~dynamat.ontology.kept_analyses.keep_run_inputs`).
 
     Parameters
     ----------
@@ -680,6 +714,7 @@ def write_sim_run_bundle(
     ttl_path = activity_folder / f"{activity_local}.ttl"
     rdf_core.save_graph(graph, ttl_path)
     ontology_manager.bump_disk_reload_count()
+    keep_run_inputs(activity_folder)
     logger.info("Wrote SimRun bundle to %s", ttl_path)
 
     ns = ontology_manager.namespace_manager

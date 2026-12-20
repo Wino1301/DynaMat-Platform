@@ -16,6 +16,7 @@ across a bounds or dataset mismatch.
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -310,6 +311,15 @@ class TestInputFileVersions:
             ["1 of 1 input files changed between the members' runs: "
              "they were not all trained on the same curves."] if warned else [])
 
+    @pytest.mark.parametrize("last, warned", [("b", True), ("a", False)])
+    def test_versions_by_name(self, patched_reader, last, warned):
+        """A file is named after its version since 2026-12-19; the first member predates it."""
+        files = [((self.FILE, "a" * 64),)]
+        files += [((f"{self.FILE}_{c * 8}", c * 64),) for c in ("a", last)]
+        runs = [_identity(f"JCPINN_SS316_00{i}", seed=i, used_files=f) for i, f in enumerate(files, 1)]
+        verdict = _check(patched_reader, runs)
+        assert any("1 of 1 input files changed" in w for w in verdict.warnings) is warned
+
 
 class TestUnreadableRuns:
 
@@ -342,6 +352,56 @@ class TestMergeBlockedException:
             )
         assert excinfo.value.verdict.blockers
         assert "at least 3" in str(excinfo.value)
+
+
+class TestMergedSelection:
+    """The ensemble records how its tests were chosen, as its members do."""
+
+    def test_gates_batches_and_exclusions_reach_the_writer(
+        self, patched_reader, monkeypatch, tmp_path,
+    ):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
+            _run_folder_loader as L,
+        )
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_state import (
+            CalibrationState,
+        )
+        from dynamat.models.calibration.pinn.ensemble import runner as R
+
+        runs = _trio()
+        for ident in runs:
+            patched_reader[ident.run_name] = ident
+        member = CalibrationState(
+            calibration_config_form_data={"dyn:hasStressDropFraction": 0.9},
+            quality_measurement_criteria={"dyn:CCCMetric": (">=", 0.9)},
+            quality_assessment_criteria={"dyn:Usable": True},
+            batch_uris=["dyn:BATCH_A"], excluded_test_uris=["dyn:T3"],
+        )
+        seeds = [SimpleNamespace(seed=i, label=f"s{i}", snapshot_stage="final") for i in range(3)]
+        monkeypatch.setattr(CalibrationState, "from_run_folder", lambda *_a: member)
+        monkeypatch.setattr(L, "_ctx_from_dataset", lambda _dataset: None)
+        monkeypatch.setattr(L, "_reconstruct_seed_results", lambda *_a: seeds)
+        seen = {}
+
+        class Stop(Exception):
+            pass
+
+        def runner(*_args, calibration_config, **_kwargs):
+            seen.update(calibration_config)
+            raise Stop
+
+        monkeypatch.setattr(R, "EnsembleRunner", runner)
+        with pytest.raises(Stop):
+            EM.merge_runs_into_ensemble(
+                [i.run_dir for i in runs], ontology_manager=None,
+                created_by="dyn:User_A", destination=tmp_path / "ensemble",
+            )
+        assert seen == {
+            "dyn:hasStressDropFraction": 0.9,
+            "quality_measurement_criteria": {"dyn:CCCMetric": (">=", 0.9)},
+            "quality_assessment_criteria": {"dyn:Usable": True},
+            "batch_uris": ["dyn:BATCH_A"], "excluded_test_uris": ["dyn:T3"],
+        }
 
 
 class TestRequestedStage:

@@ -70,6 +70,7 @@ import pytest
 from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtWidgets import QComboBox, QLabel, QMainWindow, QMessageBox, QWidget
 
+from dynamat.code_version import CodeState
 from dynamat.gui import main_window as mw_mod
 from dynamat.gui import view_settings
 from dynamat.config import Config
@@ -532,6 +533,39 @@ class TestGetCurrentUser:
         combo.addItem("Erwin", "dyn:User_Erwin")
         combo.setCurrentIndex(combo.count() - 1)
         assert window.get_current_user() == "dyn:User_Erwin"
+
+
+# ============================================================================
+# Code version in the status bar
+# ============================================================================
+
+class TestCodeVersion:
+
+    _COMMIT = "58d4c6e8e6558feaa9450bed1041fafa84d23c11"
+
+    @pytest.fixture
+    def version_label(self, window, pin_code):
+        """Rebuild the status bar of a window running the given code."""
+        def build(code):
+            pin_code(code)
+            window._create_status_bar()
+            return window.version_status
+        return build
+
+    def test_committed_code(self, version_label):
+        label = version_label(CodeState(self._COMMIT))
+        assert label.text() == f"Version {mw_mod.config.VERSION} \u00b7 58d4c6e8"
+        assert self._COMMIT in label.toolTip()
+
+    def test_uncommitted_edits_are_said(self, version_label):
+        label = version_label(CodeState(self._COMMIT, uncommitted=True))
+        assert "uncommitted edits" in label.text()
+        assert "cannot be recovered" in label.toolTip()
+
+    def test_no_commit_known(self, version_label):
+        label = version_label(None)
+        assert label.text() == f"Version {mw_mod.config.VERSION}"
+        assert "not known" in label.toolTip()
 
 
 # ============================================================================

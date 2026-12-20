@@ -96,7 +96,7 @@ import logging
 from decimal import Decimal
 from typing import Any
 
-from rdflib import BNode, Graph, Literal, Namespace
+from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF
 
 from dynamat.config import config
@@ -447,7 +447,9 @@ def extract_quantity_value_dict(
         ``role``, ``source``, ``activity``, ``citation``, ``contributor``
         and ``created`` each only when the BNode carries the triple
         (``role`` when it is typed with a role class; a value written
-        before roles has none, and the writer derives it on save).
+        before roles has none, and the writer derives it on save;
+        ``activity`` when it is a named one, not the
+        ``dyn:ConsensusActivity`` nested in a Consensus value).
         ``unit`` is the ``qudt:unit`` object as stored (a full URI), not
         normalised.  ``created`` is the literal's Python value (a
         :class:`datetime.date` for ``xsd:date``), or the string form of
@@ -487,8 +489,10 @@ def extract_quantity_value_dict(
     source = _first(graph, node, _DC.source)
     if source is not None:
         result['source'] = str(source)
+    # A blank activity (a Consensus value's run) has no name to hand on, and
+    # writing its label back would point the value at nothing.
     activity = _first(graph, node, _PROV.wasGeneratedBy)
-    if activity is not None:
+    if isinstance(activity, URIRef):
         result['activity'] = str(activity)
     citation = _first(graph, node, _DC.bibliographicCitation)
     if isinstance(citation, Literal):

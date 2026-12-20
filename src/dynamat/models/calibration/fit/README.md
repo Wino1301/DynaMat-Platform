@@ -20,7 +20,7 @@ The package facade is a torch-free lazy table mirroring the PINN's pattern: `PAR
 
 **None directly read or written by this package.**  All ontology coupling lives in `models.calibration.io`.  Downstream serialisation writes:
 
-- **`dyn:JCCalibrationActivity`** — PROV-O activity with `dyn:hasMethod "SimplifiedFit"`, `prov:used` test links, `prov:generated` card link.
+- **`dyn:JCCalibrationActivity`** — PROV-O activity with `dyn:hasMethod "SimplifiedFit"`, `prov:wasInformedBy` test and analysis links, `prov:used` file links, `prov:generated` card link.
 - **`dyn:JCParameterCard`** — five JC parameter `qudt:QuantityValue` BNodes (each with `qudt:standardUncertainty` from `compute_uncertainty`), `dyn:hasApplicability` bounds, six `dqv:QualityMeasurement` BNodes, `dyn:hasIdentifiabilityFlag_M`.
 - **`dyn:SimplifiedFitHyperparameterConfig`** — BNode shadowing `JCFitConfig` via `gui:hasFieldName` annotations on the 5 SimplifiedFit ontology properties (`hasOptimizerMethod`, `hasFTol`, `hasXTol`, `hasGTol`, `hasMaxFunctionEvaluations`).  Emitted when `write_outputs` is called with `fit_config=<JCFitConfig instance>`.
 

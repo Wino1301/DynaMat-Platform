@@ -44,6 +44,7 @@ dyn:PulseShift rdf:type owl:Class ;
 
 ###  https://dynamat.utep.edu/ontology#PulseDetectionParams
 dyn:PulseDetectionParams rdf:type owl:Class ;
+                         rdfs:subClassOf prov:Entity ;
                          rdfs:label "Pulse Detection Parameters"@en ;
                          rdfs:comment "Configuration parameters for PulseDetector including pulse duration, detection thresholds, polarity, search bounds, and detected window boundaries. Enables reproducible pulse detection and stores the resulting window indices."@en .
 
@@ -64,13 +65,14 @@ dyn:KTrialsValue rdf:type owl:Class ;
 
 ###  https://dynamat.utep.edu/ontology#AlignmentParams
 dyn:AlignmentParams rdf:type owl:Class ;
+                    rdfs:subClassOf prov:Entity ;
                     rdfs:label "Alignment Parameters"@en ;
                     rdfs:comment "The inputs of the pulse-alignment shift search (PulseAligner): the fitness weights, the linear-region fraction, the t = 0 threshold, the centred segment length, and the requested pass-1 search box (dyn:hasTransmittedShift / dyn:hasReflectedShift as dyn:BoundsQuantityValue corridors, with the region they came from, dyn:hasShiftSearchRegion). Inputs only since 2026-10-16: the search that ran on them is a dyn:ShiftSearchActivity (prov:used this node) and the shifts it chose sit on the test (dyn:hasTransmittedShift / dyn:hasReflectedShift qudt:QuantityValue, dyn:hasFrontIndex). Records written before then also carry the deprecated result and replay properties here (dyn:hasTransmittedShiftValue, dyn:hasTransmittedSearchMin, dyn:hasAlignmentSeed, dyn:hasShiftSource, ...); readers still read them."@en .
 
 
 ###  https://dynamat.utep.edu/ontology#ShiftSearchActivity
 dyn:ShiftSearchActivity rdf:type owl:Class ;
-                        rdfs:subClassOf dyn:Activity ;
+                        rdfs:subClassOf dyn:ComputationalActivity ;
                         rdfs:label "Shift Search Activity"@en ;
                         rdfs:comment "One run of the platform's pulse-alignment shift search (pipeline.search_shifts): the two-pass seeded differential-evolution ensemble, or one seeded search (the replay of a stored one). It used the test's dyn:AlignmentParams (prov:used) and records its method (dyn:hasShiftSearchMethod), the differential-evolution settings that are code constants (dyn:hasPopulationSize, dyn:hasAgreementTolerance, dyn:hasRunsPerPass), whether the pass-1 box was widened (dyn:isBoxWidened), its passes (dyn:hasShiftSearchPass) and the run it chose (dyn:hasChosenShiftRun). The searched shifts on the test are prov:wasGeneratedBy it. Linked from the test by dyn:hasShiftSearch. An activity, so it names its operator (dyn:hasUser, the analysis's user) and carries the creation stamps, like the test. A test whose shifts were all set by hand has none."@en .
 
@@ -103,6 +105,7 @@ dyn:ShiftSearchRegion rdf:type owl:Class ;
 
 ###  https://dynamat.utep.edu/ontology#SegmentationParams
 dyn:SegmentationParams rdf:type owl:Class ;
+                       rdfs:subClassOf prov:Entity ;
                        rdfs:label "Segmentation Parameters"@en ;
                        rdfs:comment "Configuration parameters for pulse segmentation including segment length and noise threshold ratio."@en .
 

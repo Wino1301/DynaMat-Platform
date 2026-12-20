@@ -168,7 +168,9 @@ ID, ``DYNML-SS316-0040``).  The strain gauges may be given as
 in :class:`RawInput`.
 
 **Never from the caller.**  Provenance stamps; ``dyn:hasUser`` (it is
-``user``; a different one is an error); ``dyn:hasTestID`` on a create
+``user`` on a create and the stored operator on an edit, where ``user``
+becomes the analyst of the analysis run; a different one is an error);
+``dyn:hasTestID`` on a create
 (derived from the specimen, or allocated for an elastic test; a
 different one is an error); the five pulse characteristics (derived; a
 supplied value that disagrees with the rules is an error, judged by the
@@ -547,8 +549,10 @@ def save_shpb_test(
         elastic test's ``dyn:hasTestID``): the stored conditions are
         used, the supplied ones laid over them.
     user : str
-        URI (full or ``dyn:`` CURIE) of the ``dyn:User`` saving:
-        ``dyn:hasUser`` and the provenance stamps.  Required.
+        URI (full or ``dyn:`` CURIE) of the ``dyn:User`` saving: the
+        provenance stamps, ``dyn:hasUser`` of the analysis run, and
+        ``dyn:hasUser`` of a new test (an edit keeps the stored
+        operator).  Required.
     stage : {"setup", "analysis"}, optional
         See the module docstring.
     raw : RawInput or None, optional
@@ -873,8 +877,11 @@ class _SHPBSave:
         given_user = supplied.get(HAS_USER)
         if given_user:
             users = given_user if isinstance(given_user, (list, tuple)) else [given_user]
-            if {self.form.uri(str(u)) for u in users} != {user}:
-                self.errors.append(f"dyn:hasUser is the saving user ({curie(user or '')}), "
+            stored = set(map(str, self._stored[0].objects(self._stored[1], URIRef(HAS_USER)))) if self._stored else set()
+            operators = stored or {user or ""}
+            if {self.form.uri(str(u)) for u in users} != operators:
+                whose = "the stored operator" if stored else "the saving user"
+                self.errors.append(f"dyn:hasUser is {whose} ({', '.join(map(curie, sorted(operators)))}), "
                                    f"not {', '.join(map(str, users))}")
         given_id = supplied.get(HAS_TEST_ID)
         if given_id and str(given_id).strip() != self.test_id:

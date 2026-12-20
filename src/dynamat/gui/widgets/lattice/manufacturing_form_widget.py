@@ -1371,32 +1371,24 @@ class _ManufacturingSubForm(QWidget):
         )
 
     def _sync_batch_combo_from_bundle(self, bundle_path: Path) -> None:
-        """Resolve the batch from the bundle's Activity + set the combo.
+        """Resolve the batch from the bundle's Model + set the combo.
 
-        Reads ``prov:wasInformedBy`` off the
-        :class:`dyn:ModelGenerationActivity` in the bundle TTL.  Falls
-        back to deriving the batch URI from the grandparent folder name
-        when the triple is missing (e.g. a bundle generated before the
-        prov:wasInformedBy contract was introduced).
+        Reads ``dyn:hasModelBatch`` off the Model in the bundle TTL.
+        Falls back to deriving the batch URI from the grandparent folder
+        name when the triple is missing.
         """
         if self.batch_combo is None:
             return
         batch_uri: str | None = None
         try:
             from rdflib import Graph, URIRef
-            from rdflib.namespace import RDF, PROV
             graph = Graph()
             graph.parse(bundle_path, format="turtle")
-            activity_cls = URIRef(f"{_DYN_NS}ModelGenerationActivity")
-            for activity in graph.subjects(RDF.type, activity_cls):
-                for batch in graph.objects(activity, PROV.wasInformedBy):
-                    batch_uri = str(batch)
-                    break
-                if batch_uri:
-                    break
+            batch = next(graph.objects(None, URIRef(f"{_DYN_NS}hasModelBatch")), None)
+            batch_uri = str(batch) if batch is not None else None
         except Exception as exc:
             logger.debug(
-                "Failed to read prov:wasInformedBy from %s: %s",
+                "Failed to read dyn:hasModelBatch from %s: %s",
                 bundle_path, exc,
             )
 

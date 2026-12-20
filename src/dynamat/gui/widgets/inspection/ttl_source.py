@@ -39,6 +39,8 @@ Related Modules
 ---------------
 - :mod:`dynamat.config` — ``specimen_roots()`` + the calibration / lattice /
   batch / individual roots used to build the cross-tree subject index
+- :mod:`dynamat.ontology.kept_analyses` — the walk, which leaves out the
+  copies kept for saved runs
 - :mod:`dynamat.gui.widgets.inspection.ttl_model` — consumes the loaded graph
 - :mod:`dynamat.gui.widgets.visualization.data_source` — the numeric-data twin
 """
@@ -53,6 +55,7 @@ from rdflib import Graph, URIRef
 from rdflib.namespace import RDF
 
 from ....config import config
+from ....ontology.kept_analyses import record_files
 
 logger = logging.getLogger(__name__)
 
@@ -165,11 +168,11 @@ def _ordered_ttls(specimen_dir: Path) -> tuple[Path, ...]:
 
     Recurses into per-activity subfolders so model-generation and simulation
     TTLs are discovered, but skips anything under a ``raw/`` or ``processed/``
-    data subtree.  Sorted by (specimen-first, category order, name).
+    data subtree, and the analyses kept for saved runs.  Sorted by (specimen-first, category order, name).
     """
     files = [
         p
-        for p in specimen_dir.rglob("*.ttl")
+        for p in record_files(specimen_dir)
         if not _is_data_path(p, specimen_dir)
     ]
 
@@ -297,7 +300,7 @@ def build_subject_index(roots: Iterable[Path] | None = None) -> dict[str, Path]:
         root = Path(root)
         if not root.exists():
             continue
-        for ttl in sorted(root.rglob("*.ttl")):
+        for ttl in sorted(record_files(root)):
             try:
                 graph = Graph().parse(ttl, format="turtle")
             except Exception:  # noqa: BLE001 - skip malformed, keep indexing

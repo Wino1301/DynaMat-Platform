@@ -69,11 +69,14 @@ Writes:
 - 33 ``dyn:has*`` PINN hyperparameter properties (full list in
   :meth:`CalibrationTTLWriter._load_hyperparameter_schema`).
 - ``rdfs:label``.
-- ``prov:startedAtTime`` / ``prov:endedAtTime`` / ``prov:used`` /
-  ``prov:generated`` / ``prov:wasGeneratedBy``.
-- ``prov:qualifiedUsage`` / ``prov:Usage`` / ``prov:entity`` with
-  ``dyn:hasChecksum`` / ``dyn:hasChecksumAlgorithm`` — each input file
-  and its checksum as read (payload ``used_files``).
+- ``prov:startedAtTime`` / ``prov:endedAtTime`` / ``prov:generated`` /
+  ``prov:wasGeneratedBy``.
+- ``prov:wasInformedBy`` — each test the run rests on and the analysis
+  whose file it read (payload ``test_uris`` / ``analyses``), and the
+  parent run of a continued one.
+- ``prov:used`` / ``prov:qualifiedUsage`` / ``prov:Usage`` /
+  ``prov:entity`` with ``dyn:hasChecksum`` / ``dyn:hasChecksumAlgorithm``
+  — each input file and its checksum as read (payload ``used_files``).
 - ``qudt:QuantityValue`` / ``qudt:numericValue`` / ``qudt:unit``
   / ``qudt:hasQuantityKind`` / ``qudt:standardUncertainty`` (point
   values, via :mod:`rdf_core`).
@@ -89,6 +92,9 @@ Writes:
   the card, and ``dyn:hasUser`` (the operator) on the activity
   (:meth:`CalibrationTTLWriter._write_entity_metadata`). The creator is
   required: a payload without ``created_by`` raises ``ValueError``.
+- ``dyn:hasSoftware`` / ``dyn:hasAppCommit`` / ``dyn:hasUncommittedChanges``
+  on the activity only: the code the calibration ran with
+  (:func:`dynamat.ontology.provenance.add_code_stamps`).
 
 Related Modules
 ---------------
@@ -149,7 +155,8 @@ from dynamat.gui.parsers.rdf_core import (
     create_quantity_value,
 )
 from dynamat.models.constitutive import JOHNSON_COOK, ConstitutiveModel
-from dynamat.ontology.payload_checksum import write_used_files
+from dynamat.ontology.run_inputs import write_run_inputs
+from dynamat.ontology.provenance import add_code_stamps, running_code
 from dynamat.ontology.query.binding_helpers import bind_literal, bind_uri, finalize
 from dynamat.ontology.value_roles import DETERMINED, SPECIFIED
 
@@ -360,10 +367,13 @@ class CalibrationTTLWriter:
               the model-typed bounds link (``dyn:usedJCBounds`` /
               ``dyn:usedZABounds``).
             - ``material_uri`` : str — full or prefixed URI.
-            - ``test_uris`` : list[str] — tests used by this activity.
+            - ``test_uris`` : list[str] — tests this activity rests on.
             - ``used_files`` : dict[str, str], optional — the processed
               CSV of each of those tests -> its checksum as read
               (``CalibrationDataset.used_files``).
+            - ``analyses`` : dict[str, str], optional — each of those
+              tests -> the analysis that made its file
+              (``CalibrationDataset.used_analyses``).
             - ``card_uri`` : str — generated parameter card URI.
             - ``bounds_uri`` : str — bounds individual URI.
             - ``config`` : dict — calibration config (thresholds + weighting).
@@ -422,10 +432,13 @@ class CalibrationTTLWriter:
             g.add((activity_uri, PROV.endedAtTime,
                    Literal(data["end_timestamp"], datatype=XSD.dateTime)))
 
-        # PROV-O: used tests
-        for test_uri in data.get("test_uris", []):
-            g.add((activity_uri, PROV.used, self._uri(test_uri)))
-        write_used_files(g, activity_uri, data.get("used_files", {}))
+        # PROV-O: informed by the tests and their analyses, used the files
+        write_run_inputs(
+            g, activity_uri,
+            tests=[self._uri(uri) for uri in data.get("test_uris", [])],
+            files=data.get("used_files"),
+            analyses=(data.get("analyses") or {}).values(),
+        )
 
         # PROV-O: generated card
         if "card_uri" in data:
@@ -1204,7 +1217,7 @@ class CalibrationTTLWriter:
               :data:`dynamat.config.Config.VERSION`.
         is_activity : bool, optional
             ``True`` for an activity node, which also gets
-            ``dyn:hasUser``. Default ``False`` (card).
+            ``dyn:hasUser`` and the code stamps. Default ``False`` (card).
 
         Raises
         ------
@@ -1230,6 +1243,7 @@ class CalibrationTTLWriter:
         graph.add((subject_uri, DYN.hasCreatedBy, creator))
         if is_activity:
             graph.add((subject_uri, DYN.hasUser, creator))
+            add_code_stamps(graph, subject_uri, running_code())
 
         created_date = (
             data.get("created_date")

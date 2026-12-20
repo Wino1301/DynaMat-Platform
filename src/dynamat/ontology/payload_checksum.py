@@ -12,7 +12,11 @@ analysed again.  Two checksums make a replacement visible:
 - on the **run** (a ``prov:Usage`` of a calibration activity): the file as
   the run read it.  A difference means the test was analysed again after
   the run.  The file node cannot show this, because a new analysis
-  rewrites the file and its node together.
+  rewrites the file and describes it on a new node.
+
+A processed file's node is named after its bytes
+(:func:`processed_file_name`), so a run's link keeps naming the version it
+read when the test is analysed again.
 
 A comparison only ever reports.  Nothing here raises on a mismatch, and a
 record without a checksum compares as :data:`NOT_RECORDED`.  Whoever
@@ -24,8 +28,9 @@ Ontology Terms
 - ``dyn:hasChecksum`` -- SHA-256 of the file's bytes, lowercase hexadecimal
 - ``dyn:hasChecksumAlgorithm`` / ``dyn:SHA256_Checksum`` -- the algorithm
 - ``dyn:AnalysisFile`` -- the file node
-- ``prov:qualifiedUsage`` / ``prov:Usage`` / ``prov:entity`` -- activity ->
-  the file it read, with the checksum it had then
+- ``prov:used`` -- activity -> the file it read
+- ``prov:qualifiedUsage`` / ``prov:Usage`` / ``prov:entity`` -- the same link
+  with the checksum the file had then
 
 Related Modules
 ---------------
@@ -33,7 +38,9 @@ Related Modules
   test files
 - :mod:`dynamat.ontology.query.calibration_experiment_loader` -- hashes
   each processed file it reads
-- :mod:`dynamat.models.calibration.io.ttl_writer` -- writes a run's usages
+- :mod:`dynamat.ontology.run_inputs` -- writes a run's usages beside its
+  links to the tests and their analyses
+- :mod:`dynamat.ontology.kept_analyses` -- keeps the version a run read
 - ``ontology/shapes/information_object_shapes.ttl`` -- ``dyn:ChecksumShape``
   and ``dyn:FileUsageShape``
 
@@ -53,7 +60,9 @@ Public API
 - :data:`SAME` / :data:`DIFFERS` / :data:`NOT_RECORDED` / :data:`MISSING`
 - :func:`digest_bytes` / :func:`digest_file`
 - :func:`write_checksum` / :func:`read_checksums` / :func:`compare`
-- :func:`check_file` / :func:`check_saved_file`
+- :func:`processed_file_name` / :func:`without_version` / :func:`version_of`
+- :func:`name_of_test`
+- :func:`check_file` / :func:`check_saved_file` / :func:`recorded_checksums`
 - :func:`write_used_files` / :func:`read_used_files`
 - :class:`RunInputCheck` / :func:`compare_run_inputs`
 - :func:`shorten_names`
@@ -63,6 +72,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from functools import lru_cache
@@ -97,7 +107,15 @@ _CACHED_CHECKS = 1024
 # A CSV stores 7 significant digits ("%.6e"); its Parquet twin all of them.
 _CSV_PRECISION = 1e-6
 
-# What a file node's local name adds to its test's ID.
+# How much of its checksum a processed file's name carries: enough to tell
+# the versions of one test apart (the node itself holds all 64 characters).
+_VERSION_CHARS = 8
+
+# The version at the end of a processed file's name.  Names written before
+# 2026-12-19 have none.
+_VERSION = re.compile(rf"(_processed_(?:csv|parquet))_[0-9a-f]{{{_VERSION_CHARS}}}$")
+
+# What a file node's local name adds to its test's ID, version aside.
 _FILE_NODE_SUFFIXES = ("_processed_parquet", "_processed_csv", "_raw_csv")
 
 
@@ -110,6 +128,68 @@ def digest_file(path: Path | str) -> str:
     """Return the SHA-256 of a file's bytes as lowercase hexadecimal."""
     with open(path, "rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def processed_file_name(test_name: str, file_format: str, digest: str) -> str:
+    """
+    Name the node of one version of a test's processed file.
+
+    Parameters
+    ----------
+    test_name : str
+        Local name of the test node (``DYNML_SS316_0040_SHPBTest``).
+    file_format : {"csv", "parquet"}
+        Which of the two processed files.
+    digest : str
+        The file's checksum.
+
+    Returns
+    -------
+    str
+        ``DYNML_SS316_0040_SHPBTest_processed_csv_1f0c9a3e``.
+    """
+    return f"{test_name}_processed_{file_format}_{version_of(digest)}"
+
+
+def version_of(digest: str) -> str:
+    """Return the part of a checksum that names a version (``1f0c9a3e``)."""
+    return digest[:_VERSION_CHARS]
+
+
+def name_of_test(file_uri: str) -> str:
+    """
+    Name the test a file node belongs to.
+
+    Parameters
+    ----------
+    file_uri : str
+        Full URI or local name of the node, with or without a version.
+
+    Returns
+    -------
+    str
+        Local name of the test node (``DYNML_SS316_0040_SHPBTest``).
+    """
+    name = without_version(file_uri).rsplit("#", 1)[-1]
+    for suffix in _FILE_NODE_SUFFIXES:
+        name = name.removesuffix(suffix)
+    return name
+
+
+def without_version(file_uri: str) -> str:
+    """
+    Name a file node whatever its version.
+
+    Two runs that read two versions of a file compare equal on this name,
+    also when one of them was saved before names carried a version.
+
+    Returns
+    -------
+    str
+        *file_uri* without the checksum at its end; unchanged when it has
+        none.
+    """
+    return _VERSION.sub(r"\1", file_uri)
 
 
 def write_checksum(graph: Graph, node: URIRef | BNode, digest: str) -> None:
@@ -179,7 +259,7 @@ def check_file(path: Path, record: Graph) -> FileStatus:
     -------
     {"same", "differs", "not recorded", "missing"}
     """
-    recorded = _recorded_for(path, record)
+    recorded = recorded_checksums(path, record)
     if not recorded:
         return NOT_RECORDED
     status = compare(digest_file(path) if path.is_file() else None, recorded)
@@ -225,8 +305,8 @@ def _version(path: Path) -> tuple[int, int] | tuple[()]:
     return stat.st_mtime_ns, stat.st_size
 
 
-def _recorded_for(path: Path, record: Graph) -> frozenset[str]:
-    """The checksums *record* holds for the file named like *path*."""
+def recorded_checksums(path: Path, record: Graph) -> frozenset[str]:
+    """Return the checksums *record* holds for the file named like *path* (``dyn:hasFileName``)."""
     for node, name in record.subject_objects(DYN.hasFileName):
         if str(name) == path.name:
             return read_checksums(record, node)
@@ -238,7 +318,7 @@ def _same_numbers_as_csv(path: Path, record: Graph) -> bool:
     twin = path.with_suffix(".csv")
     if path.suffix != ".parquet" or not twin.is_file():
         return False
-    if compare(digest_file(twin), _recorded_for(twin, record)) != SAME:
+    if compare(digest_file(twin), recorded_checksums(twin, record)) != SAME:
         return False
     import numpy as np
     import pandas as pd
@@ -273,6 +353,7 @@ def write_used_files(
         File node URI -> digest of the bytes that were read.
     """
     for file_uri, digest in used_files.items():
+        graph.add((activity, PROV.used, URIRef(file_uri)))
         usage = BNode()
         graph.add((activity, PROV.qualifiedUsage, usage))
         graph.add((usage, RDF.type, PROV.Usage))
@@ -299,11 +380,8 @@ def read_used_files(graph: Graph, activity: URIRef) -> dict[str, str]:
 
 
 def _test_name(file_uri: str) -> str:
-    """Name a file node after its test: ``DYNML_SS316_0040``."""
-    name = file_uri.rsplit("#", 1)[-1]
-    for suffix in _FILE_NODE_SUFFIXES:
-        name = name.removesuffix(suffix)
-    return name.removesuffix("_SHPBTest")
+    """Name a file node after its test, for a message: ``DYNML_SS316_0040``."""
+    return name_of_test(file_uri).removesuffix("_SHPBTest")
 
 
 def shorten_names(names: Collection[str]) -> str:
@@ -323,19 +401,24 @@ class RunInputCheck:
     recorded : int
         Input files the run recorded; 0 for a run written before that.
     changed : tuple of str
-        File node URIs whose bytes differ from what the run read.
+        Files the run read, by the node it recorded, whose bytes differ now.
     missing : tuple of str
-        File node URIs the run read that could not be loaded now.
+        Files the run read that could not be loaded now.
+    unlinked : tuple of str
+        Tests the run lists without a file, beside others that have one:
+        their file was replaced before the run was saved
+        (:func:`~dynamat.ontology.kept_analyses.keep_run_inputs`).
     """
 
     recorded: int = 0
     changed: tuple[str, ...] = ()
     missing: tuple[str, ...] = ()
+    unlinked: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
         """True when every file the run recorded is still the one on disk."""
-        return self.recorded > 0 and not self.changed and not self.missing
+        return self.recorded > 0 and not (self.changed or self.missing or self.unlinked)
 
     def summary(self) -> str:
         """Say in one line what changed since the run."""
@@ -350,11 +433,14 @@ class RunInputCheck:
         if self.missing:
             parts.append(f"{len(self.missing)} of {self.recorded} input files not loaded now: "
                          f"{shorten_names([_test_name(uri) for uri in self.missing])}")
+        if self.unlinked:
+            parts.append("input files replaced before the run was saved, so it records no version of them: "
+                         f"{shorten_names([_test_name(uri) for uri in self.unlinked])}")
         return "; ".join(parts)
 
 
 def compare_run_inputs(
-    recorded: Mapping[str, str], current: Mapping[str, str],
+    recorded: Mapping[str, str], current: Mapping[str, str], tests: Collection[str] = (),
 ) -> RunInputCheck:
     """
     Compare the files a run recorded with the files loaded now.
@@ -366,14 +452,19 @@ def compare_run_inputs(
     current : mapping of str to str
         File node URI -> digest of the file as loaded now.  A file the run
         did not record is ignored.
+    tests : collection of str, optional
+        The tests the run rests on (:func:`~dynamat.ontology.run_inputs.run_tests`).
 
     Returns
     -------
     RunInputCheck
     """
+    linked = {name_of_test(uri) for uri in recorded}
+    now = {without_version(uri): digest for uri, digest in current.items()}
     return RunInputCheck(
         recorded=len(recorded),
         changed=tuple(sorted(uri for uri, digest in recorded.items()
-                             if uri in current and current[uri] != digest)),
-        missing=tuple(sorted(uri for uri in recorded if uri not in current)),
+                             if now.get(without_version(uri), digest) != digest)),
+        missing=tuple(sorted(uri for uri in recorded if without_version(uri) not in now)),
+        unlinked=tuple(sorted(uri for uri in tests if recorded and name_of_test(uri) not in linked)),
     )

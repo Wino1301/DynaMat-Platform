@@ -21,7 +21,7 @@ Workflow steps:
      mid-sequence gap is never back-filled
      (``GenerationEngine._get_next_specimen_sequence``).
   6. Block-on-referrer: ``calibrations_using_tests`` reports a calibration
-     activity that lists a test via ``prov:used``;
+     activity that lists a test via ``prov:wasInformedBy``;
      ``ensembles_referencing`` reports an ensemble that lists a seed card
      via ``prov:hadMember``.
 
@@ -82,7 +82,7 @@ CALIB_ACTIVITY_TTL = """\
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 
 dyn:PINN_DEL_001_CalibActivity a owl:NamedIndividual ;
-    prov:used dyn:DYNML_DEL_0001_SHPBTest .
+    prov:wasInformedBy dyn:DYNML_DEL_0001_SHPBTest .
 """
 
 ENSEMBLE_CARD_TTL = """\
@@ -309,7 +309,7 @@ def test_step_6_calibration_using_test_blocks(roots, ontology_manager):
     )
     assert len(blockers) == 1
     assert blockers[0].referrer_uri == f"{DYN}PINN_DEL_001_CalibActivity"
-    assert blockers[0].predicate == "prov:used"
+    assert blockers[0].predicate == "prov:wasInformedBy"
 
     # An unrelated test is not blocked.
     assert calibrations_using_tests(ontology_manager, {f"{DYN}Other_SHPBTest"}) == []

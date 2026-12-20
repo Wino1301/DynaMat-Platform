@@ -35,7 +35,7 @@
 dyn:ObservedPorosityMeasurement rdf:type owl:Class ;
     rdfs:subClassOf dqv:QualityMeasurement ;
     rdfs:label "Observed Porosity Measurement"@en ;
-    rdfs:comment "Measured void fraction on a manufactured batch, captured from imaging (CT, SEM) or destructive analysis. Targets a specific material phase via dyn:appliesToPhase (Phase1 / Phase2 for lattice batches; the MonolithicDesign material for monolithic batches). Drives the porosity targets on FEA instances via prov:wasInformedBy."@en .
+    rdfs:comment "Measured void fraction on a manufactured batch, captured from imaging (CT, SEM) or destructive analysis. Targets a specific material phase via dyn:appliesToPhase (Phase1 / Phase2 for lattice batches; the MonolithicDesign material for monolithic batches). Drives the porosity targets on FEA instances via prov:used."@en .
 
 #################################################################
 #    Properties — SpecimenBatchID extensions
@@ -62,7 +62,7 @@ dyn:hasObservedPorosity rdf:type owl:ObjectProperty ;
     gui:hasFormGroup "PorosityAnalysis" ;
     gui:hasGroupOrder 5 ;
     gui:hasDisplayOrder 1 ;
-    rdfs:comment "Multi-valued: per-phase observed porosity measurements on this manufacturing batch. Each measurement targets one PhaseDescription phase (or the MonolithicDesign material). FEA instances read these via prov:wasInformedBy when populating their porosity targets."@en .
+    rdfs:comment "Multi-valued: per-phase observed porosity measurements on this manufacturing batch. Each measurement targets one PhaseDescription phase (or the MonolithicDesign material). FEA instances read these via prov:used when populating their porosity targets."@en .
 
 #################################################################
 #    Properties — ObservedPorosityMeasurement

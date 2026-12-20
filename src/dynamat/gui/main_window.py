@@ -887,13 +887,36 @@ class MainWindow(QMainWindow):
         main_layout.addWidget(self.content_frame)
     
     def _create_status_bar(self) -> None:
-        """Build the bottom status bar with the activity indicator."""
+        """Build the bottom status bar: the activity and the code version."""
         self.status_bar = self.statusBar()
         self.status_bar.showMessage("Ready")
         
         # Add permanent widgets
         self.activity_status = QLabel("Activity: Specimen")
         self.status_bar.addPermanentWidget(self.activity_status)
+
+        # The release, and the commit every run computed in this session
+        # records (dyn:hasAppCommit)
+        code = config.CODE
+        text = f"Version {config.VERSION}"
+        if code is not None:
+            text += f" \u00b7 {code.short}"
+            self.version_status_tip = f"Code commit {code.commit}"
+            if code.uncommitted:
+                text += ": the code has uncommitted edits"
+                self.version_status_tip += (
+                    ". Runs computed now record that the code had uncommitted "
+                    "edits: they are in no commit, so the exact code cannot "
+                    "be recovered from a run."
+                )
+        else:
+            self.version_status_tip = (
+                "The code commit is not known (not a git checkout), so runs "
+                "computed now do not record one."
+            )
+        self.version_status = QLabel(text)
+        self.version_status.setToolTip(self.version_status_tip)
+        self.status_bar.addPermanentWidget(self.version_status)
 
     def show_update_notice(self, notice: Notice) -> None:
         """

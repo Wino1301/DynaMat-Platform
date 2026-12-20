@@ -18,6 +18,7 @@ These govern the **data** repo, not this code repo.
 | Checkpoints | `*.pt` (~31 MB) | **Git LFS** | Expensive to retrain, not bit-reproducible |
 | SimRun artifact | `specimens/<ID>/<ID>_SimRun_NNN/processed/*_stress_strain.csv` | **plain git** | Small derived run artifact, kept as FAIR provenance |
 | Processed signals | specimen/elastic `processed/` (`/specimens/*/processed/`, `/shpb_elastic/*/processed/`; `*.csv` + `*.parquet`, ~3 GB) | **ignored** | Reproducible from `raw/ + TTL` (see caveat); anchored so the deeper SimRun `processed/` is NOT caught |
+| Kept analyses | `specimens/<ID>/analyses/<YYYYMMDD>_<sha8>/`: one processed `*.csv` (~13 MB) and the test's `*.ttl` | **CSV in Git LFS, TTL in plain git** | The version of a test a saved calibration, bounds card or simulation read; a later analysis replaces the current files, so these cannot be rebuilt. One per version that a run read (rule added 2026-12-19) |
 | FEA geometry | `*.k` (up to 218 MB), `*.npz` | **ignored** | Regenerable from design TTL + generator |
 | LS-DYNA results | `d3plot*`, `binout*`, `d3hsp`, `nodout`, … (extensionless) | **ignored** | Regenerable from design TTL + deck |
 | Tool junk | `lspost.*` | **ignored** | LS-DYNA post-processor session/log files |

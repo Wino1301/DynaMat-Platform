@@ -30,13 +30,16 @@ Ontology Terms
 - :class:`dyn:ModelInstance` — per-specimen written Model class
   (family-agnostic; the design's class carries lattice vs monolithic)
 - :class:`dyn:ModelGenerationActivity` — wraps each run with PROV
-  predicates (``prov:used`` → design, ``prov:wasInformedBy`` →
-  optional batch, ``prov:generated`` → Model,
+  predicates (``prov:used`` → design and optional batch,
+  ``prov:generated`` → Model,
   ``prov:startedAtTime`` / ``endedAtTime``,
   ``dyn:hasGenerationDuration``, ``dyn:hasUser`` (the operator), and
   the ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` /
   ``dyn:hasAppVersion`` provenance stamps, which the Model node
-  carries too).
+  carries too, and the code the generation ran with
+  (``dyn:hasSoftware`` / ``dyn:hasAppCommit`` /
+  ``dyn:hasUncommittedChanges``, activity only: every save follows a
+  generation run, an overwrite included).
 - :class:`dyn:ModelGenArtifact` (subClassOf :class:`dyn:AnalysisFile`)
   — one node per emitted file; carries ``dyn:hasFilePath`` (relative
   to the activity folder for portability), ``dyn:hasFileFormat``,
@@ -76,6 +79,7 @@ if TYPE_CHECKING:
     from dynamat.lattice_generation.monolithic.config import MonolithicConfig
     from dynamat.ontology import OntologyManager
 
+from ...ontology.provenance import code_stamps, running_code
 from . import rdf_core
 from .lattice_writer_helpers import (
     ModelGenFile,
@@ -138,8 +142,8 @@ class GenerationResult:
         ``None`` on FEA runs.
     batch_uri
         Full URI of the batch (manufacturing workflow only).  On FEA
-        runs, the optional ``prov:wasInformedBy`` batch link is stored
-        here instead — ``None`` when no informing-batch was supplied.
+        runs, the optional batch link (``prov:used``) is stored here
+        instead — ``None`` when no batch was supplied.
     operator_uri
         Current user URI (provenance) at the time the run was launched.
     temp_dir
@@ -320,7 +324,7 @@ def _build_model_bundle_graph(
     shape. The new bundle is:
 
     - ``Activity`` (``dyn:ModelGenerationActivity``) — carries
-      ``prov:used`` (design), optional ``prov:wasInformedBy`` (batch),
+      ``prov:used`` (design, and the batch when there is one),
       ``prov:generated`` (the Model), ``dyn:hasAnalysisFile`` (multi
       → one per emitted file), timestamps, operator (``dyn:hasUser``),
       and the ``dyn:hasCreatedBy`` / ``Date`` / ``AppVersion``
@@ -362,8 +366,9 @@ def _build_model_bundle_graph(
         URI of the :class:`dyn:GeometryDesign` driving the run.
         Written as ``prov:used`` on the Activity.
     batch_uri
-        Optional URI of the :class:`dyn:SpecimenBatchID` informing this
-        run; ``None`` for FEA models that don't inherit batch porosity.
+        Optional URI of the :class:`dyn:SpecimenBatchID` this run took
+        its targets from (``prov:used``); ``None`` for FEA models that
+        don't inherit batch porosity.
     activity_form_data_extra
         Additional Activity properties (timestamps, duration, max
         workers, operator, provenance stamps).
@@ -376,7 +381,7 @@ def _build_model_bundle_graph(
         on the Model node pointing at ``batch_uri``.  Manufacturing
         callers set this so the entity-selector picker can surface
         the batch as a column without traversing the Activity's
-        ``prov:wasInformedBy``.  FEA callers leave it False — the
+        ``prov:used``.  FEA callers leave it False — the
         FEA-side batch lineage is reachable via
         ``wasDerivedFromSpecimen → isMemberOfBatch`` and an extra
         denormalised edge here would be redundant.
@@ -403,7 +408,7 @@ def _build_model_bundle_graph(
     )
     if batch_uri is not None:
         rdf_core.add_value_to_graph(
-            graph, activity_ref, "prov:wasInformedBy",
+            graph, activity_ref, "prov:used",
             batch_uri, ontology_manager.graph, ns_manager,
         )
     for prop, value in activity_form_data_extra.items():
@@ -422,7 +427,7 @@ def _build_model_bundle_graph(
         str(activity_ref), ontology_manager.graph, ns_manager,
     )
     # Denormalised batch link so the entity-selector picker can surface
-    # the batch as a column without traversing Activity.prov:wasInformedBy.
+    # the batch as a column without traversing Activity.prov:used.
     # Manufacturing flows opt in via emit_model_batch_link=True; FEA flows
     # leave it off — the batch is reachable via the specimen's
     # isMemberOfBatch edge, so an extra denormalised hop here would be
@@ -897,6 +902,9 @@ def _activity_extra(
     }
     if operator_uri is not None:
         extra["dyn:hasUser"] = operator_uri
+    # An overwrite saves a new generation run, so it names the running code
+    # too; only the creation stamps are kept from the stored bundle.
+    extra.update(code_stamps(running_code()))
 
     is_edit = modified_by is not None
     if is_edit and preserved_created:
@@ -1724,7 +1732,7 @@ class FEAModelWriter:
         export_config: "ExportConfig",
         temp_dir: Path,
         operator_uri: str | None = None,
-        wasinformedby_batch_uri: str | None = None,
+        source_batch_uri: str | None = None,
         progress_callback: Callable[[str], None] | None = None,
         specimen_transform: dict | None = None,
     ) -> GenerationResult:
@@ -1764,8 +1772,8 @@ class FEAModelWriter:
             Staging directory, created if absent.
         operator_uri : str or None, optional
             Current user URI, recorded as run provenance.
-        wasinformedby_batch_uri : str or None, optional
-            Optional batch URI recorded as ``prov:wasInformedBy``.
+        source_batch_uri : str or None, optional
+            Optional batch URI recorded as ``prov:used``.
         progress_callback : callable, optional
             Called with a status string as the pipeline advances.
         specimen_transform : dict or None, optional
@@ -1798,7 +1806,7 @@ class FEAModelWriter:
             export_config=export_config,
             temp_dir=Path(temp_dir),
             operator_uri=operator_uri,
-            wasinformedby_batch_uri=wasinformedby_batch_uri,
+            source_batch_uri=source_batch_uri,
             progress_callback=progress_callback,
             specimen_transform=specimen_transform,
         )
@@ -1815,7 +1823,7 @@ class FEAModelWriter:
         export_config: "ExportConfig",
         temp_dir: Path,
         operator_uri: str | None = None,
-        wasinformedby_batch_uri: str | None = None,
+        source_batch_uri: str | None = None,
         progress_callback: Callable[[str], None] | None = None,
         specimen_transform: dict | None = None,
     ) -> GenerationResult:
@@ -1845,7 +1853,7 @@ class FEAModelWriter:
             export_config=export_config,
             temp_dir=Path(temp_dir),
             operator_uri=operator_uri,
-            wasinformedby_batch_uri=wasinformedby_batch_uri,
+            source_batch_uri=source_batch_uri,
             progress_callback=progress_callback,
             specimen_transform=specimen_transform,
         )
@@ -1864,7 +1872,7 @@ class FEAModelWriter:
         export_config: "ExportConfig",
         temp_dir: Path,
         operator_uri: str | None,
-        wasinformedby_batch_uri: str | None,
+        source_batch_uri: str | None,
         progress_callback: Callable[[str], None] | None,
         specimen_transform: dict | None = None,
     ) -> GenerationResult:
@@ -1905,7 +1913,7 @@ class FEAModelWriter:
             config=runtime_config,
             design_uri=design_uri,
             batch_id=None,
-            batch_uri=wasinformedby_batch_uri,
+            batch_uri=source_batch_uri,
             operator_uri=operator_uri,
             temp_dir=temp_dir,
             export_paths=dict(result.export_paths),

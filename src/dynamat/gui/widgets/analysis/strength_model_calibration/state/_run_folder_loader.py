@@ -41,6 +41,8 @@ Reads only -- no triples are emitted:
   ``dyn:hasAssessmentCriterion`` / ``dyn:hasSpecimenBatchFilter`` /
   ``dyn:hasExcludedTest``.
 - ``prov:hadMember`` for ensemble->seed card linkage.
+- ``prov:wasInformedBy`` -- the tests the run rests on; the reloaded
+  dataset holds no other (:func:`_keep_run_tests`).
 - ``prov:qualifiedUsage`` -- the input files the run recorded, compared
   with those on disk (:func:`_check_inputs`).
 
@@ -78,7 +80,10 @@ from typing import TYPE_CHECKING, Any
 from rdflib import Graph, URIRef
 from rdflib.namespace import RDF, RDFS, XSD
 
-from dynamat.ontology.payload_checksum import RunInputCheck, compare_run_inputs, read_used_files
+from dynamat.ontology.payload_checksum import (
+    RunInputCheck, compare_run_inputs, read_used_files, shorten_names,
+)
+from dynamat.ontology.run_inputs import run_tests
 
 from ..constants import DYN_NS, METHOD_PINN, METHOD_SIMPLIFIED_FIT
 
@@ -509,10 +514,9 @@ def _load_single_seed(
     material_name = _resolve_material_label(ontology_manager, material_uri)
 
     config_form_data = _parse_calibration_config(activity_graph, activity_uri)
-    qm_criteria = _parse_quality_measurement_criteria(activity_graph, activity_uri)
-    qa_criteria = _parse_quality_assessment_criteria(activity_graph, activity_uri)
-    batch_uris = _parse_batch_filter(activity_graph, activity_uri)
-    excluded_test_uris = _parse_excluded_tests(activity_graph, activity_uri)
+    qm_criteria, qa_criteria, batch_uris, excluded_test_uris = (
+        _parse_dataset_selection(activity_graph, activity_uri)
+    )
     used_bounds_uri = _read_used_bounds(activity_graph, activity_uri)
     pinn_form_data, simplified_form_data = _parse_hyperparameter_config(
         activity_graph, activity_uri, method_uri,
@@ -526,6 +530,10 @@ def _load_single_seed(
         qm_criteria, qa_criteria, model_family=run_model.family,
         batch_uris=batch_uris, excluded_test_uris=excluded_test_uris,
         bounds_uri=used_bounds_uri,
+    )
+    dataset, excluded_test_uris = _keep_run_tests(
+        dataset, run_tests(activity_graph, activity_uri), excluded_test_uris,
+        run_dir.name,
     )
     input_check = _check_inputs(activity_graph, activity_uri, dataset, run_dir.name)
     # dataset.model is the crystal-structure-resolved variant — the canonical
@@ -629,10 +637,12 @@ def _load_ensemble(
         method_uri = _read_method_uri(seed_activity_graph, seed_activity_uri)
 
     config_form_data = _parse_calibration_config(activity_graph, activity_uri)
-    qm_criteria = _parse_quality_measurement_criteria(activity_graph, activity_uri)
-    qa_criteria = _parse_quality_assessment_criteria(activity_graph, activity_uri)
-    batch_uris = _parse_batch_filter(activity_graph, activity_uri)
-    excluded_test_uris = _parse_excluded_tests(activity_graph, activity_uri)
+    selection = _parse_dataset_selection(activity_graph, activity_uri)
+    if seed_activity_graph is not None and not any(selection):
+        # Ensembles merged before 2026-12-19 recorded neither gates, batches
+        # nor excluded tests; their members did, and share one selection.
+        selection = _parse_dataset_selection(seed_activity_graph, seed_activity_uri)
+    qm_criteria, qa_criteria, batch_uris, excluded_test_uris = selection
     pinn_form_data = None
     simplified_form_data = None
     if seed_activity_graph is not None and seed_activity_uri is not None:
@@ -654,6 +664,10 @@ def _load_ensemble(
         qm_criteria, qa_criteria, model_family=run_model.family,
         batch_uris=batch_uris, excluded_test_uris=excluded_test_uris,
         bounds_uri=used_bounds_uri,
+    )
+    dataset, excluded_test_uris = _keep_run_tests(
+        dataset, run_tests(activity_graph, activity_uri), excluded_test_uris,
+        run_dir.name,
     )
     input_check = _check_inputs(activity_graph, activity_uri, dataset, run_dir.name)
     model = getattr(dataset, "model", None) or run_model
@@ -1067,6 +1081,22 @@ def _parse_quality_measurement_criteria(g, activity_uri):
     return out or None
 
 
+def _parse_dataset_selection(g, activity_uri):
+    """Parse what narrowed a run's dataset, each part ``None`` when not recorded.
+
+    Returns
+    -------
+    tuple
+        ``(qm_criteria, qa_criteria, batch_uris, excluded_test_uris)``.
+    """
+    return (
+        _parse_quality_measurement_criteria(g, activity_uri),
+        _parse_quality_assessment_criteria(g, activity_uri),
+        _parse_batch_filter(g, activity_uri),
+        _parse_excluded_tests(g, activity_uri),
+    )
+
+
 def _parse_batch_filter(g, activity_uri):
     """Parse dyn:hasSpecimenBatchFilter into the state's ``batch_uris`` shape.
 
@@ -1330,6 +1360,53 @@ def _reload_dataset(
     return dataset
 
 
+def _keep_run_tests(dataset, tests, excluded_test_uris, run_name):
+    """Leave out of *dataset* every test the run did not use.
+
+    The recorded gates say how the tests were chosen; the run's own list
+    says which they were.  Replaying the gates also finds the tests saved
+    since, and every metric recomputed on them would describe another
+    dataset than the run's.
+
+    Parameters
+    ----------
+    dataset : CalibrationDataset
+        The reloaded dataset, gates and recorded exclusions applied.
+    tests : list of str
+        The tests the run rests on (:func:`~dynamat.ontology.run_inputs.run_tests`).
+        Empty for a run that recorded none, whose dataset stays as it is.
+    excluded_test_uris : list of str or None
+        The recorded exclusions.
+    run_name : str
+        For the log.
+
+    Returns
+    -------
+    tuple of (CalibrationDataset, list of str or None)
+        The dataset and its exclusions.  They name the tests left out here
+        too, so that loading the data again on Page 2 does not bring them
+        back.
+
+    Notes
+    -----
+    A test of the run that no longer loads cannot be put back; it is logged.
+    """
+    if not tests:
+        return dataset, excluded_test_uris
+    loaded = {t.test_uri for t in dataset.tests}
+    lost = set(tests) - loaded
+    if lost:
+        logger.warning(
+            "%s: %d of the %d tests of the run do not load now: %s", run_name,
+            len(lost), len(tests), shorten_names([uri.rsplit("#", 1)[-1] for uri in lost]),
+        )
+    extra = loaded - set(tests)
+    if not extra:
+        return dataset, excluded_test_uris
+    logger.info("%s: %d tests the run did not use are left out", run_name, len(extra))
+    return dataset.with_exclusions(extra), sorted(extra.union(excluded_test_uris or ()))
+
+
 def _check_inputs(activity_graph, activity_uri, dataset, run_name) -> RunInputCheck:
     """Compare the files the run recorded with the files just reloaded.
 
@@ -1338,7 +1415,7 @@ def _check_inputs(activity_graph, activity_uri, dataset, run_name) -> RunInputCh
     """
     recorded = read_used_files(activity_graph, activity_uri)
     current = dataset.used_files() if hasattr(dataset, "used_files") else {}
-    check = compare_run_inputs(recorded, current)
+    check = compare_run_inputs(recorded, current, run_tests(activity_graph, activity_uri))
     if check.recorded and not check.ok:
         logger.warning("%s: %s", run_name, check.summary())
     return check

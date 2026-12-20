@@ -2,7 +2,7 @@
 
 Role
 ----
-Runs the ontology's SHACL shapes over every ``*.ttl`` file under one or
+Runs the ontology's SHACL shapes over every record (``*.ttl``) under one or
 more roots and reports each result against the file(s) it came from.
 This is the engine behind ``dynamat --validate``; until it existed, the
 shapes only ran on a GUI save or a wizard export, never over the stored
@@ -97,6 +97,8 @@ Related Modules
   module drives
 - :mod:`dynamat.ontology.record_stages` — which records stopped at an
   earlier stage
+- :mod:`dynamat.ontology.kept_analyses` — the walk, which leaves out the
+  copies kept for saved runs
 - :mod:`dynamat.ontology.manager` — supplies the ontology graph (shapes,
   classes, catalog individuals) and its prefix bindings
 - :mod:`dynamat.config` — the record-collection folder names
@@ -142,6 +144,7 @@ from dynamat.ontology.input_contract import (
     augment_with_external_types,
     record_subjects,
 )
+from dynamat.ontology.kept_analyses import record_files
 from dynamat.ontology.record_stages import incomplete_records, stage_label
 
 if TYPE_CHECKING:
@@ -485,6 +488,9 @@ def _chunk_key(path: Path) -> Path:
 def _collect_files(roots: list[Path]) -> list[tuple[Path, Path]]:
     """Return ``(root, file)`` pairs for every TTL file, de-duplicated.
 
+    Kept analyses are left out, unless a root is one: a kept record obeyed
+    the rules of its day, and states the same test as the current one.
+
     Raises
     ------
     FileNotFoundError
@@ -495,7 +501,7 @@ def _collect_files(roots: list[Path]) -> list[tuple[Path, Path]]:
     for root in roots:
         if not root.exists():
             raise FileNotFoundError(f"No such file or folder: {root}")
-        candidates = [root] if root.is_file() else sorted(root.rglob(_TTL_GLOB))
+        candidates = [root] if root.is_file() else sorted(record_files(root, _TTL_GLOB))
         for path in candidates:
             key = path.resolve()
             if key in seen:

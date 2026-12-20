@@ -6,7 +6,7 @@ Role
 Builds a full LS-DYNA SHPB simulation deck programmatically (no template
 include) from a material-free mesh, calibrated material card(s), and the
 incident-velocity initial condition read from a specimen's processed
-parquet. ``ansys.dyna.core`` is required only for the deck *assembly*
+CSV. ``ansys.dyna.core`` is required only for the deck *assembly*
 (:func:`build_deck` / :func:`export_deck`) and is imported lazily there,
 so the config / IC / material-spec surfaces import without it.
 

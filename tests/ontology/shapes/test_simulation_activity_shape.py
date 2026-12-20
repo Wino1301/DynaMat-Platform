@@ -9,7 +9,7 @@ class, deprecated 2026-06-12 and removed from ``DynaMat_core.ttl``
 - ``SHPBSimulationActivityShape`` requires at least one ``prov:used``
   input and at least one emitted ``dyn:hasAnalysisFile``; bounds the
   generated result (which must be a ``dyn:SHPBSimulationResult``), the
-  informing batch, the solver / material-model links, the processor
+  solver / material-model links, the processor
   count (>= 1), and the status enum.
 - ``SHPBSimulationResultShape`` bounds the back-link + result files.
 - ``dyn:SHPBSimulationArtifact`` inherits ``dyn:AnalysisFileShape``
@@ -119,10 +119,13 @@ class TestSHPBSimulationActivityShape:
         g = Graph()
         s = DYN.SimRun_full
         g.add((s, RDF.type, DYN.SHPBSimulationActivity))
-        # Three distinct prov:used inputs (mesh, material card, test).
-        for u in (DYN.MeshInstance_1, DYN.JCCard_1, DYN.SHPBTest_1):
+        # Inputs (mesh, material card, file, batch) are used; the test and
+        # its analysis are activities, they inform.
+        for u in (DYN.MeshInstance_1, DYN.JCCard_1, DYN.SHPBTest_1_processed_parquet_aaaaaaaa,
+                  DYN.BATCH_SS316_A356):
             g.add((s, PROV.used, u))
-        g.add((s, PROV.wasInformedBy, DYN.BATCH_SS316_A356))
+        for u in (DYN.SHPBTest_1, DYN.SHPBTest_1_Analysis_20261219T101500):
+            g.add((s, PROV.wasInformedBy, u))
         result = DYN.SimResult_full
         g.add((result, RDF.type, DYN.SHPBSimulationResult))
         g.add((s, PROV.generated, result))

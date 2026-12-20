@@ -33,7 +33,7 @@ Properties:
 - `dyn:hasOriginalLength` — read from the specimen TTL by the FEA writer (and `Width` / `Height` siblings)
 - `dyn:hasModel` — appended onto the specimen TTL after a successful FEA generation
 - `dyn:hasAnalysisFile` — attaches each `ModelGenArtifact` to its parent Activity (multi-valued)
-- `prov:used` / `prov:generated` / `prov:wasInformedBy` / `prov:wasGeneratedBy` — Activity ↔ Design / Model / Batch / file edges
+- `prov:used` / `prov:generated` / `prov:wasGeneratedBy` — Activity ↔ Design and Batch / Model / file edges
 - `gui:hasSelectorRole` — `column` / `detail` / `filter` annotations on `dyn:hasLatticeType`, `dyn:hasPhaseDescription`, `dyn:hasDesignMaterial` drive the Load Existing dialog columns
 
 Patterns:

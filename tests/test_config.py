@@ -18,8 +18,8 @@ Validates that:
 - ``USER_DATA_DIR`` and its four subdirectory paths (specimens,
   elastic, individuals, calibration) sit under
   ``USER_DATA_ROOT`` per the documented layout.
-- ``VERSION`` is re-exported from ``__version__`` (matches the
-  module-level string).
+- ``VERSION`` is the release number (``__version__``); ``CODE`` is the git
+  commit of the running code; the default data folder follows neither.
 - ``APP_NAME`` is ``"dynamat"`` (platformdirs application key).
 - Numeric / boolean defaults match the documented values:
   ``MIN_CONSENSUS_TESTS=3``, ``CONSENSUS_TRIGGER_INTERVAL=5``,
@@ -51,7 +51,8 @@ import platformdirs
 import pytest
 
 from dynamat import config as config_mod
-from dynamat.__version__ import __version__ as MODULE_VERSION
+from dynamat.__version__ import __version__ as RELEASE
+from dynamat.code_version import read_code_state
 from dynamat.config import Config, config
 
 
@@ -161,8 +162,20 @@ class TestPathResolution:
 
 class TestVersioning:
 
-    def test_version_matches_module_constant(self):
-        assert Config.VERSION == MODULE_VERSION
+    def test_version_is_the_release_number(self):
+        assert Config.VERSION == RELEASE
+
+    def test_code_is_the_running_checkout(self):
+        # This suite runs from a git checkout.
+        assert Config.CODE == read_code_state(Config.PROJECT_ROOT)
+        assert Config.CODE is not None
+
+    def test_data_folder_does_not_follow_the_version(self):
+        # A folder named after the release would open an empty data folder
+        # at the next release.
+        assert Config.USER_DATA_ROOT == Path(platformdirs.user_data_dir(
+            appname="dynamat", appauthor="", version="0.1.0",
+        ))
 
     def test_app_name_is_dynamat(self):
         assert Config.APP_NAME == "dynamat"

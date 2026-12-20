@@ -614,7 +614,7 @@ def sync_off_notice(*, explicit_off: bool) -> str | None:
 
 def show_system_info() -> None:
     """
-    Print Python, platform, PyQt6, and project-path diagnostics to stdout.
+    Print DynaMat, Python, platform, PyQt6, and project-path diagnostics to stdout.
 
     Used by the ``--info`` CLI flag. Imports :mod:`PyQt6` here, inside a
     guard, so a machine whose Qt does not load still gets the Python and
@@ -630,6 +630,13 @@ def show_system_info() -> None:
 
     print("DynaMat Platform - System Information")
     print("=====================================")
+    print(f"DynaMat version: {config.VERSION}")
+    code = config.CODE
+    if code is None:
+        print("Code commit: not known (not a git checkout, or git could not read it)")
+    else:
+        edits = " (with uncommitted edits)" if code.uncommitted else ""
+        print(f"Code commit: {code.commit}{edits}")
     print(f"Python version: {sys.version}")
     print(f"Platform: {platform.platform()}")
     print(f"PyQt6 version: {qt_line}")

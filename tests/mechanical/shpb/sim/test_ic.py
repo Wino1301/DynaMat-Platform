@@ -1,7 +1,7 @@
 """Tests for the incident-velocity IC reader.
 
 Pure pandas — reads ``time_windowed`` + ``deformation_velocity`` from a
-processed SHPB parquet, dropping NaN-padded rows. No ansys dependency.
+processed SHPB CSV, dropping NaN-padded rows. No ansys dependency.
 """
 from __future__ import annotations
 
@@ -13,20 +13,20 @@ import pytest
 from dynamat.mechanical.shpb.sim.ic import read_incident_velocity
 
 
-def _write_parquet(path: Path, time, velocity, extra_cols=None) -> Path:
+def _write_csv(path: Path, time, velocity, extra_cols=None) -> Path:
     import pandas as pd
     data = {"time_windowed": time, "deformation_velocity": velocity}
     if extra_cols:
         data.update(extra_cols)
-    pd.DataFrame(data).to_parquet(path)
+    pd.DataFrame(data).to_csv(path, index=False)
     return path
 
 
 class TestReadIncidentVelocity:
 
     def test_reads_columns(self, tmp_path):
-        p = _write_parquet(
-            tmp_path / "t.parquet",
+        p = _write_csv(
+            tmp_path / "t.csv",
             time=[0.0, 1.0, 2.0], velocity=[0.0, 10.0, 20.0],
         )
         ic = read_incident_velocity(p)
@@ -36,8 +36,8 @@ class TestReadIncidentVelocity:
         assert len(ic) == 3
 
     def test_drops_nan_rows(self, tmp_path):
-        p = _write_parquet(
-            tmp_path / "t.parquet",
+        p = _write_csv(
+            tmp_path / "t.csv",
             time=[0.0, 1.0, np.nan, 3.0],
             velocity=[0.0, 10.0, 15.0, np.nan],
         )
@@ -48,26 +48,26 @@ class TestReadIncidentVelocity:
 
     def test_missing_file_raises(self, tmp_path):
         with pytest.raises(FileNotFoundError):
-            read_incident_velocity(tmp_path / "nope.parquet")
+            read_incident_velocity(tmp_path / "nope.csv")
 
     def test_missing_column_raises(self, tmp_path):
         import pandas as pd
-        p = tmp_path / "t.parquet"
-        pd.DataFrame({"time_windowed": [0.0, 1.0]}).to_parquet(p)
+        p = tmp_path / "t.csv"
+        pd.DataFrame({"time_windowed": [0.0, 1.0]}).to_csv(p, index=False)
         with pytest.raises(KeyError, match="deformation_velocity"):
             read_incident_velocity(p)
 
     def test_all_nan_raises(self, tmp_path):
-        p = _write_parquet(
-            tmp_path / "t.parquet",
+        p = _write_csv(
+            tmp_path / "t.csv",
             time=[np.nan, np.nan], velocity=[np.nan, np.nan],
         )
         with pytest.raises(ValueError, match="no finite"):
             read_incident_velocity(p)
 
     def test_ignores_other_columns(self, tmp_path):
-        p = _write_parquet(
-            tmp_path / "t.parquet",
+        p = _write_csv(
+            tmp_path / "t.csv",
             time=[0.0, 1.0], velocity=[1.0, 2.0],
             extra_cols={"true_stress_1w": [100.0, 200.0]},
         )
@@ -92,7 +92,7 @@ class TestResponseEnd:
         if end is not None:
             graph.add((align, URIRef(dyn + "hasResponseEndIndex"), Literal(end, datatype=XSD.integer)))
         graph.serialize(tmp_path / f"{self.TEST_ID}.ttl", format="turtle")
-        return _write_parquet(tmp_path / "processed" / f"{self.TEST_ID}_processed.parquet",
+        return _write_csv(tmp_path / "processed" / f"{self.TEST_ID}_processed.csv",
                               time=np.arange(10.0) * 0.01, velocity=np.arange(10.0))
 
     def test_cut_at_the_end(self, tmp_path):

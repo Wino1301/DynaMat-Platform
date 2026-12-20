@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 University of Texas at El Paso
 # SPDX-License-Identifier: CC-BY-4.0
+@prefix prov: <http://www.w3.org/ns/prov#> .
 @prefix dyn: <https://dynamat.utep.edu/ontology#> .
 @prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
 @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
@@ -56,7 +57,7 @@ dyn:MonolithicDesign rdf:type owl:Class ;
 # the manufacturing batch continue to target one of these phases via dyn:appliesToPhase.
 
 dyn:StrutRasterizer rdf:type owl:Class ;
-    rdfs:subClassOf dyn:Entity ;
+    rdfs:subClassOf dyn:Entity , prov:Entity ;
     rdfs:label "Strut Rasterizer"@en ;
     rdfs:comment "Algorithm used to voxelize struts in strut-based lattice topologies (simple_cubic, monoclinic_p, monoclinic_c). Individuals: dyn:Bresenham, dyn:CapsuleSDF, dyn:CylinderSDF — see Phase 2 A-Box."@en .
 

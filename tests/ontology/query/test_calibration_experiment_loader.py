@@ -43,6 +43,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import pytest
 from rdflib import Graph, Literal, Namespace, URIRef
+from rdflib.namespace import PROV
 
 from dynamat.models.constitutive import ParameterBounds
 from dynamat.ontology import payload_checksum as PC
@@ -1185,7 +1186,8 @@ class TestInputFiles:
         for i in (1, 2):
             ids = dict(test_uri=f"http://x/T{i}", specimen_uri=f"http://x/S{i}",
                        test_id=f"T{i}", specimen_id=f"S{i}")
-            file = dict(file_uri=f"http://x/F{i}", file_checksum=str(i) * 64)
+            file = dict(file_uri=f"http://x/F{i}", file_checksum=str(i) * 64,
+                        analysis_uri=f"http://x/A{i}" if i == 1 else "")
             tests.append(SHPBTestData(**ids, **file, time=arr, stress=arr, strain=arr,
                                       strain_rate=arr, T_star=arr, w_point=arr))
             manifest.append(SHPBTestManifestEntry(**ids, **file, included=True))
@@ -1197,9 +1199,12 @@ class TestInputFiles:
     def test_used_tests_only(self):
         dataset = self._dataset()
         assert dataset.used_files() == {"http://x/F1": "1" * 64, "http://x/F2": "2" * 64}
+        assert dataset.used_analyses() == {"http://x/T1": "http://x/A1"}  # T2's is not recorded
         kept = dataset.with_exclusions(["http://x/T1"])
         assert kept.used_files() == {"http://x/F2": "2" * 64}
+        assert kept.used_analyses() == {}
         assert [row["file_checksum"] for row in kept.manifest_records()] == ["", "2" * 64]
+        assert [row["analysis_uri"] for row in kept.manifest_records()] == ["", ""]
 
     def test_parse_csv_takes_the_bytes(self):
         parsed = CalibrationExperimentLoader._parse_csv(b"a, b\r\n1.5,2\r\n3,nan\r\n")
@@ -1212,19 +1217,34 @@ class TestInputFiles:
         csv = tmp_path / "processed" / f"{self.NAME}.csv"
         csv.parent.mkdir()
         csv.write_bytes(b"new")
-        uri, digest = str(PC.DYN[f"{self.NAME}_csv"]), PC.digest_bytes(b"new")
-        assert loader._file_status(csv, uri, digest) == PC.NOT_RECORDED
+        test = PC.DYN[self.NAME.removesuffix("_processed")]
 
-        PC.write_checksum(loader.om.loader.graph, URIRef(uri), PC.digest_bytes(b"old"))
-        record = Graph()
-        record.add((URIRef(uri), PC.DYN.hasFileName, Literal(csv.name)))
-        PC.write_checksum(record, URIRef(uri), digest)
+        def source(content):
+            digest = PC.digest_bytes(content)
+            uri = str(PC.DYN[PC.processed_file_name(record_path.stem, "csv", digest)])
+            return loader._file_source(str(test), csv, uri, digest)
+
+        def describe(graph, content, node, analysis=None):
+            graph.add((test, PC.DYN.hasAnalysisFile, node))
+            graph.add((node, PC.DYN.hasFileName, Literal(csv.name)))
+            PC.write_checksum(graph, node, PC.digest_bytes(content))
+            if analysis is not None:
+                graph.add((node, PROV.wasGeneratedBy, analysis))
+
         record_path = tmp_path / "DYNML_A356_0001_SHPBTest.ttl"
+        assert source(b"new") == (PC.NOT_RECORDED, "")
+
+        # A record written before 2026-12-19: one node name for every version, no analysis.
+        describe(loader.om.loader.graph, b"old", PC.DYN[f"{self.NAME}_csv"])
+        record, analysis = Graph(), PC.DYN[f"{record_path.stem}_Analysis_20261219T101500"]
+        name = PC.processed_file_name(record_path.stem, "csv", PC.digest_bytes(b"new"))
+        describe(record, b"new", PC.DYN[name], analysis)
         record.serialize(record_path, format="turtle")
-        assert loader._file_status(csv, uri, digest) == PC.SAME
+        assert source(b"new") == (PC.SAME, str(analysis))
+        assert source(b"old") == (PC.SAME, "")
 
         csv.write_bytes(b"edited since")
-        assert loader._file_status(csv, uri, PC.digest_bytes(b"edited since")) == PC.DIFFERS
+        assert source(b"edited since") == (PC.DIFFERS, "")
 
 
 class TestResolveCsvPathMultiRoot:
@@ -1621,7 +1641,7 @@ class TestResponseEnd:
             "_apply_quality_gate": lambda *a: (True, None, {}, None),
             "_resolve_csv_path": lambda *a: csv_path,
             "_get_science_window": lambda uri: None,
-            "_file_status": lambda *a: PC.NOT_RECORDED,
+            "_file_source": lambda *a: (PC.NOT_RECORDED, ""),
         }
         for name, fn in stubs.items():
             monkeypatch.setattr(loader, name, fn)

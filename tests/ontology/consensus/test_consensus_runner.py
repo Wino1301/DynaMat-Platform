@@ -15,7 +15,12 @@ Validates that:
   ``MIN_CONSENSUS_TESTS`` measurements are found.
 - ``run`` writes a consensus ``qudt:QuantityValue`` BNode with the
   correct numeric, uncertainty, unit, quantity-kind, ``dc:source
-  "Consensus"``, and one ``prov:wasDerivedFrom`` per contributing test.
+  "Consensus"``, and the run that computed it: a ``dyn:ConsensusActivity``
+  nested in the value, ``prov:wasInformedBy`` each contributing test, with
+  its user, end time and code stamps.  No user, no run.
+- A run that finds the stored value again from the same tests leaves the
+  file byte-identical; other tests behind the same value, or a value
+  stored without its run, are written anew.
 - An existing ``dc:source "Consensus"`` BNode is replaced; a
   ``dc:source "Literature"`` BNode on the same property is preserved.
 - The wave speed and the bar's echo speed read the echo a test states on
@@ -52,6 +57,8 @@ Validates that:
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -62,9 +69,11 @@ from rdflib.compare import isomorphic
 from rdflib.namespace import RDF, XSD
 
 import dynamat.ontology.consensus.consensus_runner as consensus_module
+from dynamat.code_version import CodeState
 from dynamat.config import config
 from dynamat.ontology.consensus.aggregation import ConsensusResult
 from dynamat.ontology.consensus.consensus_runner import ConsensusRunner
+from dynamat.ontology.provenance import MissingUserError
 
 
 # ============================================================================
@@ -77,6 +86,8 @@ QKDV = Namespace("http://qudt.org/vocab/quantitykind/")
 UNIT = Namespace("http://qudt.org/vocab/unit/")
 PROV = Namespace("http://www.w3.org/ns/prov#")
 DC = Namespace("http://purl.org/dc/terms/")
+
+USER = str(DYN.User_Tester)
 
 
 # ============================================================================
@@ -191,6 +202,14 @@ def read_graph(path: Path) -> Graph:
     g = Graph()
     g.parse(path, format="turtle")
     return g
+
+
+def tests_behind(g: Graph, value: BNode) -> set[URIRef]:
+    """The tests the consensus run of *value* was informed by."""
+    run = g.value(value, PROV.wasGeneratedBy)
+    assert isinstance(run, BNode) and (run, RDF.type, DYN.ConsensusActivity) in g
+    assert (value, PROV.wasDerivedFrom, None) not in g   # a test is an activity
+    return set(g.objects(run, PROV.wasInformedBy))
 
 
 # ============================================================================
@@ -401,7 +420,7 @@ class TestRunEarlyExit:
 
     def test_unknown_property_returns_false(self, env):
         runner = ConsensusRunner(env["om"])
-        assert runner.run(str(MATERIAL), "hasNonsenseProperty") is False
+        assert runner.run(str(MATERIAL), "hasNonsenseProperty", user=USER) is False
 
     def test_below_min_tests_returns_false(self, env):
         """Two tests with min=3 → no consensus written."""
@@ -409,14 +428,14 @@ class TestRunEarlyExit:
         runner = ConsensusRunner(env["om"])
         # Catalog must exist for the would-be write path; but we never get there
         write_catalog(env["material_ttl"], MATERIAL)
-        assert runner.run(str(MATERIAL), "hasWaveSpeed") is False
+        assert runner.run(str(MATERIAL), "hasWaveSpeed", user=USER) is False
 
     def test_below_min_tests_does_not_modify_catalog(self, env):
         write_catalog(env["material_ttl"], MATERIAL)
         before = read_graph(env["material_ttl"])
         _make_three_wavespeed_tests(env, [4950.0, 4960.0], [10.0, 10.0])
         runner = ConsensusRunner(env["om"])
-        runner.run(str(MATERIAL), "hasWaveSpeed")
+        runner.run(str(MATERIAL), "hasWaveSpeed", user=USER)
         after = read_graph(env["material_ttl"])
         # Identical content — no triples added or removed
         assert set(before) == set(after)
@@ -433,14 +452,14 @@ class TestRunWaveSpeed:
                                     [10.0, 10.0, 10.0])
         write_catalog(env["material_ttl"], MATERIAL)
         runner = ConsensusRunner(env["om"])
-        assert runner.run(str(MATERIAL), "hasWaveSpeed") is True
+        assert runner.run(str(MATERIAL), "hasWaveSpeed", user=USER) is True
 
     def test_writes_consensus_bnode_to_material_ttl(self, env):
         _make_three_wavespeed_tests(env, [4950.0, 4960.0, 4940.0],
                                     [10.0, 10.0, 10.0])
         write_catalog(env["material_ttl"], MATERIAL)
         runner = ConsensusRunner(env["om"])
-        runner.run(str(MATERIAL), "hasWaveSpeed")
+        runner.run(str(MATERIAL), "hasWaveSpeed", user=USER)
         g = read_graph(env["material_ttl"])
         # Exactly one QV BNode on hasWaveSpeed with source=Consensus
         bnodes = list(g.objects(MATERIAL, DYN.hasWaveSpeed))
@@ -454,7 +473,7 @@ class TestRunWaveSpeed:
                                     [10.0, 10.0, 10.0])
         write_catalog(env["material_ttl"], MATERIAL)
         runner = ConsensusRunner(env["om"])
-        runner.run(str(MATERIAL), "hasWaveSpeed")
+        runner.run(str(MATERIAL), "hasWaveSpeed", user=USER)
         g = read_graph(env["material_ttl"])
         bn = next(g.objects(MATERIAL, DYN.hasWaveSpeed))
         # rdf:type, unit, quantity_kind exact
@@ -471,18 +490,15 @@ class TestRunWaveSpeed:
         # The tests' spread as the scaled MAD: |deviations| 0, 10, 10 -> 1.4826 x 10
         assert float(unc) == pytest.approx(14.826)
 
-    def test_consensus_has_one_derivedfrom_per_contributing_test(self, env):
+    def test_its_run_is_informed_by_each_contributing_test(self, env):
         _make_three_wavespeed_tests(env, [4950.0, 4960.0, 4940.0],
                                     [10.0, 10.0, 10.0])
         write_catalog(env["material_ttl"], MATERIAL)
         runner = ConsensusRunner(env["om"])
-        runner.run(str(MATERIAL), "hasWaveSpeed")
+        runner.run(str(MATERIAL), "hasWaveSpeed", user=USER)
         g = read_graph(env["material_ttl"])
         bn = next(g.objects(MATERIAL, DYN.hasWaveSpeed))
-        derived = list(g.objects(bn, PROV.wasDerivedFrom))
-        assert len(derived) == 3
-        derived_uris = {str(d) for d in derived}
-        assert derived_uris == {str(DYN.Test0), str(DYN.Test1), str(DYN.Test2)}
+        assert tests_behind(g, bn) == {DYN.Test0, DYN.Test1, DYN.Test2}
 
     def test_consults_ontology_graph_when_test_omits_material_link(self, env):
         """If a test TTL declares the bar but NOT bar->material, the runner
@@ -501,7 +517,7 @@ class TestRunWaveSpeed:
         om = StubOM(graph=ont_g)
         write_catalog(env["material_ttl"], MATERIAL)
         runner = ConsensusRunner(om)
-        assert runner.run(str(MATERIAL), "hasWaveSpeed") is True
+        assert runner.run(str(MATERIAL), "hasWaveSpeed", user=USER) is True
 
 
 # ============================================================================
@@ -514,7 +530,7 @@ class TestRunRiseTime:
         _make_three_risetime_tests(env, [15.0, 16.0, 14.0], [0.5, 0.5, 0.5])
         write_catalog(env["shaper_ttl"], SHAPER, type_uri=DYN.PulseShaper)
         runner = ConsensusRunner(env["om"])
-        assert runner.run(str(SHAPER), "hasRiseTime") is True
+        assert runner.run(str(SHAPER), "hasRiseTime", user=USER) is True
         # Confirm the WRITE landed in shaper_ttl, not material_ttl
         assert next(read_graph(env["shaper_ttl"]).objects(SHAPER, DYN.hasRiseTime))
         assert not env["material_ttl"].exists()
@@ -523,7 +539,7 @@ class TestRunRiseTime:
         _make_three_risetime_tests(env, [15.0, 16.0, 14.0], [0.5, 0.5, 0.5])
         write_catalog(env["shaper_ttl"], SHAPER, type_uri=DYN.PulseShaper)
         runner = ConsensusRunner(env["om"])
-        runner.run(str(SHAPER), "hasRiseTime")
+        runner.run(str(SHAPER), "hasRiseTime", user=USER)
         g = read_graph(env["shaper_ttl"])
         bn = next(g.objects(SHAPER, DYN.hasRiseTime))
         assert g.value(bn, QUDT.unit) == UNIT.MicroSEC
@@ -561,7 +577,7 @@ class TestBnodeReplacement:
         _make_three_wavespeed_tests(env, [4950.0, 4950.0, 4950.0],
                                     [10.0, 10.0, 10.0])
         runner = ConsensusRunner(env["om"])
-        runner.run(str(MATERIAL), "hasWaveSpeed")
+        runner.run(str(MATERIAL), "hasWaveSpeed", user=USER)
         g = read_graph(env["material_ttl"])
         # Find all BNodes on hasWaveSpeed, group by source
         bnodes = list(g.objects(MATERIAL, DYN.hasWaveSpeed))
@@ -578,7 +594,7 @@ class TestBnodeReplacement:
         _make_three_wavespeed_tests(env, [4950.0, 4950.0, 4950.0],
                                     [10.0, 10.0, 10.0])
         runner = ConsensusRunner(env["om"])
-        runner.run(str(MATERIAL), "hasWaveSpeed")
+        runner.run(str(MATERIAL), "hasWaveSpeed", user=USER)
         g = read_graph(env["material_ttl"])
         bnodes = list(g.objects(MATERIAL, DYN.hasWaveSpeed))
         sources = [str(g.value(bn, DC.source)) for bn in bnodes]
@@ -595,7 +611,7 @@ class TestBnodeReplacement:
         _make_three_wavespeed_tests(env, [4950.0, 4950.0, 4950.0],
                                     [10.0, 10.0, 10.0])
         runner = ConsensusRunner(env["om"])
-        runner.run(str(MATERIAL), "hasWaveSpeed")
+        runner.run(str(MATERIAL), "hasWaveSpeed", user=USER)
         g = read_graph(env["material_ttl"])
         bnodes = list(g.objects(MATERIAL, DYN.hasWaveSpeed))
         assert len(bnodes) == 2
@@ -607,7 +623,7 @@ class TestBnodeReplacement:
         _make_three_wavespeed_tests(env, [4950.0, 4950.0, 4950.0],
                                     [10.0, 10.0, 10.0])
         runner = ConsensusRunner(env["om"])
-        runner.run(str(MATERIAL), "hasWaveSpeed")
+        runner.run(str(MATERIAL), "hasWaveSpeed", user=USER)
         g = read_graph(env["material_ttl"])
         bnodes = list(g.objects(MATERIAL, DYN.hasWaveSpeed))
         assert len(bnodes) == 1
@@ -676,14 +692,14 @@ class TestEchoSpeedSource:
     def test_writes_the_bar_consensus_to_its_catalog_file(self, env):
         _make_three_wavespeed_tests(env, [4950.0, 4960.0, 4940.0], [1.3, 1.3, 1.3])
         write_catalog(env["bar_ttl"], BAR, type_uri=DYN.TransmissionBar)
-        assert ConsensusRunner(env["om"]).run(str(BAR), "hasEchoSpeed") is True
+        assert ConsensusRunner(env["om"]).run(str(BAR), "hasEchoSpeed", user=USER) is True
         g = read_graph(env["bar_ttl"])
         node = next(g.objects(BAR, DYN.hasEchoSpeed))
         assert str(g.value(node, DC.source)) == "Consensus"
         assert (node, RDF.type, DYN.DeterminedValue) in g
         assert float(g.value(node, QUDT.numericValue)) == pytest.approx(4950.0)
         assert g.value(node, QUDT.unit) == UNIT["M-PER-SEC"]
-        assert len(list(g.objects(node, PROV.wasDerivedFrom))) == 3
+        assert len(tests_behind(g, node)) == 3
 
     def test_a_value_another_activity_generated_is_not_the_tests(self, env):
         """An echo node on the bar that names another test is not this test's measurement."""
@@ -711,7 +727,7 @@ class TestEchoSpeedSource:
         runner = ConsensusRunner(env["om"])
         assert runner.count_tests(str(MATERIAL), "hasWaveSpeed") == 3
         write_catalog(env["material_ttl"], MATERIAL)
-        assert runner.run(str(MATERIAL), "hasWaveSpeed") is True
+        assert runner.run(str(MATERIAL), "hasWaveSpeed", user=USER) is True
 
 
 def write_front_speed_test(
@@ -746,11 +762,11 @@ class TestEchoUnusableBar:
 
     def test_the_material_reads_the_front_speeds(self, flagged):
         write_catalog(flagged["material_ttl"], MATERIAL)
-        assert ConsensusRunner(flagged["om"]).run(str(MATERIAL), "hasWaveSpeed") is True
+        assert ConsensusRunner(flagged["om"]).run(str(MATERIAL), "hasWaveSpeed", user=USER) is True
         g = read_graph(flagged["material_ttl"])
         node = next(g.objects(MATERIAL, DYN.hasWaveSpeed))
         assert float(g.value(node, QUDT.numericValue)) == pytest.approx(5096.0)
-        assert set(g.objects(node, PROV.wasDerivedFrom)) == {URIRef(DYN[f"F{i}"]) for i in range(3)}
+        assert tests_behind(g, node) == {URIRef(DYN[f"F{i}"]) for i in range(3)}
 
     def test_the_bar_gets_no_echo_consensus_and_its_echoes_are_not_read(self, flagged):
         """A test written before the bar was marked keeps its echo in its record only."""
@@ -825,9 +841,9 @@ class TestOperatorExclusions:
         assert runner.count_tests(str(MATERIAL), "hasWaveSpeed") == 3
         assert runner.count_tests(str(BAR), "hasEchoSpeed") == 3
         write_catalog(env["material_ttl"], MATERIAL)
-        runner.run(str(MATERIAL), "hasWaveSpeed")
-        node = next(read_graph(env["material_ttl"]).objects(MATERIAL, DYN.hasWaveSpeed))
-        assert URIRef(DYN.OddTest) not in set(read_graph(env["material_ttl"]).objects(node, PROV.wasDerivedFrom))
+        runner.run(str(MATERIAL), "hasWaveSpeed", user=USER)
+        g = read_graph(env["material_ttl"])
+        assert DYN.OddTest not in tests_behind(g, next(g.objects(MATERIAL, DYN.hasWaveSpeed)))
 
     def test_an_excluded_rise_time_leaves_only_the_shaper_consensus(self, env):
         _make_three_risetime_tests(env, [15.0, 16.0, 14.0], [0.5, 0.5, 0.5])
@@ -929,7 +945,7 @@ class TestTargetFileRouting:
         write_catalog(user_file, SHAPER, type_uri=DYN.PulseShaper)
         _make_three_risetime_tests(env, [15.0, 16.0, 14.0], [0.5, 0.5, 0.5])
 
-        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime") is True
+        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime", user=USER) is True
 
         assert packaged.read_bytes() == before
         g = read_graph(user_file)
@@ -944,7 +960,7 @@ class TestTargetFileRouting:
         write_catalog(other, SHAPER, type_uri=DYN.PulseShaper)
         _make_three_risetime_tests(env, [15.0, 16.0, 14.0], [0.5, 0.5, 0.5])
 
-        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime") is True
+        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime", user=USER) is True
 
         assert next(read_graph(other).objects(SHAPER, DYN.hasRiseTime))
         assert not env["shaper_ttl"].exists()
@@ -957,7 +973,7 @@ class TestTargetFileRouting:
         env["om"].graph.add((MATERIAL, DYN.isExportControlled, Literal(True)))
         _make_three_wavespeed_tests(env, [4950.0, 4960.0, 4940.0], [10.0, 10.0, 10.0])
 
-        assert ConsensusRunner(env["om"]).run(str(MATERIAL), "hasWaveSpeed") is True
+        assert ConsensusRunner(env["om"]).run(str(MATERIAL), "hasWaveSpeed", user=USER) is True
 
         assert next(read_graph(restricted).objects(MATERIAL, DYN.hasWaveSpeed))
         assert not env["material_ttl"].exists()
@@ -972,7 +988,7 @@ class TestTargetFileRouting:
         env["om"].graph.add((SHAPER, RDF.type, DYN.PulseShaper))
         _make_three_risetime_tests(env, [15.0, 16.0, 14.0], [0.5, 0.5, 0.5])
 
-        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime") is True
+        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime", user=USER) is True
 
         assert packaged.read_bytes() == before
         assert next(read_graph(env["shaper_ttl"]).objects(SHAPER, DYN.hasRiseTime))
@@ -984,7 +1000,7 @@ class TestTargetFileRouting:
         writes nothing anywhere."""
         _make_three_risetime_tests(env, [15.0, 16.0, 14.0], [0.5, 0.5, 0.5])
 
-        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime") is False
+        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime", user=USER) is False
 
         assert list(env["user_individuals"].iterdir()) == []
         assert list(env["restricted_individuals"].iterdir()) == []
@@ -1043,6 +1059,16 @@ RESULT = ConsensusResult(
 )
 
 
+ENDED = datetime(2026, 12, 19, 10, 30, 0)
+
+
+@pytest.fixture
+def no_commit(monkeypatch):
+    """A run outside a git checkout: its block has no commit line."""
+    monkeypatch.setattr(consensus_module, "running_code", lambda: None)
+    monkeypatch.setattr(config, "VERSION", "0.1.0")
+
+
 def _crlf(text: str) -> bytes:
     return text.replace("\n", CRLF).encode("utf-8")
 
@@ -1052,6 +1078,7 @@ def _write_rise_time(runner: ConsensusRunner, path: Path, shaper: URIRef = SHAPE
     runner._write_consensus(
         individual_uri=str(shaper), property_name="hasRiseTime", result=result,
         unit_uri=UNIT.MicroSEC, qkdv_uri=QKDV.Time, target_file=path,
+        user=USER, now=ENDED,
     )
 
 
@@ -1066,6 +1093,7 @@ def _full_rewrite_graph(runner: ConsensusRunner, original: bytes, tmp: Path,
     return read_graph(copy)
 
 
+@pytest.mark.usefixtures("no_commit")
 class TestSurgicalWrite:
 
     def test_replace_keeps_every_other_byte(self, env, monkeypatch, caplog):
@@ -1093,8 +1121,13 @@ class TestSurgicalWrite:
             '            qudt:numericValue "15.25"^^xsd:double ;',
             '            qudt:standardUncertainty "0.125"^^xsd:double ;',
             "            qudt:unit unit:MicroSEC ;",
-            "            prov:wasDerivedFrom dyn:RiseTestA,",
-            "                dyn:RiseTestB ]",
+            "            prov:wasGeneratedBy [ a dyn:ConsensusActivity ;",
+            '                    prov:endedAtTime "2026-12-19T10:30:00"^^xsd:dateTime ;',
+            "                    prov:wasInformedBy dyn:RiseTestA,",
+            "                        dyn:RiseTestB ;",
+            '                    dyn:hasAppVersion "0.1.0"^^xsd:string ;',
+            "                    dyn:hasSoftware dyn:DynaMat_Platform ;",
+            "                    dyn:hasUser dyn:User_Tester ] ]",
         ])
         assert new.count(b"\n") == new.count(b"\r\n")
         assert "re-serializing" not in caplog.text  # before the reference copy below warns
@@ -1172,7 +1205,7 @@ class TestSurgicalWrite:
         env["shaper_ttl"].write_bytes(original)
         _make_three_risetime_tests(env, [15.0, 16.0, 14.0], [0.5, 0.5, 0.5])
 
-        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime") is True
+        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime", user=USER) is True
 
         new = env["shaper_ttl"].read_bytes()
         assert new.startswith(original)
@@ -1193,7 +1226,12 @@ class TestSurgicalWrite:
         new = path.read_bytes().decode("utf-8")
         statement = [line for line in new.splitlines() if line.startswith("dyn:Shaper_PaperShim")]
         assert len(statement) == 1
-        assert statement[0].endswith("prov:wasDerivedFrom dyn:RiseTestA, dyn:RiseTestB ] .")
+        assert statement[0].endswith(
+            'prov:wasGeneratedBy [ a dyn:ConsensusActivity ; '
+            'prov:endedAtTime "2026-12-19T10:30:00"^^xsd:dateTime ; '
+            'prov:wasInformedBy dyn:RiseTestA, dyn:RiseTestB ; '
+            'dyn:hasAppVersion "0.1.0"^^xsd:string ; dyn:hasSoftware dyn:DynaMat_Platform ; '
+            'dyn:hasUser dyn:User_Tester ] ] .')
         assert "\r" not in new
 
     def test_restricted_entry_edited_in_place(self, env):
@@ -1221,7 +1259,7 @@ class TestSurgicalWrite:
         env["om"].graph.add((MATERIAL, DYN.isExportControlled, Literal(True)))
         _make_three_wavespeed_tests(env, [4950.0, 4960.0, 4940.0], [10.0, 10.0, 10.0])
 
-        assert ConsensusRunner(env["om"]).run(str(MATERIAL), "hasWaveSpeed") is True
+        assert ConsensusRunner(env["om"]).run(str(MATERIAL), "hasWaveSpeed", user=USER) is True
 
         new = restricted.read_bytes()
         head = original[:original.index(b"[ a qudt:QuantityValue")]
@@ -1255,6 +1293,77 @@ class TestSurgicalWrite:
         values = [float(g.value(bn, QUDT.numericValue)) for bn in g.objects(SHAPER, DYN.hasRiseTime)]
         assert values == [15.25]
         assert isomorphic(g, _full_rewrite_graph(runner, original, env["ontology"], monkeypatch))
+
+
+# ============================================================================
+# The run that computed the value (2026-12-19)
+# ============================================================================
+
+class TestConsensusRun:
+
+    def test_names_its_user_time_and_code(self, env, monkeypatch):
+        monkeypatch.setattr(consensus_module, "running_code", lambda: CodeState("a" * 40, True))
+        path = env["shaper_ttl"]
+        write_catalog(path, SHAPER, DYN.PulseShaper)
+        _write_rise_time(ConsensusRunner(env["om"]), path)
+        g = read_graph(path)
+        run = g.value(next(g.objects(SHAPER, DYN.hasRiseTime)), PROV.wasGeneratedBy)
+        assert {p: o for p, o in g.predicate_objects(run) if p != PROV.wasInformedBy} == {
+            RDF.type: DYN.ConsensusActivity,
+            DYN.hasUser: URIRef(USER),
+            PROV.endedAtTime: Literal(ENDED.isoformat(), datatype=XSD.dateTime),
+            DYN.hasAppVersion: Literal(config.VERSION, datatype=XSD.string),
+            DYN.hasSoftware: DYN.DynaMat_Platform,
+            DYN.hasAppCommit: Literal("a" * 40, datatype=XSD.string),
+            DYN.hasUncommittedChanges: Literal(True),
+        }
+
+    def test_no_user_no_run(self, env):
+        _make_three_risetime_tests(env, [15.0, 16.0, 14.0], [0.5, 0.5, 0.5])
+        write_catalog(env["shaper_ttl"], SHAPER, DYN.PulseShaper)
+        before = env["shaper_ttl"].read_bytes()
+        with pytest.raises(MissingUserError):
+            ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime", user="")
+        assert env["shaper_ttl"].read_bytes() == before
+
+    def test_the_same_result_again_leaves_the_file_alone(self, env):
+        """A re-analysis that changes nothing must not make the data repository differ."""
+        _make_three_risetime_tests(env, [15.0, 16.0, 14.0], [0.5, 0.5, 0.5])
+        write_catalog(env["shaper_ttl"], SHAPER, DYN.PulseShaper)
+        runner = ConsensusRunner(env["om"])
+        assert runner.run(str(SHAPER), "hasRiseTime", user=USER, now=ENDED) is True
+        first = env["shaper_ttl"].read_bytes()
+        assert runner.run(str(SHAPER), "hasRiseTime", user=str(DYN.User_Other)) is True
+        assert env["shaper_ttl"].read_bytes() == first
+
+    def test_the_same_value_from_other_tests_is_a_new_run(self, env):
+        path = env["shaper_ttl"]
+        write_catalog(path, SHAPER, DYN.PulseShaper)
+        runner = ConsensusRunner(env["om"])
+        _write_rise_time(runner, path)
+        _write_rise_time(runner, path, result=replace(RESULT, test_uris=[str(DYN.RiseTestC)]))
+        g = read_graph(path)
+        value, = g.objects(SHAPER, DYN.hasRiseTime)
+        assert tests_behind(g, value) == {DYN.RiseTestC}
+        assert len(list(g.subjects(RDF.type, DYN.ConsensusActivity))) == 1   # the old run left with its value
+
+    def test_a_value_stored_without_its_run_gets_one(self, env):
+        """As written until 2026-12-19: the same number, ``prov:wasDerivedFrom`` the tests."""
+        path = env["shaper_ttl"]
+        write_catalog(path, SHAPER, DYN.PulseShaper)
+        runner = ConsensusRunner(env["om"])
+        _write_rise_time(runner, path)
+        g = read_graph(path)
+        value, = g.objects(SHAPER, DYN.hasRiseTime)
+        ConsensusRunner._remove_bnode_tree(g, g.value(value, PROV.wasGeneratedBy))
+        g.remove((value, PROV.wasGeneratedBy, None))
+        for test in RESULT.test_uris:
+            g.add((value, PROV.wasDerivedFrom, URIRef(test)))
+        g.serialize(path, format="turtle")
+        _write_rise_time(runner, path)
+        g = read_graph(path)
+        value, = g.objects(SHAPER, DYN.hasRiseTime)
+        assert tests_behind(g, value) == {DYN.RiseTestA, DYN.RiseTestB}
 
 
 # ============================================================================
@@ -1293,7 +1402,7 @@ class TestRiseTimePerBarSystem:
         write_catalog(env["shaper_ttl"], SHAPER, DYN.PulseShaper)
         _rise_tests_on(env, BAR, [20.0, 20.0, 20.0])
         _rise_tests_on(env, DCS_BAR, [30.0, 30.0, 30.0], start=3)
-        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime") is True
+        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime", user=USER) is True
         assert _rise_values(env["shaper_ttl"]) == {BAR: pytest.approx(20.0), DCS_BAR: pytest.approx(30.0)}
 
     def test_counts_are_scoped_to_the_bar_system(self, env):
@@ -1308,7 +1417,7 @@ class TestRiseTimePerBarSystem:
         write_catalog(env["shaper_ttl"], SHAPER, DYN.PulseShaper)
         _rise_tests_on(env, None, [10.0, 10.0, 10.0])
         runner = ConsensusRunner(env["om"])
-        assert runner.run(str(SHAPER), "hasRiseTime") is True          # the legacy pooled value
+        assert runner.run(str(SHAPER), "hasRiseTime", user=USER) is True          # the legacy pooled value
         assert _rise_values(env["shaper_ttl"]) == {None: pytest.approx(10.0)}
         for child in env["elastic"].iterdir():                        # the same shots, now with bars
             for f in child.iterdir():
@@ -1316,17 +1425,17 @@ class TestRiseTimePerBarSystem:
             child.rmdir()
         _rise_tests_on(env, BAR, [20.0, 20.0, 20.0])
         _rise_tests_on(env, DCS_BAR, [30.0, 30.0, 30.0], start=3)
-        assert runner.run(str(SHAPER), "hasRiseTime", bar_system=str(DCS_BAR)) is True
+        assert runner.run(str(SHAPER), "hasRiseTime", bar_system=str(DCS_BAR), user=USER) is True
         assert _rise_values(env["shaper_ttl"]) == {DCS_BAR: pytest.approx(30.0)}
-        assert runner.run(str(SHAPER), "hasRiseTime", bar_system=str(BAR)) is True
+        assert runner.run(str(SHAPER), "hasRiseTime", bar_system=str(BAR), user=USER) is True
         assert _rise_values(env["shaper_ttl"]) == {BAR: pytest.approx(20.0), DCS_BAR: pytest.approx(30.0)}
         _rise_tests_on(env, DCS_BAR, [36.0, 36.0, 36.0], start=6)
-        assert runner.run(str(SHAPER), "hasRiseTime", bar_system=str(DCS_BAR)) is True
+        assert runner.run(str(SHAPER), "hasRiseTime", bar_system=str(DCS_BAR), user=USER) is True
         assert _rise_values(env["shaper_ttl"]) == {BAR: pytest.approx(20.0), DCS_BAR: pytest.approx(33.0)}
 
     def test_tests_without_a_bar_keep_the_untagged_value(self, env):
         write_catalog(env["shaper_ttl"], SHAPER, DYN.PulseShaper)
         _rise_tests_on(env, None, [10.0, 10.0, 10.0])
         _rise_tests_on(env, BAR, [20.0, 20.0, 20.0], start=3)
-        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime") is True
+        assert ConsensusRunner(env["om"]).run(str(SHAPER), "hasRiseTime", user=USER) is True
         assert _rise_values(env["shaper_ttl"]) == {None: pytest.approx(10.0), BAR: pytest.approx(20.0)}

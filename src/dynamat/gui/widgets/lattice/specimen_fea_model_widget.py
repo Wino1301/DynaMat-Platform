@@ -1321,7 +1321,7 @@ class _FEASubForm(QWidget):
             "design_uri": design_info.design_uri,
             "export_config": export,
             "operator_uri": operator_uri,
-            "wasinformedby_batch_uri": (
+            "source_batch_uri": (
                 self._resolved_chain.batch_uri if self._resolved_chain else None
             ),
             "specimen_transform": specimen_transform,

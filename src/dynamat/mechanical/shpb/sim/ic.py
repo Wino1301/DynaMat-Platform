@@ -4,7 +4,7 @@ Incident-velocity initial condition for an SHPB simulation.
 Role
 ----
 Reads the prescribed-motion boundary curve — the specimen *compression*
-velocity vs time — from a specimen's processed SHPB parquet. This is the
+velocity vs time — from a specimen's processed SHPB CSV. This is the
 ``deformation_velocity`` column (``input_face_velocity -
 output_face_velocity``, i.e. the relative velocity across the specimen)
 over ``time_windowed``; it is applied to the loading (max-Z) segment set
@@ -25,8 +25,12 @@ No re-derivation is needed — the SHPB processing already produced the
 column. NaN-padded rows (the window may extend past the recorded pulse)
 are dropped so the load curve is monotone-clean.
 
+The CSV rather than its Parquet twin, as the calibrations do: it is the
+file kept for a saved run (:mod:`dynamat.ontology.kept_analyses`).  Its 7
+digits move the curve by less than 1e-6 of its peak.
+
 **The response end** (2026-12-10). When the test record beside the
-parquet holds the operator's ``dyn:hasResponseEndIndex``, the curve stops
+CSV holds the operator's ``dyn:hasResponseEndIndex``, the curve stops
 there (the rows before the exclusive index): the experiment's response
 ends there, so the boundary condition does too, and
 :func:`~dynamat.mechanical.shpb.sim.deck_builder.build_deck` ends the run
@@ -36,7 +40,7 @@ point). :attr:`IncidentVelocity.response_end` records the index applied.
 Ontology Terms
 --------------
 - ``dyn:hasResponseEndIndex`` — read from the test TTL beside the
-  parquet (:func:`~dynamat.mechanical.shpb.io.response_end.response_end_for_processed`)
+  CSV (:func:`~dynamat.mechanical.shpb.io.response_end.response_end_for_processed`)
 
 Related Modules
 ---------------
@@ -53,12 +57,14 @@ from pathlib import Path
 
 import numpy as np
 
-#: Processed-parquet column names the IC is read from.
+#: Processed-CSV column names the IC is read from.
 _TIME_COLUMN = "time_windowed"
 #: Relative specimen-compression velocity (input_face - output_face). The
 #: fixed-back deck integrates this to the true compression; the raw
 #: input_face_velocity would over-compress by the output-face motion.
 _VELOCITY_COLUMN = "deformation_velocity"
+#: Both, in the order a missing one is reported.
+IC_COLUMNS = (_TIME_COLUMN, _VELOCITY_COLUMN)
 
 
 @dataclass(frozen=True)
@@ -69,18 +75,18 @@ class IncidentVelocity:
     Attributes
     ----------
     time : numpy.ndarray
-        Time base (the parquet's ``time_windowed``), strictly increasing
+        Time base (the CSV's ``time_windowed``), strictly increasing
         after NaN rows are dropped.
     velocity : numpy.ndarray
-        Relative specimen-compression velocity (the parquet's
+        Relative specimen-compression velocity (the CSV's
         ``deformation_velocity`` = input-face minus output-face), same
         length as ``time``. Numerically m/s = mm/ms; the deck's
         prescribed-motion ``sf`` handles the compression sign.
     source : pathlib.Path
-        The processed parquet the curve was read from (provenance).
+        The processed CSV the curve was read from (provenance).
     response_end : int or None
         The operator's response end the curve was cut at (an exclusive
-        row index of the parquet), ``None`` when the test records none
+        row index of the CSV), ``None`` when the test records none
         (the whole segment).
     """
 
@@ -100,14 +106,14 @@ class IncidentVelocity:
         return int(len(self.time))
 
 
-def read_incident_velocity(processed_parquet: str | Path) -> IncidentVelocity:
+def read_incident_velocity(processed_csv: str | Path) -> IncidentVelocity:
     """
-    Read the incident-velocity IC from a processed SHPB parquet.
+    Read the incident-velocity IC from a processed SHPB CSV.
 
     Parameters
     ----------
-    processed_parquet : str or Path
-        Path to ``{SpecimenID}_SHPBTest_processed.parquet``.
+    processed_csv : str or Path
+        Path to ``{SpecimenID}_SHPBTest_processed.csv``.
 
     Returns
     -------
@@ -118,7 +124,7 @@ def read_incident_velocity(processed_parquet: str | Path) -> IncidentVelocity:
     Raises
     ------
     FileNotFoundError
-        If the parquet does not exist.
+        If the CSV does not exist.
     KeyError
         If either required column is absent (the test was processed by an
         older pipeline that predates the face-velocity columns).
@@ -130,16 +136,16 @@ def read_incident_velocity(processed_parquet: str | Path) -> IncidentVelocity:
     from dynamat.mechanical.shpb.io import response_end as RE
     from dynamat.ontology.payload_checksum import check_saved_file
 
-    path = Path(processed_parquet)
+    path = Path(processed_csv)
     if not path.exists():
-        raise FileNotFoundError(f"Processed parquet not found: {path}")
+        raise FileNotFoundError(f"Processed CSV not found: {path}")
     check_saved_file(path, RE.test_ttl_of_processed(path))
 
-    df = pd.read_parquet(path)
-    for column in (_TIME_COLUMN, _VELOCITY_COLUMN):
+    df = pd.read_csv(path, usecols=lambda name: name in IC_COLUMNS)
+    for column in IC_COLUMNS:
         if column not in df.columns:
             raise KeyError(
-                f"Processed parquet {path.name} has no '{column}' column — "
+                f"Processed CSV {path.name} has no '{column}' column — "
                 f"re-process the test to produce the face-velocity series."
             )
 
@@ -150,7 +156,7 @@ def read_incident_velocity(processed_parquet: str | Path) -> IncidentVelocity:
     finite = np.isfinite(time) & np.isfinite(velocity)
     if not finite.any():
         raise ValueError(
-            f"Processed parquet {path.name} has no finite "
+            f"Processed CSV {path.name} has no finite "
             f"({_TIME_COLUMN}, {_VELOCITY_COLUMN}) samples."
         )
     return IncidentVelocity(

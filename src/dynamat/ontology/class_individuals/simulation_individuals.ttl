@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 University of Texas at El Paso
 # SPDX-License-Identifier: CC-BY-4.0
+@prefix prov: <http://www.w3.org/ns/prov#> .
 @prefix dyn: <https://dynamat.utep.edu/ontology#> .
 @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -38,8 +39,16 @@
 # =============================================================================
 
 #################################################################
-#    Software Model Individual (Only LSDYNA_R14)
+#    Software Individuals (the platform and the solver)
 #################################################################
+
+# No dyn:hasVersion: the code differs from run to run and is stated on
+# each one (dyn:hasAppCommit).
+dyn:DynaMat_Platform rdf:type owl:NamedIndividual, dyn:SoftwareModel ;
+    rdfs:label "DynaMat Platform"@en ;
+    dyn:hasName "DynaMat Platform"@en ;
+    dyn:hasSoftwareType "Data management and analysis"@en ;
+    dyn:hasDescription "This platform: the program behind the SHPB analyses, calibrations, bounds derivations, model generations and simulation decks recorded with it"@en .
 
 dyn:LSDYNA_R14 rdf:type owl:NamedIndividual, dyn:SoftwareModel ;
     rdfs:label "LS-DYNA R14"@en ;

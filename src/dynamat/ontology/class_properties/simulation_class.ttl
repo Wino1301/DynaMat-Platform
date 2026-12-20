@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 University of Texas at El Paso
 # SPDX-License-Identifier: CC-BY-4.0
+@prefix prov: <http://www.w3.org/ns/prov#> .
 @prefix dyn: <https://dynamat.utep.edu/ontology#> .
 @prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
 @prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
@@ -39,6 +40,7 @@
 #################################################################
 
 dyn:hasSoftwareModel rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:subPropertyOf dyn:hasSoftware ;
     rdfs:domain dyn:SHPBSimulationActivity ;
     rdfs:range dyn:SoftwareModel ;
     rdfs:label "Software Model"@en ;
@@ -111,7 +113,7 @@ dyn:hasSoftwareType rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SoftwareModel ;
     rdfs:range xsd:string ;
     rdfs:label "Software Type"@en ;
-    rdfs:comment "Solver family of a SoftwareModel individual (e.g. 'Explicit FEA')."@en .
+    rdfs:comment "What kind of program a SoftwareModel individual is (e.g. 'Explicit FEA')."@en .
 
 dyn:hasModelType rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:MaterialModel ;

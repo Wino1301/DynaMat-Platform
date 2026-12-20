@@ -11,7 +11,8 @@ Nothing reads or writes the developer's real data tree.
 
 Ontology Terms
 --------------
-- ``dyn:User`` -- ``dyn:User_SvcTester``, the saving user
+- ``dyn:User`` -- ``dyn:User_SvcTester``, the saving user, and
+  ``dyn:User_ErwinCazares``, the operator the frozen SHPB record names
 - ``dyn:Material`` / ``dyn:hasMaterialCode`` / ``dyn:isExportControlled``
   -- ``dyn:SvcAlloy`` (``SVCA``, open), ``dyn:SvcControlled`` (``SVCX``)
 - ``dyn:SpecimenBatchID`` -- ``dyn:SvcBatch``, populates the material
@@ -72,6 +73,10 @@ CATALOG_TTL = """\
 dyn:User_SvcTester a owl:NamedIndividual, dyn:User ;
     rdfs:label "Service Tester" ;
     dyn:hasName "Service Tester" .
+
+dyn:User_ErwinCazares a owl:NamedIndividual, dyn:User ;
+    rdfs:label "Fixture Operator" ;
+    dyn:hasName "Fixture Operator" .
 
 dyn:SvcAlloy a owl:NamedIndividual, dyn:Material ;
     rdfs:label "Service Alloy" ;

@@ -283,7 +283,7 @@ class TestRunOperatorAndVersion:
             specimen_dir=tmp_path / "DYNML-X-0001",
             specimen_uri="dyn:DYNML_X_0001",
             mesh_model_uri="dyn:DYNML_X_0001_Model_001",
-            jc_card_uri=None, source_test_uri=None,
+            jc_card_uri=None, source_test_uri=None, processed_csv=None,
         )
         resolved.specimen_dir.mkdir()
         monkeypatch.setattr(
@@ -319,12 +319,17 @@ class TestRunOperatorAndVersion:
             return SimpleNamespace(ttl_path=None)
 
         monkeypatch.setattr(W, "write_sim_run_bundle", _fake_write)
-        R.run_specimen_simulation(
+        monkeypatch.setattr("dynamat.ontology.kept_analyses.unlinked_note",
+                            lambda folder: f"replaced in {folder.name}")
+        out = R.run_specimen_simulation(
             ontology_manager, "DYNML-X-0001", solve=False,
             operator_uri="dyn:User_Test",
         )
+        # What the batch runner shows: the test was analysed again meanwhile.
+        assert out.message.endswith("(SimRun_001). replaced in DYNML-X-0001_SimRun_001")
         rec = captured["record"]
         assert rec.app_version == Config.VERSION
+        assert rec.code == Config.CODE  # the code the run is built with
         assert rec.operator_uri == "dyn:User_Test"
         assert rec.created_by_uri == "dyn:User_Test"
 

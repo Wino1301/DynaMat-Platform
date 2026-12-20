@@ -1,5 +1,6 @@
 # SPDX-FileCopyrightText: 2026 University of Texas at El Paso
 # SPDX-License-Identifier: CC-BY-4.0
+@prefix prov: <http://www.w3.org/ns/prov#> .
 @prefix dc: <http://purl.org/dc/terms/> .
 @prefix dyn: <https://dynamat.utep.edu/ontology#> .
 @prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
@@ -55,6 +56,7 @@ dyn:hasSHPBCompressionTest rdf:type owl:ObjectProperty ;
 ###  https://dynamat.utep.edu/ontology#hasStrikerBar
 dyn:hasStrikerBar rdf:type owl:ObjectProperty ,
                            owl:FunctionalProperty ;
+                  rdfs:subPropertyOf prov:used ;
                   rdfs:domain dyn:SHPBCompression ;
                   rdfs:range dyn:StrikerBar ;
                   rdfs:comment "Striker bar used in SHPB test"@en ;
@@ -68,6 +70,7 @@ dyn:hasStrikerBar rdf:type owl:ObjectProperty ,
 ###  https://dynamat.utep.edu/ontology#hasIncidentBar
 dyn:hasIncidentBar rdf:type owl:ObjectProperty ,
                             owl:FunctionalProperty ;
+                   rdfs:subPropertyOf prov:used ;
                    rdfs:domain dyn:SHPBCompression ;
                    rdfs:range dyn:IncidentBar ;
                    rdfs:comment "Incident bar used in SHPB test"@en ;
@@ -81,6 +84,7 @@ dyn:hasIncidentBar rdf:type owl:ObjectProperty ,
 ###  https://dynamat.utep.edu/ontology#hasTransmissionBar
 dyn:hasTransmissionBar rdf:type owl:ObjectProperty ,
                                 owl:FunctionalProperty ;
+                       rdfs:subPropertyOf prov:used ;
                        rdfs:domain dyn:SHPBCompression ;
                        rdfs:range dyn:TransmissionBar ;
                        rdfs:comment "Transmission bar used in SHPB test"@en ;
@@ -94,6 +98,7 @@ dyn:hasTransmissionBar rdf:type owl:ObjectProperty ,
 ###  https://dynamat.utep.edu/ontology#hasIncidentStrainGauge
 dyn:hasIncidentStrainGauge rdf:type owl:ObjectProperty ,
                                     owl:FunctionalProperty ;
+                           rdfs:subPropertyOf prov:used ;
                            rdfs:domain dyn:SHPBCompression ;
                            rdfs:range dyn:StrainGauge ;
                            rdfs:comment "Strain gauge on incident bar for measuring incident and reflected pulses"@en ;
@@ -107,6 +112,7 @@ dyn:hasIncidentStrainGauge rdf:type owl:ObjectProperty ,
 ###  https://dynamat.utep.edu/ontology#hasTransmissionStrainGauge
 dyn:hasTransmissionStrainGauge rdf:type owl:ObjectProperty ,
                                         owl:FunctionalProperty ;
+                               rdfs:subPropertyOf prov:used ;
                                rdfs:domain dyn:SHPBCompression ;
                                rdfs:range dyn:StrainGauge ;
                                rdfs:comment "Strain gauge on transmission bar for measuring transmitted pulse"@en ;
@@ -120,6 +126,7 @@ dyn:hasTransmissionStrainGauge rdf:type owl:ObjectProperty ,
 ###  https://dynamat.utep.edu/ontology#hasMomentumTrap
 dyn:hasMomentumTrap rdf:type owl:ObjectProperty ,
                              owl:FunctionalProperty ;
+                    rdfs:subPropertyOf prov:used ;
                     rdfs:domain dyn:SHPBCompression ;
                     rdfs:range dyn:MomentumTrap ;
                     rdfs:comment "Momentum trap configuration used"@en ;
@@ -133,6 +140,7 @@ dyn:hasMomentumTrap rdf:type owl:ObjectProperty ,
 ###  https://dynamat.utep.edu/ontology#hasPulseShaper
 dyn:hasPulseShaper rdf:type owl:ObjectProperty ,
                             owl:FunctionalProperty ;
+                   rdfs:subPropertyOf prov:used ;
                    rdfs:domain dyn:SHPBCompression ;
                    rdfs:range dyn:PulseShaper ;
                    rdfs:comment "Pulse shaper instance used (material accessed via hasMaterial)"@en ;
@@ -559,6 +567,20 @@ dyn:SHPBCompression rdf:type owl:Class ;
                     rdfs:comment "Split Hopkinson Pressure Bar compression test for dynamic material characterization. Includes equipment configuration, test conditions, signal processing parameters, and analysis results."@en .
 
 
+###  https://dynamat.utep.edu/ontology#SHPBAnalysisActivity
+dyn:SHPBAnalysisActivity rdf:type owl:Class ;
+                         rdfs:subClassOf dyn:ComputationalActivity ;
+                         rdfs:label "SHPB Analysis Activity"@en ;
+                         rdfs:comment "One analysis of one SHPB test: from the raw signals to the processed file and the values computed on the way. It prov:used the raw data file and is prov:wasInformedBy the test (the shot, a dyn:SHPBCompression); the processed files are prov:wasGeneratedBy it. dyn:hasUser is the analyst, who need not be the shot's operator. Analysing a test again is a new individual: the analyses of one test are siblings, ordered by date, and none is linked to an earlier one. A test keeps its current analysis (dyn:hasAnalysis) and those whose files another activity used."@en .
+
+
+###  https://dynamat.utep.edu/ontology#ConsensusActivity
+dyn:ConsensusActivity rdf:type owl:Class ;
+                      rdfs:subClassOf dyn:ComputationalActivity ;
+                      rdfs:label "Consensus Activity"@en ;
+                      rdfs:comment "One run of the platform's consensus (ConsensusRunner): the median of what several SHPB tests measured, with their scaled median absolute deviation as its uncertainty, for one property of one catalog entry (a bar's dyn:hasEchoSpeed, a material's dyn:hasWaveSpeed, a pulse shaper's dyn:hasRiseTime). The value is prov:wasGeneratedBy it, and it is prov:wasInformedBy each test that contributed. dyn:hasUser is the person whose save started it. Stored as a blank node inside the value, so it is kept, moved and deleted with it. Not the aggregation of a calibration's seed runs (dyn:EnsembleCalibrationActivity)."@en .
+
+
 ###  https://dynamat.utep.edu/ontology#Specimen
 dyn:Specimen rdf:type owl:Class .
 
@@ -619,6 +641,15 @@ dyn:hasAlignmentParams rdf:type owl:ObjectProperty ,
 #################################################################
 #    Data Properties - Analysis Metadata (Workflow Section 12)
 #################################################################
+
+###  https://dynamat.utep.edu/ontology#hasAnalysis
+dyn:hasAnalysis rdf:type owl:ObjectProperty ,
+                         owl:FunctionalProperty ;
+                rdfs:domain dyn:SHPBCompression ;
+                rdfs:range dyn:SHPBAnalysisActivity ;
+                rdfs:comment "The test's current analysis, the one its record and processed files hold; moved to the new one when the test is analysed again. Earlier analyses point back at the test (prov:wasInformedBy) and are not listed here."@en ;
+                rdfs:label "Analysis"@en .
+
 
 ###  https://dynamat.utep.edu/ontology#hasAnalysisTimestamp
 dyn:hasAnalysisTimestamp rdf:type owl:DatatypeProperty ,

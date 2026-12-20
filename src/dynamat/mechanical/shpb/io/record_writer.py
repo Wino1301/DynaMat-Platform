@@ -25,7 +25,8 @@ the same gate, with the same provenance:
    processed CSV + parquet twin, their ``dyn:AnalysisFile`` metadata with
    the checksum of each file, the bar wave speed the analysis used, the
    measured rise time (and wave speed, elastic), the gauge
-   calibration certificate (elastic), the provenance stamps
+   calibration certificate (elastic), the analysis run
+   (:func:`add_analysis_run`), the provenance stamps
    (:mod:`dynamat.ontology.provenance`), all staged under
    ``<save_dir>/.staging``; then the ``InputContract`` gate on the
    in-memory graph; on pass the staged tree is promoted, the specimen
@@ -43,9 +44,24 @@ creation stamps of the target TTL and adds modification stamps
 Test" and written back to that file is an edit; the headless analysis
 of a setup record is one too).
 
+The test is the shot and the analysis is a separate activity.  An edit
+keeps the stored operator of the test (``dyn:hasUser``, who fired the
+shot); whoever analyses it is the ``dyn:hasUser`` of the analysis run.
+Each save writes a new run and points the test's ``dyn:hasAnalysis`` at
+it.  The processed files are named after their bytes
+(:func:`~dynamat.ontology.payload_checksum.processed_file_name`), so a
+calibration's link names the version it read.  A version a saved run
+read is kept under ``analyses/``
+(:mod:`dynamat.ontology.kept_analyses`); the new record describes each of
+them, so that link still resolves.  The copies themselves are not touched.
+
 Ontology Terms
 --------------
 - ``dyn:SHPBCompression`` -- the test
+- ``dyn:SHPBAnalysisActivity`` -- the analysis run: ``prov:used`` the raw
+  file, ``prov:wasInformedBy`` the test, ``prov:endedAtTime``, its analyst,
+  stamps and code; the processed files are ``prov:wasGeneratedBy`` it
+- ``dyn:hasAnalysis`` -- test -> its current analysis run
 - ``dyn:PulseDetectionParams`` / ``dyn:SegmentationParams`` /
   ``dyn:AlignmentParams`` / ``dyn:DAQChannelConfig`` /
   ``dyn:ScienceTrustCard`` -- sub-instances
@@ -88,7 +104,9 @@ Related Modules
   windowed / processed series graph
 - :mod:`dynamat.mechanical.shpb.io.processed_files` -- the processed
   files' format, shared with the regenerator
-- :mod:`dynamat.ontology.payload_checksum` -- the checksums
+- :mod:`dynamat.ontology.payload_checksum` -- the checksums and the
+  processed files' names
+- :mod:`dynamat.ontology.kept_analyses` -- the versions saved runs read
 - :mod:`dynamat.ontology.input_contract` -- the gate
 - :mod:`dynamat.ontology.provenance` -- the stamps
 
@@ -105,7 +123,7 @@ import logging
 import shutil
 import tempfile
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -153,7 +171,7 @@ DETECTION_LINKS = {
 # stamped at export); the equipment page graph leaves them out.
 EQUIPMENT_EXCLUDED_PROPERTIES = frozenset({
     "hasAlignmentParams", "hasScienceTrustCard", "hasPulseDetectionParams",
-    "hasSegmentationParams", "hasDataSeries", "hasAnalysisFile",
+    "hasSegmentationParams", "hasDataSeries", "hasAnalysisFile", "hasAnalysis",
     "hasIncidentStrainGauge", "hasTransmissionStrainGauge", "hasUser",
     # the alignment page's results and search (alignment_graph)
     "hasTransmittedShift", "hasReflectedShift", "hasFrontIndex", "hasShiftSearch",
@@ -636,7 +654,9 @@ def rename_instance_ids(graph: Graph, state: Any, ns_manager: Any) -> Graph:
     ``_val_shift_search...`` -> ``<test id>_shift_search...``; raw series, raw CSV, windowed
     and processed series and the processed CSV by the URIs the state
     recorded (the raw-data page may have used a ``_val`` prefix, before
-    the test ID existed).  Blank-node subjects stay blank nodes.
+    the test ID existed).  Blank-node subjects stay blank nodes.  The
+    processed CSV gets its final name, with its version, when the file is
+    written (:func:`_stage_files`).
 
     Parameters
     ----------
@@ -1099,21 +1119,27 @@ def _remove_values(final: Graph, subject: URIRef, prop: URIRef) -> None:
 
 
 def add_calibration_certificate(final: Graph, state: Any, test_id_clean: str) -> None:
-    """Elastic tests: the ``dyn:GaugeCalibrationCertificate`` with its TC metric."""
+    """
+    Elastic tests: the ``dyn:GaugeCalibrationCertificate`` with its TC metric.
+
+    Its ``prov:generatedAtTime`` is the time of the analysis that computed
+    the TC (``dyn:hasAnalysisTimestamp``), an ``xsd:dateTime`` as PROV-O
+    requires.  Until 2026-12-19 it was the test's date.
+    """
     if not (state.is_elastic and state.has_metrics()):
         return
     tc = state.get_metric('TC')
     inc_gauge, trs_gauge = state.gauge_mapping.get('incident'), state.gauge_mapping.get('transmitted')
-    test_date = (state.equipment_form_data or {}).get(f"{DYN_NS}hasTestDate")
-    if not (tc and not tc.skipped and inc_gauge and trs_gauge and test_date):
+    test_uri = _DYN[test_id_clean]
+    analysed = final.value(test_uri, _DYN.hasAnalysisTimestamp)
+    if not (tc and not tc.skipped and inc_gauge and trs_gauge and analysed is not None):
         return
     cert = _DYN[f"CalCert_{test_id_clean}"]
-    test_uri = _DYN[test_id_clean]
     final.add((cert, RDF.type, _DYN.GaugeCalibrationCertificate))
     final.add((cert, _DYN.hasIncidentGauge, URIRef(inc_gauge)))
     final.add((cert, _DYN.hasTransmissionGauge, URIRef(trs_gauge)))
     final.add((cert, _PROV.wasGeneratedBy, test_uri))
-    final.add((cert, _PROV.generatedAtTime, RDFLiteral(str(test_date), datatype=XSD.date)))
+    final.add((cert, _PROV.generatedAtTime, RDFLiteral(str(analysed), datatype=XSD.dateTime)))
     measurement = BNode()
     final.add((cert, _DQV.hasQualityMeasurement, measurement))
     final.add((measurement, _DQV.isMeasurementOf, _DYN.Metric_TC))
@@ -1128,37 +1154,48 @@ def add_calibration_certificate(final: Graph, state: Any, test_id_clean: str) ->
 
 def apply_test_stamps(
     final: Graph, test_node: URIRef, user: str, *, is_new: bool, target_ttl: Path,
-    now: datetime | None = None,
+    now: datetime | None = None, keep_operator: bool = False,
 ) -> None:
     """
     Operator and provenance stamps on the test (or its shift search), through the shared stamp writer.
 
-    ``dyn:hasUser`` is *user*; :func:`dynamat.ontology.provenance.
-    apply_provenance_stamps` decides the rest: a new test gets creation
-    stamps, an edit keeps the stored ``dyn:hasCreatedBy`` /
-    ``dyn:hasCreatedDate`` of *target_ttl* (fresh ones when it cannot be
-    read or has none) and gets modification stamps.  Any stamp already
-    on the node (from a page graph) is replaced.
-    """
-    from dynamat.ontology.provenance import (
-        HAS_APP_VERSION, STAMP_PREDICATES, apply_provenance_stamps, read_creation_stamps,
-    )
+    :func:`dynamat.ontology.provenance.apply_provenance_stamps` decides
+    the stamps: a new test gets creation stamps, an edit keeps the stored
+    ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` of *target_ttl* (fresh
+    ones when it cannot be read or has none) and gets modification stamps.
+    Any stamp already on the node (from a page graph) is replaced.
 
-    existing = None
+    ``dyn:hasUser`` is *user*, or with *keep_operator* the one(s) the
+    stored record names on an edit: saving a test again does not change
+    who fired the shot.
+    """
+    from dynamat.ontology.provenance import apply_provenance_stamps, read_creation_stamps
+
+    existing, operators = None, []
     if not is_new:
         existing = {}
         try:
             stored = Graph()
             stored.parse(str(target_ttl), format="turtle")
             existing = read_creation_stamps(stored, test_node)
+            if keep_operator:
+                operators = list(stored.objects(test_node, _DYN.hasUser))
         except Exception as exc:  # unreadable stored TTL: credit this export as the creation
             logger.warning("Could not load existing provenance from %s: %s; fresh creation stamps",
                            target_ttl, exc)
-    stamps = apply_provenance_stamps({}, user, existing=existing, now=now)
-    final.remove((test_node, _DYN.hasUser, None))
+    _write_stamps(final, test_node, operators or [URIRef(user)],
+                  apply_provenance_stamps({}, user, existing=existing, now=now))
+
+
+def _write_stamps(final: Graph, node: URIRef, users: Iterable[URIRef], stamps: dict[str, Any]) -> None:
+    """Set ``dyn:hasUser`` and the provenance *stamps* on *node*, replacing any it has."""
+    from dynamat.ontology.provenance import HAS_APP_VERSION, STAMP_PREDICATES
+
+    final.remove((node, _DYN.hasUser, None))
     for predicate in STAMP_PREDICATES:
-        final.remove((test_node, URIRef(predicate), None))
-    final.add((test_node, _DYN.hasUser, URIRef(user)))
+        final.remove((node, URIRef(predicate), None))
+    for who in users:
+        final.add((node, _DYN.hasUser, who))
     for predicate, value in stamps.items():
         if predicate == HAS_APP_VERSION:
             obj = RDFLiteral(str(value), datatype=XSD.string)
@@ -1168,7 +1205,56 @@ def apply_test_stamps(
             # A stored creation date may be a plain xsd:date (both are allowed).
             text = str(value)
             obj = RDFLiteral(text, datatype=XSD.dateTime if "T" in text else XSD.date)
-        final.add((test_node, URIRef(predicate), obj))
+        final.add((node, URIRef(predicate), obj))
+
+
+def add_analysis_run(
+    final: Graph, test_node: URIRef, user: str, *, raw_file: URIRef,
+    processed: Iterable[URIRef], now: datetime | None = None,
+) -> URIRef:
+    """
+    Record the analysis that made this record as an activity of its own.
+
+    The run is named after the test and the time of its analysis
+    (``<test>_Analysis_<YYYYMMDDTHHMMSS>``, from ``dyn:hasAnalysisTimestamp``;
+    *now* for a record without one) and becomes the test's current analysis
+    (``dyn:hasAnalysis``).
+
+    Parameters
+    ----------
+    final : rdflib.Graph
+        The record's graph; mutated.
+    test_node : URIRef
+        The test.
+    user : str
+        Full ``dyn:User`` URI of the analyst.
+    raw_file : URIRef
+        Node of the raw CSV it read.
+    processed : iterable of URIRef
+        Nodes of the files it made.
+    now : datetime or None, optional
+        Stamp time; defaults to now.
+
+    Returns
+    -------
+    URIRef
+        The run.
+    """
+    from dynamat.ontology.provenance import add_code_stamps, apply_provenance_stamps, running_code
+
+    stated = final.value(test_node, _DYN.hasAnalysisTimestamp)
+    analysed = datetime.fromisoformat(str(stated)) if stated is not None else now or datetime.now()
+    run = URIRef(f"{test_node}_Analysis_{analysed:%Y%m%dT%H%M%S}")
+    final.add((run, RDF.type, _DYN.SHPBAnalysisActivity))
+    final.add((run, _PROV.used, raw_file))
+    final.add((run, _PROV.wasInformedBy, test_node))
+    final.add((run, _PROV.endedAtTime, RDFLiteral(analysed.isoformat(), datatype=XSD.dateTime)))
+    _write_stamps(final, run, [URIRef(user)], apply_provenance_stamps({}, user, now=now))
+    add_code_stamps(final, run, running_code())
+    for node in processed:
+        final.add((node, _PROV.wasGeneratedBy, run))
+    final.set((test_node, _DYN.hasAnalysis, run))
+    return run
 
 
 def validation_scope(graph: Graph) -> set[str]:
@@ -1300,9 +1386,9 @@ def link_test_to_specimen(
         return False
 
 
-def trigger_consensus(state: Any, ontology_manager: OntologyManager) -> list[str]:
+def trigger_consensus(state: Any, ontology_manager: OntologyManager, user: str) -> list[str]:
     """
-    The post-write consensus trigger (non-blocking).
+    The post-write consensus trigger (non-blocking), run in the name of *user* (a full ``dyn:User`` URI).
 
     Every test: the transmission bar's echo speed (``hasEchoSpeed`` on the
     bar) and its material's wave speed (``hasWaveSpeed``), and the pulse
@@ -1337,7 +1423,7 @@ def trigger_consensus(state: Any, ontology_manager: OntologyManager) -> list[str
                 continue
             n = runner.count_tests(subject, prop, bar_system)
             if n >= config.MIN_CONSENSUS_TESTS and n % config.CONSENSUS_TRIGGER_INTERVAL == 0:
-                runner.run(subject, property_name=prop, bar_system=bar_system)
+                runner.run(subject, property_name=prop, bar_system=bar_system, user=user)
                 ran.append(prop)
                 logger.info("%s consensus updated (N=%d)", prop, n)
     except Exception as exc:  # consensus never blocks a saved test
@@ -1455,13 +1541,15 @@ def write_test_bundle(
     ontology_manager : OntologyManager
         Ontology (writer, gate, units).
     user : str
-        Full ``dyn:User`` URI: ``dyn:hasUser`` and the stamps.
+        Full ``dyn:User`` URI of the person saving: the stamps, the
+        analyst of the analysis run, and the test's operator
+        (``dyn:hasUser``) when it is new or its record names none.
     stage : {"analysis", "setup"}, optional
         ``"setup"``: conditions-only record, gated with the setup stage
         shape, no files.
     is_new : bool, optional
         ``False``: an edit of the TTL at the target path (stored
-        creation stamps kept).
+        creation stamps and operator kept).
     dry_run : bool, optional
         Stage into a temporary folder outside the data tree, gate, and
         write nothing.
@@ -1484,6 +1572,7 @@ def write_test_bundle(
     """
     from dynamat.gui.parsers import InstanceWriter, rdf_core
     from dynamat.ontology.input_contract import augment_with_external_types, get_cached_contract
+    from dynamat.ontology.kept_analyses import add_kept_versions
     from dynamat.ontology.provenance import MissingUserError
     from dynamat.ontology.record_stages import SHPB_SETUP_SHAPE
 
@@ -1511,12 +1600,15 @@ def write_test_bundle(
         timestamp = (now or datetime.now()).isoformat()
 
         if stage == "analysis":
-            _stage_files(state, final, staging_dir, clean, ns, timestamp)
+            processed = _stage_files(state, final, staging_dir, clean, ns, timestamp)
             set_pulse_speed(final, test_node, state, ontology_manager=ontology_manager, ns_manager=ns)
             add_measured_pulse_properties(final, test_node, state, ontology_manager=ontology_manager,
                                           ns_manager=ns)
             add_calibration_certificate(final, state, clean)
-        apply_test_stamps(final, test_node, user, is_new=is_new, target_ttl=target_ttl, now=now)
+            add_analysis_run(final, test_node, user, raw_file=_DYN[f"{clean}_raw_csv"],
+                             processed=processed, now=now)
+        apply_test_stamps(final, test_node, user, is_new=is_new, target_ttl=target_ttl, now=now,
+                          keep_operator=True)
         # The shift search is an activity too: its operator and stamps (an
         # edit keeps the stored search's creation stamps, if it had one).
         for activity in list(final.subjects(RDF.type, _DYN.ShiftSearchActivity)):
@@ -1538,6 +1630,10 @@ def write_test_bundle(
         for s, o in list(final.subject_objects(RDF.type)):
             if not set(final.predicates(s)) - {RDF.type}:
                 final.remove((s, RDF.type, o))
+        if stage == "analysis":
+            # After the gate: each kept version passed it when it was saved,
+            # and a rule added since must not stop a new analysis.
+            add_kept_versions(final, test_node, save_dir)
         rdf_core.save_graph(final, staging_dir / f"{clean}.ttl", exact=_pulse_speed_values(final, test_node))
         files = promote_staging(staging_dir, save_dir)
         promoted = True
@@ -1546,7 +1642,8 @@ def write_test_bundle(
         linked = False
         if not state.is_elastic:
             linked = link_test_to_specimen(save_dir, state.specimen_id, state.specimen_uri, clean, writer=writer)
-        consensus = trigger_consensus(state, ontology_manager) if (run_consensus and stage == "analysis") else []
+        consensus = (trigger_consensus(state, ontology_manager, user)
+                     if run_consensus and stage == "analysis" else [])
         logger.info("Test %s written to %s", test_id, target_ttl)
         return RecordWriteResult(**result_kw, written=True, files=tuple(files), linked_specimen=linked,
                                consensus=tuple(consensus))
@@ -1559,11 +1656,24 @@ def write_test_bundle(
             shutil.rmtree(staging_dir, ignore_errors=True)
 
 
-def _stage_files(state: Any, final: Graph, staging_dir: Path, clean: str, ns: Any, timestamp: str) -> None:
-    """Raw CSV, processed CSV and parquet into *staging_dir*, with their file metadata on *final*."""
+def _stage_files(
+    state: Any, final: Graph, staging_dir: Path, clean: str, ns: Any, timestamp: str,
+) -> list[URIRef]:
+    """
+    Raw CSV, processed CSV and parquet into *staging_dir*, with their file metadata on *final*.
+
+    A processed file's node is named after its bytes, known only now: the
+    page graphs' ``<test>_processed_csv`` is renamed wherever it occurs.
+
+    Returns
+    -------
+    list of URIRef
+        The processed files' nodes; empty without calculation results.
+    """
     import pandas as pd
 
     from dynamat.gui.parsers import rdf_core
+    from dynamat.ontology.payload_checksum import digest_bytes, processed_file_name
     from .csv_data_handler import CSVDataHandler
 
     def lit(value):
@@ -1582,7 +1692,7 @@ def _stage_files(state: Any, final: Graph, staging_dir: Path, clean: str, ns: An
                    staging_dir, timestamp, lit)
 
     if not state.calculation_results:
-        return
+        return []
     processed_dir = staging_dir / "processed"
     processed_dir.mkdir(parents=True, exist_ok=True)
     # Scalar uncertainty channels live on the DataSeries as
@@ -1590,17 +1700,19 @@ def _stage_files(state: Any, final: Graph, staging_dir: Path, clean: str, ns: An
     series = {k: v for k, v in state.calculation_results.items() if hasattr(v, '__len__')}
     frame = pd.DataFrame(series)
     processed_path = processed_dir / f"{clean}_processed.csv"
-    processed_path.write_bytes(processed_files.csv_bytes(frame))
-    processed_node = rdf_core.create_instance_uri(f"{clean}_processed_csv", ns)
+    csv = processed_files.csv_bytes(frame)
+    processed_path.write_bytes(csv)
+    processed_node = _DYN[processed_file_name(clean, "csv", digest_bytes(csv))]
+    _rename_node(final, _DYN[f"{clean}_processed_csv"], processed_node)
     final.remove((processed_node, _DYN.hasColumnCount, None))
     _describe_file(final, processed_node, processed_path, staging_dir, timestamp, lit)
 
     parquet = processed_files.parquet_bytes(frame)
     if parquet is None:
-        return
+        return [processed_node]
     parquet_path = processed_dir / f"{clean}_processed.parquet"
     parquet_path.write_bytes(parquet)
-    parquet_node = rdf_core.create_instance_uri(f"{clean}_processed_parquet", ns)
+    parquet_node = _DYN[processed_file_name(clean, "parquet", digest_bytes(parquet))]
     final.add((parquet_node, RDF.type, _DYN.AnalysisFile))
     _describe_file(final, parquet_node, parquet_path, staging_dir, timestamp, lit)
     final.set((parquet_node, _DYN.hasFileFormat, lit("parquet")))
@@ -1613,6 +1725,14 @@ def _stage_files(state: Any, final: Graph, staging_dir: Path, clean: str, ns: An
     # Every series in the CSV is in the parquet twin too.
     for series_node in list(final.subjects(_DYN.hasDataFile, processed_node)):
         final.add((series_node, _DYN.hasDataFile, parquet_node))
+    return [processed_node, parquet_node]
+
+
+def _rename_node(graph: Graph, old: URIRef, new: URIRef) -> None:
+    """Replace *old* by *new* in every triple of *graph*, as subject and as object."""
+    for s, p, o in [*graph.triples((old, None, None)), *graph.triples((None, None, old))]:
+        graph.remove((s, p, o))
+        graph.add((new if s == old else s, p, new if o == old else o))
 
 
 def _describe_file(

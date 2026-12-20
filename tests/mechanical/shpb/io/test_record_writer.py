@@ -46,7 +46,12 @@ Validates that:
   one only at a multiple of the interval;
 - ``apply_test_stamps`` gives a new test creation stamps, an edit the
   stored ones plus modification stamps (and a stored ``xsd:date`` stays a
-  date), an unreadable stored TTL fresh creation stamps;
+  date), an unreadable stored TTL fresh creation stamps; with
+  ``keep_operator`` an edit keeps the stored ``dyn:hasUser``;
+- ``add_analysis_run`` names the run after the test and its analysis time,
+  links it to the test, the raw file and the processed files, gives it the
+  analyst, creation stamps and the running code, and moves
+  ``dyn:hasAnalysis`` to it;
 - ``export_graph`` links the raw CSV under the prefix the raw series
   were named with; ``detection_graph`` fills a missing
   ``dyn:appliedToSeries``;
@@ -55,6 +60,7 @@ Validates that:
 
 from __future__ import annotations
 
+from datetime import datetime
 from types import SimpleNamespace
 
 import numpy as np
@@ -62,6 +68,7 @@ import pytest
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
+from dynamat.code_version import CodeState
 from dynamat.mechanical.shpb.io import record_writer as tr
 from dynamat.mechanical.shpb.io.record_setup import (
     COMPUTED_PULSE_PROPERTIES,
@@ -648,13 +655,14 @@ class TestStrikerVelocity:
 
 class TestTriggerConsensus:
     _SHAPER, _INCIDENT = str(DYN.Shaper), str(DYN.IncidentBar)
+    _ANALYST = str(DYN.User_Analyst)
 
     def _run(self, monkeypatch, counts, **state):
         """``trigger_consensus`` with a runner that counts *counts* per property; returns (ran, its run calls)."""
         from dynamat.config import config
         from dynamat.ontology import consensus
 
-        calls = []
+        calls, analyst = [], self._ANALYST
 
         class Runner:
             def __init__(self, _om):
@@ -663,7 +671,8 @@ class TestTriggerConsensus:
             def count_tests(self, individual_uri, property_name, bar_system=None):
                 return counts.get(property_name, 0)
 
-            def run(self, individual_uri, property_name, bar_system=None):
+            def run(self, individual_uri, property_name, bar_system=None, *, user):
+                assert user == analyst
                 calls.append((individual_uri, property_name, bar_system))
                 return True
 
@@ -675,7 +684,7 @@ class TestTriggerConsensus:
                                          f"{DYN_NS}hasPulseShaper": self._SHAPER},
                     equipment_properties={"transmission_bar": {"material_uri": str(DYN.C350)},
                                           "incident_bar": {"material_uri": str(DYN.Other)}})
-        return tr.trigger_consensus(_state(**{**base, **state}), None), calls
+        return tr.trigger_consensus(_state(**{**base, **state}), None, self._ANALYST), calls
 
     @pytest.mark.parametrize("is_elastic", [False, True], ids=["specimen", "elastic"])
     def test_every_test_informs_all_three(self, monkeypatch, is_elastic):
@@ -747,6 +756,64 @@ class TestApplyTestStamps:
         tr.apply_test_stamps(g, DYN.T0001, self.USER, is_new=False, target_ttl=path)
         s = self._stamps(g)
         assert s["hasCreatedBy"] == {self.USER} and s["hasModifiedBy"] == {self.USER}
+
+    @pytest.mark.parametrize("is_new, keep, expected", [
+        (False, True, {DYN_NS + "User_Shot"}),    # a test saved again: who fired the shot stays
+        (False, False, {USER}),                   # its shift search: who saves
+        (True, True, {USER}),                     # a new test over an old file
+    ])
+    def test_operator_of_an_edit(self, tmp_path, is_new, keep, expected):
+        path = self._stored(tmp_path)
+        stored = Graph().parse(path, format="turtle")
+        stored.add((DYN.T0001, DYN.hasUser, DYN.User_Shot))
+        stored.serialize(destination=str(path), format="turtle")
+        g = Graph()
+        g.add((DYN.T0001, DYN.hasUser, URIRef(self.USER)))
+        tr.apply_test_stamps(g, DYN.T0001, self.USER, is_new=is_new, target_ttl=path, keep_operator=keep)
+        assert self._stamps(g)["hasUser"] == expected
+
+    def test_a_stored_record_without_an_operator_gets_the_user(self, tmp_path):
+        g = Graph()
+        tr.apply_test_stamps(g, DYN.T0001, self.USER, is_new=False, target_ttl=self._stored(tmp_path),
+                             keep_operator=True)
+        assert self._stamps(g)["hasUser"] == {self.USER}
+
+
+class TestAnalysisRun:
+    USER = DYN_NS + "User_Analyst"
+    COMMIT = "0123456789abcdef0123456789abcdef01234567"
+    NOW = datetime(2026, 12, 19, 10, 30, 5)
+
+    def _run(self, graph, **kwargs):
+        return tr.add_analysis_run(graph, DYN.T0001, self.USER, raw_file=DYN.T0001_raw_csv,
+                                   processed=[DYN.csv, DYN.parquet], now=self.NOW, **kwargs)
+
+    def test_links_and_stamps(self, pin_code):
+        pin_code(CodeState(self.COMMIT, uncommitted=True))
+        g = Graph()
+        g.add((DYN.T0001, DYN.hasAnalysisTimestamp, Literal("2026-12-19T10:29:58.123456", datatype=XSD.dateTime)))
+        g.add((DYN.T0001, DYN.hasAnalysis, DYN.T0001_Analysis_20261001T000000))
+        run = self._run(g)
+        assert run == DYN.T0001_Analysis_20261219T102958
+        assert set(g.objects(DYN.T0001, DYN.hasAnalysis)) == {run}
+        assert (run, RDF.type, DYN.SHPBAnalysisActivity) in g
+        assert set(g.objects(run, _PROV.used)) == {DYN.T0001_raw_csv}
+        assert set(g.objects(run, _PROV.wasInformedBy)) == {DYN.T0001}
+        assert set(g.subjects(_PROV.wasGeneratedBy, run)) == {DYN.csv, DYN.parquet}
+        assert g.value(run, _PROV.endedAtTime).toPython() == datetime(2026, 12, 19, 10, 29, 58, 123456)
+        assert g.value(run, DYN.hasUser) == g.value(run, DYN.hasCreatedBy) == URIRef(self.USER)
+        assert g.value(run, DYN.hasCreatedDate).toPython() == self.NOW
+        assert str(g.value(run, DYN.hasAppCommit)) == self.COMMIT
+        assert g.value(run, DYN.hasUncommittedChanges).toPython() is True
+        assert g.value(run, DYN.hasSoftware) == DYN.DynaMat_Platform
+        # the shot carries no code: it was not computed
+        assert (DYN.T0001, DYN.hasAppCommit, None) not in g
+
+    def test_a_record_without_an_analysis_time_takes_the_save(self, pin_code):
+        pin_code(None)
+        g = Graph()
+        assert self._run(g) == DYN.T0001_Analysis_20261219T103005
+        assert (None, DYN.hasAppCommit, None) not in g
 
 
 # ============================================================================

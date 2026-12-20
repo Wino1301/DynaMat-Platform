@@ -14,6 +14,7 @@ from datetime import datetime
 
 import pytest
 from rdflib import Graph, Literal, URIRef
+from rdflib.namespace import XSD
 
 from dynamat.ontology.provenance import (
     HAS_APP_VERSION,
@@ -100,3 +101,58 @@ def test_read_creation_stamps():
         HAS_CREATED_BY: _OLD, HAS_CREATED_DATE: "2020-01-01",
     }
     assert read_creation_stamps(graph, URIRef(_DYN + "Other")) == {}
+
+
+# ============================================================================
+# Code stamps on a computational run
+# ============================================================================
+
+class TestCodeStamps:
+    """``code_stamps`` / ``add_code_stamps`` / ``running_code``."""
+
+    _COMMIT = "0123456789abcdef0123456789abcdef01234567"
+    _RUN = URIRef("https://dynamat.utep.edu/ontology#Run_1")
+
+    def _graph(self, code):
+        from dynamat.ontology.provenance import add_code_stamps
+
+        graph = Graph()
+        add_code_stamps(graph, self._RUN, code)
+        return graph
+
+    def test_clean_code(self):
+        from dynamat.code_version import CodeState
+        from dynamat.ontology.provenance import (
+            DYNAMAT_PLATFORM, HAS_APP_COMMIT, HAS_SOFTWARE, HAS_UNCOMMITTED_CHANGES,
+        )
+
+        g = self._graph(CodeState(self._COMMIT))
+        assert g.value(self._RUN, URIRef(HAS_SOFTWARE)) == URIRef(DYNAMAT_PLATFORM)
+        assert g.value(self._RUN, URIRef(HAS_APP_COMMIT)) == Literal(
+            self._COMMIT, datatype=XSD.string)
+        # Never written as false: absence says the code was clean.
+        assert g.value(self._RUN, URIRef(HAS_UNCOMMITTED_CHANGES)) is None
+        assert len(g) == 2
+
+    def test_uncommitted_edits(self):
+        from dynamat.code_version import CodeState
+        from dynamat.ontology.provenance import HAS_UNCOMMITTED_CHANGES
+
+        g = self._graph(CodeState(self._COMMIT, uncommitted=True))
+        assert g.value(self._RUN, URIRef(HAS_UNCOMMITTED_CHANGES)) == Literal(
+            True, datatype=XSD.boolean)
+
+    def test_no_commit_known_names_the_software_only(self):
+        from dynamat.ontology.provenance import HAS_SOFTWARE
+
+        g = self._graph(None)
+        assert [p for _s, p, _o in g] == [URIRef(HAS_SOFTWARE)]
+
+    def test_running_code_is_the_launch_reading(self, pin_code):
+        from dynamat.code_version import CodeState
+        from dynamat.ontology.provenance import running_code
+
+        code = pin_code(CodeState(self._COMMIT))
+        assert running_code() is code
+        pin_code(None)
+        assert running_code() is None

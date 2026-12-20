@@ -15,7 +15,7 @@ def _write_exp(specimen_dir, *, strain, stress):
         "true_strain_3w": strain,
         "true_stress_1w": stress,
         "other": [0.0] * len(strain),
-    }).to_parquet(proc / "DYNML-SS316-0001_SHPBTest_processed.parquet")
+    }).to_csv(proc / "DYNML-SS316-0001_SHPBTest_processed.csv", index=False)
 
 
 def _write_sim(specimen_dir, n, *, strain, stress, model_uri=None, card_uri=None):
@@ -262,7 +262,7 @@ class TestAdaptiveLabels:
         sdir = patched_dir / "DYNML-SS316-0001"
         sdir.mkdir()
         _write_sim(sdir, 1, strain=[0.0, 0.05], stress=[0.0, 840.0])
-        # no parquet -> nothing to compare against
+        # no processed CSV -> nothing to compare against
         assert CC.load_comparison_curves("DYNML-SS316-0001") is None
 
 

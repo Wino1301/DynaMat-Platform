@@ -138,13 +138,22 @@ dyn:hasUser rdf:type owl:ObjectProperty ;
             gui:hasDisplayOrder 4 .
 
 
+###  https://dynamat.utep.edu/ontology#hasSoftware
+dyn:hasSoftware rdf:type owl:ObjectProperty ;
+                rdfs:subPropertyOf prov:wasAssociatedWith ;
+                rdfs:domain dyn:ComputationalActivity ;
+                rdfs:range dyn:SoftwareModel ;
+                rdfs:comment "Program that ran this computation, the software counterpart of dyn:hasUser. Several are allowed: a simulation runs on the DynaMat Platform and a solver (dyn:hasSoftwareModel, its subproperty). Specialises prov:wasAssociatedWith."@en ;
+                rdfs:label "Software"@en .
+
+
 ###  https://dynamat.utep.edu/ontology#hasCreatedBy
 dyn:hasCreatedBy rdf:type owl:ObjectProperty ,
                           owl:FunctionalProperty ;
-                 rdfs:subPropertyOf prov:wasAttributedTo ;
+                 rdfs:subPropertyOf dc:creator ;
                  rdfs:domain dyn:Entity ;
                  rdfs:range dyn:User ;
-                 rdfs:comment "User who created this entity. Specialises the W3C PROV-O entity-agent relation prov:wasAttributedTo: every dyn:hasCreatedBy assertion entails the standard prov:wasAttributedTo, so PROV-aware tools read attribution without DynaMat-specific knowledge. (dyn:hasModifiedBy has no PROV-O equivalent — PROV models modification as a separate revision activity — so it stays a pure dyn: term.)"@en ;
+                 rdfs:comment "User who created this record. Specialises the DCMI term dc:creator, which holds for any resource. Not prov:wasAttributedTo, its counterpart until 2026-12-16: PROV-O allows that on a prov:Entity only, and activities carry this stamp too, so every stamped activity was inferred to be an entity. Who carried out an activity is dyn:hasUser. (dyn:hasModifiedBy stays a pure dyn: term: PROV models a modification as a separate revision activity.)"@en ;
                  rdfs:label "Created By"@en .
 
 
@@ -175,6 +184,7 @@ dyn:isPartOf rdf:type owl:ObjectProperty ,
 ###  https://dynamat.utep.edu/ontology#performedOn
 dyn:performedOn rdf:type owl:ObjectProperty ,
                          owl:FunctionalProperty ;
+                rdfs:subPropertyOf prov:used ;
                 rdfs:domain dyn:Activity ;
                 rdfs:range dyn:Specimen ;
                 rdfs:comment "Specimen that the test was performed on"@en ;
@@ -217,8 +227,24 @@ dyn:hasAppVersion rdf:type owl:DatatypeProperty ,
                            owl:FunctionalProperty ;
                   rdfs:domain dyn:Entity ;
                   rdfs:range xsd:string ;
-                  rdfs:comment "Version of DynaMat Platform used to create/modify this entity"@en ;
+                  rdfs:comment "Release number of the DynaMat Platform that last saved this record (e.g. '0.1.0'). A save stamp: every edit refreshes it. The exact code a computation ran with is dyn:hasAppCommit, on the computation."@en ;
                   rdfs:label "App Version"@en .
+
+###  https://dynamat.utep.edu/ontology#hasAppCommit
+dyn:hasAppCommit rdf:type owl:DatatypeProperty ,
+                          owl:FunctionalProperty ;
+                 rdfs:domain dyn:ComputationalActivity ;
+                 rdfs:range xsd:string ;
+                 rdfs:comment "Git commit of the DynaMat Platform code this computation ran with: the full 40-character lowercase hash. Written by the run and kept by every later edit or rewrite of the record, unlike dyn:hasAppVersion; a record without one stays without one. Its outputs do not repeat it (prov:wasGeneratedBy leads here). Absent on runs recorded before 2026-12 and where the code was not in a git checkout."@en ;
+                 rdfs:label "App Commit"@en .
+
+###  https://dynamat.utep.edu/ontology#hasUncommittedChanges
+dyn:hasUncommittedChanges rdf:type owl:DatatypeProperty ,
+                                   owl:FunctionalProperty ;
+                          rdfs:domain dyn:ComputationalActivity ;
+                          rdfs:range xsd:boolean ;
+                          rdfs:comment "True when the platform's files held edits that were in no commit when this computation ran, so dyn:hasAppCommit names the code it started from, not the exact code. Written only as true; absent means clean or not known."@en ;
+                          rdfs:label "Uncommitted Changes"@en .
 
 ###  https://dynamat.utep.edu/ontology#hasDescription
 dyn:hasDescription rdf:type owl:DatatypeProperty ;
@@ -321,8 +347,23 @@ dyn:hasTestID rdf:type owl:DatatypeProperty ;
 ###  https://dynamat.utep.edu/ontology#Activity
 dyn:Activity rdf:type owl:Class ;
              rdfs:subClassOf dyn:Entity, prov:Activity ;
-             rdfs:comment "Any process or activity performed in the laboratory. Aligned with W3C PROV-O: all DynaMat activities (tests, characterizations, simulations) are prov:Activity instances, enabling standard provenance linking via prov:wasGeneratedBy."@en ;
+             rdfs:comment "Something that happens over a period of time and acts on or with entities: a test, an analysis, a calibration, a simulation. A W3C PROV-O prov:Activity, so never a prov:Entity (the two are disjoint): a file or value it made is prov:wasGeneratedBy it, what it read or worked on it prov:used. Either a dyn:LaboratoryActivity or a dyn:ComputationalActivity."@en ;
              rdfs:label "Activity"@en .
+
+
+###  https://dynamat.utep.edu/ontology#LaboratoryActivity
+dyn:LaboratoryActivity rdf:type owl:Class ;
+                       rdfs:subClassOf dyn:Activity ;
+                       owl:disjointWith dyn:ComputationalActivity ;
+                       rdfs:comment "An activity people carry out on physical objects with equipment: a mechanical or characterization test. dyn:hasUser names who performed it. What is computed afterwards from its raw data is a separate dyn:ComputationalActivity, which may run long after it, more than once, under another person and with other code."@en ;
+                       rdfs:label "Laboratory Activity"@en .
+
+
+###  https://dynamat.utep.edu/ontology#ComputationalActivity
+dyn:ComputationalActivity rdf:type owl:Class ;
+                          rdfs:subClassOf dyn:Activity ;
+                          rdfs:comment "One run of a program on data: an SHPB analysis, a shift search, a calibration, a bounds derivation, a simulation, a model generation. The run is the activity, not the code: dyn:hasSoftware names the program (a prov:SoftwareAgent), dyn:hasAppCommit the exact DynaMat code it ran with, dyn:hasUser the person who ran it. Running the code again is a new activity with its own outputs."@en ;
+                          rdfs:label "Computational Activity"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#AluminiumAlloy
@@ -351,7 +392,7 @@ dyn:CharacterizationData rdf:type owl:Class ;
 
 ###  https://dynamat.utep.edu/ontology#CharacterizationTest
 dyn:CharacterizationTest rdf:type owl:Class ;
-                         rdfs:subClassOf dyn:Activity ;
+                         rdfs:subClassOf dyn:LaboratoryActivity ;
                          rdfs:comment "Test or analysis to characterize material properties and microstructure"@en ;
                          rdfs:label "Characterization Test"@en .
 
@@ -365,7 +406,7 @@ dyn:Composite rdf:type owl:Class ;
 
 ###  https://dynamat.utep.edu/ontology#PhaseDescription
 dyn:PhaseDescription rdf:type owl:Class ;
-                     rdfs:subClassOf dyn:Entity ;
+                     rdfs:subClassOf dyn:Entity , prov:Entity ;
                      rdfs:comment "Reusable two-phase material binding. Identifies phase 1 / phase 2 materials and (when meaningful) their volume fractions. Used as a template for composite specimens (phase 1 = matrix, phase 2 = reinforcement) and for lattice designs (phase 1 = structural / continuous, phase 2 = dispersed / inclusion). Renamed from CompositePhaseDescription 2026-05-22; opted into the catalog editor 2026-05-23."@en ;
                      rdfs:label "Phase Description"@en ;
                      gui:allowsUserCreation true .
@@ -373,7 +414,7 @@ dyn:PhaseDescription rdf:type owl:Class ;
 
 ###  https://dynamat.utep.edu/ontology#SpecimenBatchID
 dyn:SpecimenBatchID rdf:type owl:Class ;
-                    rdfs:subClassOf dyn:Entity ;
+                    rdfs:subClassOf dyn:Entity , prov:Entity ;
                     rdfs:comment "Batch identifier for specimens from the same processing run. Stores manufacturing metadata (date, method, material) that can be auto-populated for all specimens in the batch."@en ;
                     rdfs:label "Specimen Batch ID"@en ;
                     gui:allowsUserCreation true .
@@ -439,8 +480,7 @@ dyn:EDSTest rdf:type owl:Class ;
 
 ###  https://dynamat.utep.edu/ontology#Entity
 dyn:Entity rdf:type owl:Class ;
-           rdfs:subClassOf prov:Entity ;
-           rdfs:comment "Top-level class for all entities in the system. Aligned with W3C PROV-O (prov:Entity) so that attribution via dyn:hasCreatedBy -> prov:wasAttributedTo type-checks, mirroring dyn:Activity rdfs:subClassOf prov:Activity."@en ;
+           rdfs:comment "Top-level class of everything the platform keeps a record of, things and activities alike (an entity in the BFO sense, not the W3C PROV-O one), and the domain of the stamps and names every record carries. Deliberately NOT a subclass of prov:Entity: PROV-O declares prov:Activity and prov:Entity disjoint, and dyn:Activity is a subclass of this class. Each direct subclass states its own side instead: dyn:Activity is a prov:Activity, dyn:User a prov:Agent, every other one a prov:Entity. A new direct subclass must state one too."@en ;
            rdfs:label "Entity"@en .
 
 
@@ -455,14 +495,14 @@ dyn:Equipment rdf:type owl:Class ;
 
 ###  https://dynamat.utep.edu/ontology#InformationObject
 dyn:InformationObject rdf:type owl:Class ;
-                      rdfs:subClassOf dyn:Entity ;
+                      rdfs:subClassOf dyn:Entity , prov:Entity ;
                       rdfs:comment "Data, documents, or other information artifacts"@en ;
                       rdfs:label "Information Object"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#Laboratory
 dyn:Laboratory rdf:type owl:Class ;
-               rdfs:subClassOf dyn:Entity ;
+               rdfs:subClassOf dyn:Entity , prov:Entity ;
                rdfs:comment "Research laboratory or facility"@en ;
                rdfs:label "Laboratory"@en ;
                gui:allowsUserCreation true .
@@ -501,7 +541,7 @@ dyn:MeasurementEquipment rdf:type owl:Class ;
 
 ###  https://dynamat.utep.edu/ontology#MechanicalTest
 dyn:MechanicalTest rdf:type owl:Class ;
-                   rdfs:subClassOf dyn:Activity ;
+                   rdfs:subClassOf dyn:LaboratoryActivity ;
                    owl:disjointUnionOf ( dyn:DynamicTest
                                          dyn:QuasistaticTest
                                        ) ;
@@ -538,7 +578,7 @@ dyn:OpticalMicroscopy rdf:type owl:Class ;
 
 ###  https://dynamat.utep.edu/ontology#PhysicalObject
 dyn:PhysicalObject rdf:type owl:Class ;
-                   rdfs:subClassOf dyn:Entity ;
+                   rdfs:subClassOf dyn:Entity , prov:Entity ;
                    owl:disjointWith dyn:User ;
                    rdfs:comment "Any physical object that can be measured or tested"@en ;
                    rdfs:label "Physical Object"@en .
@@ -624,8 +664,8 @@ dyn:SHPBCompression rdf:type owl:Class ;
 
 ###  https://dynamat.utep.edu/ontology#SoftwareModel
 dyn:SoftwareModel rdf:type owl:Class ;
-                  rdfs:subClassOf dyn:InformationObject ;
-                  rdfs:comment "Software package and configuration"@en ;
+                  rdfs:subClassOf dyn:InformationObject , prov:SoftwareAgent ;
+                  rdfs:comment "A program that runs activities: the DynaMat Platform (dyn:DynaMat_Platform), the LS-DYNA solver (dyn:LSDYNA_R14). A W3C PROV-O prov:SoftwareAgent, and an information object too (PROV-O lets an agent be an entity). One individual per program, not per version of it: the DynaMat code a run used is the run's dyn:hasAppCommit."@en ;
                   rdfs:label "Software Model"@en .
 
 
@@ -700,53 +740,53 @@ dyn:XRDTest rdf:type owl:Class ;
 
 ###  https://dynamat.utep.edu/ontology#ProcessingStep
 dyn:ProcessingStep rdf:type owl:Class ;
-                   rdfs:subClassOf dyn:Entity ;
+                   rdfs:subClassOf dyn:Entity , prov:Entity ;
                    rdfs:comment "Individual step in specimen processing or manufacturing"@en ;
                    rdfs:label "Processing Step"@en .
 
 ###  https://dynamat.utep.edu/ontology#ManufacturingMethod
 dyn:ManufacturingMethod rdf:type owl:Class ;
-                        rdfs:subClassOf dyn:Entity ;
+                        rdfs:subClassOf dyn:Entity , prov:Entity ;
                         rdfs:comment "Primary method used to manufacture specimens"@en ;
                         rdfs:label "Manufacturing Method"@en ;
                         gui:allowsUserCreation true .
 
 ###  https://dynamat.utep.edu/ontology#SurfaceFinish
 dyn:SurfaceFinish rdf:type owl:Class ;
-                  rdfs:subClassOf dyn:Entity ;
+                  rdfs:subClassOf dyn:Entity , prov:Entity ;
                   rdfs:comment "Surface finish condition of specimens"@en ;
                   rdfs:label "Surface Finish"@en ;
                   gui:allowsUserCreation true .
 
 ###  https://dynamat.utep.edu/ontology#PolishingCompound
 dyn:PolishingCompound rdf:type owl:Class ;
-                      rdfs:subClassOf dyn:Entity ;
+                      rdfs:subClassOf dyn:Entity , prov:Entity ;
                       rdfs:comment "Polishing compound or abrasive used for surface finishing"@en ;
                       rdfs:label "Polishing Compound"@en ;
                       gui:allowsUserCreation true .
 
 ###  https://dynamat.utep.edu/ontology#HeatTreatment
 dyn:HeatTreatment rdf:type owl:Class ;
-                  rdfs:subClassOf dyn:Entity ;
+                  rdfs:subClassOf dyn:Entity , prov:Entity ;
                   rdfs:comment "Heat treatment process applied to specimens"@en ;
                   rdfs:label "Heat Treatment"@en ;
                   gui:allowsUserCreation true .
 
 ###  https://dynamat.utep.edu/ontology#BuildOrientation
 dyn:BuildOrientation rdf:type owl:Class ;
-                     rdfs:subClassOf dyn:Entity ;
+                     rdfs:subClassOf dyn:Entity , prov:Entity ;
                      rdfs:comment "Build orientation for additive manufacturing specimens"@en ;
                      rdfs:label "Build Orientation"@en .
 
 ###  https://dynamat.utep.edu/ontology#Shape
 dyn:Shape rdf:type owl:Class ;
-          rdfs:subClassOf dyn:Entity ;
+          rdfs:subClassOf dyn:Entity , prov:Entity ;
           rdfs:comment "Geometric shape of a specimen"@en ;
           rdfs:label "Shape"@en .
 
 ###  https://dynamat.utep.edu/ontology#Structure
 dyn:Structure rdf:type owl:Class ;
-              rdfs:subClassOf dyn:Entity ;
+              rdfs:subClassOf dyn:Entity , prov:Entity ;
               rdfs:comment "Internal structure type of a specimen"@en ;
               rdfs:label "Structure"@en .
 
@@ -758,13 +798,13 @@ dyn:MonolithicStructure rdf:type owl:Class ;
 
 ###  https://dynamat.utep.edu/ontology#LatticeType
 dyn:LatticeType rdf:type owl:Class ;
-                rdfs:subClassOf dyn:Entity ;
+                rdfs:subClassOf dyn:Entity , prov:Entity ;
                 rdfs:comment "Type of lattice structure (gyroid, simple cubic, etc.)"@en ;
                 rdfs:label "Lattice Type"@en .
 
 ###  https://dynamat.utep.edu/ontology#SpecimenRole
 dyn:SpecimenRole rdf:type owl:Class ;
-                 rdfs:subClassOf dyn:Entity ;
+                 rdfs:subClassOf dyn:Entity , prov:Entity ;
                  rdfs:comment "Defines the purpose/role of the specimen in testing"@en ;
                  rdfs:label "Specimen Role"@en .
 

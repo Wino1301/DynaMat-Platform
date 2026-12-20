@@ -43,6 +43,7 @@ from ......config import config
 from ......ontology.query import discover_elastic_tests
 from ..constants import DYN_NS
 from ......mechanical.shpb.io import TestTTLLoader
+from ......ontology.kept_analyses import KEPT_DIR
 from ......ontology.payload_checksum import DIFFERS
 from .....sync_ui import push_saved_paths
 
@@ -522,13 +523,14 @@ class SpecimenSelectionPage(SpecimenSelectionPageBase):
 
         For a specimen SHPB test: removes the test TTL plus every
         ``{TestID}*`` artefact under the specimen folder root, ``raw/``,
-        and ``processed/``, then strips the
+        and ``processed/`` and the copies kept for saved runs
+        (``analyses/``), then strips the
         ``dyn:hasSHPBCompressionTest`` back-link from the specimen TTL.
         For an elastic test: removes the whole ``ELASTIC_{TestID}/``
         folder (no specimen back-link exists).
 
         Blocked — with the dependent named — when a calibration activity
-        still lists the test via ``prov:used``.
+        still names the test.
         """
         from ......ontology.query import calibrations_using_tests
 
@@ -598,13 +600,14 @@ class SpecimenSelectionPage(SpecimenSelectionPageBase):
         )
 
     def _gather_test_artifacts(self, specimen_dir: Path, test_id: str) -> List[Path]:
-        """Return every ``{test_id}*`` file under the specimen folder root / raw / processed."""
+        """Return every ``{test_id}*`` file under the specimen folder root / raw / processed, and the test's kept copies."""
         artifacts: List[Path] = []
         artifacts.extend(specimen_dir.glob(f"{test_id}*.ttl"))
         for sub in ("raw", "processed"):
             subdir = specimen_dir / sub
             if subdir.exists():
                 artifacts.extend(subdir.glob(f"{test_id}*"))
+        artifacts.extend(record.parent for record in specimen_dir.glob(f"{KEPT_DIR}/*/{test_id}.ttl"))
         return sorted(set(artifacts))
 
     def _block_on_referrers(self, blockers) -> bool:

@@ -87,6 +87,24 @@ class TestCompare:
         assert PC.read_checksums(graph, CSV_NODE) == frozenset()
 
 
+class TestRunInputsListedWithoutAFile:
+    """A run whose test was analysed again before the save (``kept_analyses``)."""
+
+    FILES = {f"{DYN}DYNML_X_000{n}_SHPBTest_processed_csv_{str(n) * 8}": str(n) * 64 for n in (1, 2)}
+    TESTS = [f"{DYN}DYNML_X_000{n}_SHPBTest" for n in (1, 2, 3)]
+
+    def test_named_beside_the_others(self):
+        check = PC.compare_run_inputs(self.FILES, self.FILES, self.TESTS)
+        assert check.unlinked == (self.TESTS[2],) and not check.ok
+        assert check.summary().endswith("records no version of them: DYNML_X_0003")
+
+    def test_not_for_a_run_that_recorded_none(self):
+        assert PC.compare_run_inputs({}, self.FILES, self.TESTS) == PC.RunInputCheck()
+
+    def test_all_linked(self):
+        assert PC.compare_run_inputs(self.FILES, self.FILES, self.TESTS[:2]).ok
+
+
 class TestCheckFile:
     def test_same(self, files, caplog):
         csv, parquet, record = files
@@ -187,6 +205,35 @@ class TestRunInputs:
 
     def test_a_long_list_is_counted(self):
         assert PC.shorten_names([f"T{i}" for i in range(7)]) == "T0, T1, T2, T3, T4 and 2 more"
+
+
+class TestVersions:
+    """A processed file's node is named after its bytes (2026-12-19)."""
+
+    TEST = "DYNML_SS316_0040_SHPBTest"
+
+    @pytest.mark.parametrize("file_format", ["csv", "parquet"])
+    def test_name(self, file_format):
+        name = PC.processed_file_name(self.TEST, file_format, "1f0c9a3e" + "0" * 56)
+        assert name == f"{self.TEST}_processed_{file_format}_1f0c9a3e"
+        assert PC.without_version(str(DYN[name])) == str(DYN[f"{self.TEST}_processed_{file_format}"])
+
+    def test_only_a_version_is_cut(self):
+        for name in (f"{NAME}_csv", f"{self.TEST}_raw_csv", "ELASTIC_SHPB_20261120_0145", self.TEST):
+            assert PC.without_version(str(DYN[name])) == str(DYN[name])
+
+    def test_a_run_saved_with_the_old_name_compares(self):
+        old, same, other = str(CSV_NODE), "a" * 64, "b" * 64
+        new = {digest: str(DYN[PC.processed_file_name(self.TEST, "csv", digest)])
+               for digest in (same, other)}
+        assert not PC.compare_run_inputs({old: same}, {new[same]: same}).changed
+        for recorded in ({old: same}, {new[same]: same}):
+            assert len(PC.compare_run_inputs(recorded, {new[other]: other}).changed) == 1
+
+    def test_a_used_file_is_an_input(self):
+        graph = Graph()
+        PC.write_used_files(graph, ACTIVITY, {str(CSV_NODE): "a" * 64})
+        assert list(graph.objects(ACTIVITY, PROV.used)) == [CSV_NODE]
 
 
 class TestGate:

@@ -93,7 +93,9 @@ Ontology Terms
   ``dyn:AlignmentParams`` — the per-stage parameters replayed
 - ``dyn:performedOn`` — links the test to its specimen
 - ``dyn:hasPulseSpeed`` — the bar wave speed the analysis used
-- ``dyn:hasChecksum`` — of the raw and processed CSV, compared
+- ``dyn:hasChecksum`` — of the raw and processed CSV, compared (the
+  processed CSV's node is found by ``dyn:hasFileName``: its own name
+  carries the version)
 
 Related Modules
 ---------------
@@ -125,7 +127,7 @@ from dynamat.ontology.payload_checksum import (
     FileStatus,
     compare,
     digest_bytes,
-    read_checksums,
+    recorded_checksums,
 )
 
 from . import pipeline
@@ -617,8 +619,7 @@ def regenerate_specimen(
     csv_path = processed_dir / f"{test_id}_processed.csv"
     parquet_path = processed_dir / f"{test_id}_processed.parquet"
     csv = processed_files.csv_bytes(frame)
-    result.csv_status = compare(
-        digest_bytes(csv), read_checksums(graph, _DYN[f"{test_id}_processed_csv"]))
+    result.csv_status = compare(digest_bytes(csv), recorded_checksums(csv_path, graph))
 
     reference = parquet_path if parquet_path.exists() else (
         csv_path if csv_path.exists() else None

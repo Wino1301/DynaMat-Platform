@@ -400,7 +400,7 @@ class TestRunnerReadsEachFileOnce:
         def trigger() -> float:
             runner = ConsensusRunner(ontology_manager)
             assert runner.count_tests(shaper, "hasRiseTime", bar) == 3
-            assert runner.run(shaper, "hasRiseTime", bar) is True
+            assert runner.run(shaper, "hasRiseTime", bar, user=str(DYN.User_Tester)) is True
             g = Graph().parse(tree["USER_INDIVIDUALS_DIR"] / "pulse_shaper_individuals.ttl")
             return float(g.value(g.value(URIRef(shaper), DYN.hasRiseTime), QUDT.numericValue))
 

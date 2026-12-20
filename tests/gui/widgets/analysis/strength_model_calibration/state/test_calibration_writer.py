@@ -1863,3 +1863,185 @@ class TestBuildJsonDataUncertaintyAudit:
         for key in ("standard_errors_curvature", "uncertainty_basis",
                     "n_clusters", "robust_correlation_matrix"):
             assert key not in data
+
+
+# ============================================================================
+# A stored ensemble that is written again without computing
+# ============================================================================
+
+class TestEnsembleRebuildKeepsTheRun:
+    """A rebuild trains nothing: only the modification stamps change.
+
+    The ensemble is written by the real :class:`EnsembleRunner` writers on
+    one day by its owner, then rebuilt later by someone else, on other code,
+    after one test file changed and one test was added.
+    """
+
+    _RUN = "JCPINN_SS316_Ensemble_001"
+    _OWNER = "dyn:User_Owner"
+    _REBUILDER = "dyn:User_Rebuilder"
+    _RUN_DAY = datetime(2026, 8, 5, 17, 58, 36)
+    _REBUILD_DAY = datetime(2026, 12, 18, 9, 0, 0)
+    _RUNNING = "0123456789abcdef0123456789abcdef01234567"
+    _STORED = "fedcba9876543210fedcba9876543210fedcba98"
+
+    @pytest.fixture
+    def on(self, monkeypatch):
+        """``on(moment)`` sets the clock of the ensemble writer."""
+        from dynamat.models.calibration.pinn.ensemble import runner as R
+
+        return lambda moment: monkeypatch.setattr(
+            R, "datetime", SimpleNamespace(now=lambda: moment))
+
+    @pytest.fixture
+    def ensemble(self, tmp_path, monkeypatch, ontology_manager, pin_code, on):
+        """Write the stored ensemble; return (root, rebuild)."""
+        from dynamat.code_version import CodeState
+        from dynamat.models.calibration.pinn.core.config import TrainingConfig
+        from dynamat.models.calibration.pinn.ensemble import runner as R
+        from dynamat.models.calibration.pinn.ensemble import snapshot as S
+
+        params = {"A": 280.0, "B": 900.0, "n": 0.6, "C": 0.02, "m": 1.0}
+        seeds = [
+            R.SeedResult(
+                seed=i, seed_index=i, label=f"seed_{i:02d}",
+                training_result=SimpleNamespace(
+                    jc_params=params, converged=True, convergence_epoch=10),
+                assessment={}, uncertainty={"standard_errors": {}},
+                output_dir=tmp_path, activity_id=f"JCPINN_SS316_00{i}_CalibActivity",
+                card_id=f"JCPINN_SS316_00{i}_CalibCard",
+            ) for i in (1, 2, 3)
+        ]
+        result = R.EnsembleResult(
+            seed_results=seeds, consensus_params=params,
+            consensus_se=dict.fromkeys(params, 0.1),
+            param_iqr=dict.fromkeys(params, 0.1), param_spread=0.1,
+            surface_uncertainty=1.0, adequacy_concordance=1.0,
+            median_seed_index=0, output_dir=tmp_path,
+            activity_id=f"{self._RUN}_CalibActivity",
+            card_id=f"{self._RUN}_CalibCard",
+        )
+        dataset = SimpleNamespace(
+            material_name="SS316", material_uri="dyn:SS316", model=None,
+            edot_ref=1.0, strain_range=(0.0, 0.2),
+            strain_rate_range=(1e3, 4e3), T_star_range=(0.0, 0.1),
+        )
+        training = TrainingConfig()
+
+        def load_tests(**digests):
+            """The tests as loaded at that moment: name -> file checksum."""
+            dataset.tests = [
+                SimpleNamespace(test_uri=f"{DYN_NS}{name}") for name in digests]
+            dataset.used_files = lambda: {
+                f"{DYN_NS}{name}_processed_csv": digest * 64
+                for name, digest in digests.items() if digest}
+
+        # The seed cards have their own rewrite, tested in test_snapshot.py.
+        monkeypatch.setattr(S, "rewrite_seed_cards", lambda *_a, **_k: [])
+
+        def write(*, staged=False, code=None, parent=None, checksum="a"):
+            root = tmp_path / self._RUN
+            load_tests(T1=checksum, T2=checksum)
+            pin_code(code)
+            on(self._RUN_DAY)
+            R.EnsembleRunner(
+                dataset,
+                R.EnsembleConfig(n_seeds=3, seeds=[1, 2, 3], training_config=training),
+                root, ontology_manager=ontology_manager, created_by=self._OWNER,
+                run_name=None if staged else self._RUN, parent_card_uri=parent,
+            )._write_ensemble_outputs(result, [])
+            return root
+
+        def rebuild(root, selection=None):
+            pin_code(CodeState(self._RUNNING))
+            on(self._REBUILD_DAY)
+            load_tests(T1="b", T2="a", T3="c")
+            state = SimpleNamespace(
+                training_result=result, output_dir=root, dataset=dataset,
+                training_config=training, model=None,
+                build_calibration_config_dict=lambda: dict(selection or {}),
+            )
+            bundle = SimpleNamespace(
+                requested_stage="final", surface_grid_data=[], stage_summary=lambda: "")
+            cw.rewrite_ensemble_artefacts(
+                state, ontology_manager, bundle,
+                run_name=self._RUN, created_by=self._REBUILDER)
+
+        return write, rebuild
+
+    def _read(self, root, basename, staged=False):
+        """(graph without its modification stamps, modifier, modified date)."""
+        from rdflib import Graph, URIRef
+
+        path = root / (basename if staged else f"{self._RUN}_{basename}")
+        graph = Graph().parse(path, format="turtle")
+        stamps = {}
+        for name in ("hasModifiedBy", "hasModifiedDate"):
+            ((_s, _p, value),) = graph.triples((None, URIRef(DYN_NS + name), None))
+            stamps[name] = str(value).removeprefix(DYN_NS)
+            graph.remove((None, URIRef(DYN_NS + name), None))
+        return graph, stamps["hasModifiedBy"], stamps["hasModifiedDate"]
+
+    @pytest.mark.parametrize("staged", [False, True])
+    @pytest.mark.parametrize("stored", ["clean", "uncommitted", None])
+    def test_only_the_modification_stamps_change(self, ensemble, stored, staged):
+        from rdflib.compare import isomorphic
+
+        from dynamat.code_version import CodeState
+
+        write, rebuild = ensemble
+        root = write(
+            staged=staged, parent="dyn:JCPINN_SS316_099_CalibCard",
+            code=stored and CodeState(self._STORED, stored == "uncommitted"),
+            # A run written before the platform recorded inputs or commits
+            # has neither; the rebuild must not invent them.
+            checksum=stored and "a",
+        )
+        names = ("calibration_activity.ttl", "parameter_card.ttl")
+        before = {name: self._read(root, name, staged) for name in names}
+
+        rebuild(root)
+
+        for name in names:
+            graph, modifier, modified = self._read(root, name, staged)
+            assert isomorphic(graph, before[name][0]), name
+            assert before[name][1] == "User_Owner"
+            assert modifier == "User_Rebuilder"
+            assert modified == self._REBUILD_DAY.isoformat()
+
+    def test_what_the_activity_keeps(self, ensemble):
+        # The same rule by name: who ran it, when, on which files.
+        from rdflib.namespace import PROV
+
+        from dynamat.ontology.payload_checksum import read_used_files
+
+        write, rebuild = ensemble
+        root = write(code=None)
+        rebuild(root)
+        graph, _by, _date = self._read(root, "calibration_activity.ttl")
+        activity = next(graph.subjects(PROV.startedAtTime))
+        values = {str(p).removeprefix(DYN_NS): str(o).removeprefix(DYN_NS)
+                  for p, o in graph.predicate_objects(activity)}
+        run_day = self._RUN_DAY.isoformat()
+        assert values[str(PROV.startedAtTime)] == run_day
+        assert values["hasCreatedDate"] == run_day
+        assert values["hasCreatedBy"] == values["hasUser"] == "User_Owner"
+        assert "hasAppCommit" not in values
+        assert {str(t).removeprefix(DYN_NS)
+                for t in graph.objects(activity, PROV.wasInformedBy)} >= {"T1", "T2"}
+        assert set(read_used_files(graph, activity).values()) == {"a" * 64}
+        # The usages the writer had put there are gone, not orphaned.
+        assert len(list(graph.subjects(PROV.entity))) == 2
+
+    def test_a_rebuild_records_how_the_tests_were_chosen(self, ensemble):
+        from rdflib import URIRef
+
+        write, rebuild = ensemble
+        root = write()
+        rebuild(root, {"batch_uris": ["dyn:BatchA"], "excluded_test_uris": ["dyn:T3"]})
+        graph, _by, _date = self._read(root, "calibration_activity.ttl")
+        chosen = {str(p).removeprefix(DYN_NS): str(o).removeprefix(DYN_NS)
+                  for config in graph.objects(None, URIRef(DYN_NS + "hasCalibrationConfig"))
+                  for p, o in graph.predicate_objects(config)}
+        assert chosen["hasSpecimenBatchFilter"] == "BatchA"
+        assert chosen["hasExcludedTest"] == "T3"

@@ -130,6 +130,7 @@ _SUB_INSTANCE_PREDICATES = {
     f"{DYN_NS}hasIncidentDAQConfig",
     f"{DYN_NS}hasTransmissionDAQConfig",
     f"{DYN_NS}hasAnalysisFile",
+    f"{DYN_NS}hasAnalysis",
     f"{DYN_NS}hasCalibrationCertificate",
     f"{DYN_NS}performedOn",
     # Computed by the export from the analysed signal, and its timestamp.

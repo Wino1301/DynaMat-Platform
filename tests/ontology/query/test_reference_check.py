@@ -99,6 +99,19 @@ class TestCalibrationGuards:
         assert [r.referrer_uri for r in found] == [f"{DYN}RC_E1_CalibCard"]
         assert index.refresh().files_parsed == 0
 
+    def test_both_links_to_a_test_block(self, roots, ontology_manager):
+        """A run is informed by its tests; one written before 2026-12-19 uses them."""
+        runs = roots["CALIBRATION_DIR"] / "RC" / "single_seed"
+        _write(runs / "RC_010" / "activity.ttl",
+               "dyn:RC_010_Activity prov:used dyn:RC_Test_B .\n")
+        _write(runs / "RC_011" / "activity.ttl",
+               "dyn:RC_011_Activity prov:wasInformedBy dyn:RC_Test_B .\n")
+        found = calibrations_using_tests(ontology_manager, {"dyn:RC_Test_B"})
+        assert {(r.referrer_uri, r.predicate) for r in found} == {
+            (f"{DYN}RC_010_Activity", "prov:used"),
+            (f"{DYN}RC_011_Activity", "prov:wasInformedBy"),
+        }
+
     def test_headless_write_seen_without_bump(self, roots, ontology_manager):
         before = ontology_manager.disk_reload_count
         assert ensembles_referencing_any(ontology_manager, ["dyn:RC_002_CalibCard"]) == []

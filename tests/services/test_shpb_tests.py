@@ -96,11 +96,13 @@ from pathlib import Path
 
 import pytest
 from rdflib import Graph, Literal, URIRef
-from rdflib.namespace import RDF, XSD
+from rdflib.namespace import PROV, RDF, XSD
 
 DYN = "https://dynamat.utep.edu/ontology#"
 QUDT = "http://qudt.org/schema/qudt/"
 USER = DYN + "User_SvcTester"
+#: The operator the fixture's analysed record names.
+STORED_OPERATOR = DYN + "User_ErwinCazares"
 SPECIMEN = "DYNML-SS316-0040"
 TEST_ID = "DYNML_SS316_0040_SHPBTest"
 FIXTURE_DIR = Path(__file__).resolve().parents[1] / "fixtures" / SPECIMEN
@@ -490,6 +492,14 @@ class TestAnalysis:
         graph = Graph().parse(result.ttl_path, format="turtle")
         assert graph.value(test, URIRef(DYN + "hasCreatedDate")) == created
         assert graph.value(test, URIRef(DYN + "hasModifiedBy")) == URIRef(USER)
+        # the analysis is a run of its own, which made the two processed files
+        run = graph.value(test, URIRef(DYN + "hasAnalysis"))
+        when = graph.value(test, URIRef(DYN + "hasAnalysisTimestamp")).toPython()
+        assert run == URIRef(f"{test}_Analysis_{when:%Y%m%dT%H%M%S}")
+        assert (run, RDF.type, URIRef(DYN + "SHPBAnalysisActivity")) in graph
+        assert {str(graph.value(f, URIRef(DYN + "hasFilePath"))) for f in graph.subjects(PROV.wasGeneratedBy, run)
+                } == {f"processed/{TEST_ID}_processed.csv", f"processed/{TEST_ID}_processed.parquet"}
+        assert set(graph.objects(run, PROV.used)) == {URIRef(f"{test}_raw_csv")}
         assert _velocities(graph) == {"MeasuredValue": [21.69], "DeterminedValue": [pytest.approx(31.8, abs=0.3)]}
 
         # A re-analysis starts from the stored record: the gate's reading is its
@@ -543,8 +553,15 @@ class TestAnalysis:
             ("raw_csv", f"raw/{TEST_ID}_raw.csv"),
             ("processed_csv", f"processed/{TEST_ID}_processed.csv"),
             ("processed_parquet", f"processed/{TEST_ID}_processed.parquet"))}
-        for kind, path in paths.items():
-            assert PC.read_checksums(graph, URIRef(f"{DYN}{TEST_ID}_{kind}")) == {PC.digest_file(path)}
+        linked = set(graph.objects(URIRef(DYN + TEST_ID), URIRef(DYN + "hasAnalysisFile")))
+        nodes = {DYN + f"{TEST_ID}_raw_csv": paths["raw_csv"],
+                 **{DYN + PC.processed_file_name(TEST_ID, kind, PC.digest_file(paths[f"processed_{kind}"])):
+                    paths[f"processed_{kind}"] for kind in ("csv", "parquet")}}
+        assert linked == {URIRef(uri) for uri in nodes}
+        for uri, path in nodes.items():
+            assert PC.read_checksums(graph, URIRef(uri)) == {PC.digest_file(path)}
+        # every series of the processed files points at both, by their versioned names
+        assert not {str(o) for o in graph.objects(None, URIRef(DYN + "hasDataFile"))} - set(nodes)
 
         speeds = list(graph.objects(URIRef(DYN + TEST_ID), URIRef(DYN + "hasPulseSpeed")))
         assert len(speeds) == 1
@@ -569,6 +586,46 @@ class TestAnalysis:
         again = R.regenerate_specimen(SPECIMEN, om, specimens_dir=setup_record.parent, force=True)
         assert again.ok and again.wave_speed_from_catalog
         assert (again.raw_status, again.csv_status) == (PC.DIFFERS, PC.DIFFERS)
+
+    def test_a_version_a_run_read_outlives_the_next_analysis(self, om, setup_record, tmp_path, monkeypatch):
+        """Analysed, read by a saved run, analysed again with another shift."""
+        from kept_analysis_helpers import save_run
+
+        from dynamat.config import config
+        from dynamat.mechanical.shpb import regenerate as R
+        from dynamat.ontology import kept_analyses, payload_checksum as PC
+
+        monkeypatch.setattr(config, "resolve_specimen_dir", lambda _id: setup_record)
+
+        def analyse(shifts):
+            result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                           windows=STORED_WINDOWS, shifts=shifts, dry_run=False, run_search_checks=False)
+            assert result.written, _messages(result)
+            csv = setup_record / "processed" / f"{TEST_ID}_processed.csv"
+            digest = PC.digest_file(csv)
+            return DYN + PC.processed_file_name(TEST_ID, "csv", digest), digest
+
+        old, digest = analyse(STORED_SHIFTS)
+        kept, = kept_analyses.keep_run_inputs(save_run(tmp_path, {old: digest})).folders
+        stored = {path: path.read_bytes() for path in kept.rglob("*") if path.is_file()}
+        new, current = analyse(tuple(shift + 5 for shift in STORED_SHIFTS))
+        assert new != old
+
+        assert {path: path.read_bytes() for path in stored} == stored
+        graph = Graph().parse(setup_record / f"{TEST_ID}.ttl", format="turtle")
+        path = setup_record / str(graph.value(URIRef(old), URIRef(DYN + "hasFilePath")))
+        assert path.is_relative_to(kept) and PC.digest_file(path) == digest
+        test = URIRef(DYN + TEST_ID)
+        assert URIRef(old) not in set(graph.objects(test, URIRef(DYN + "hasAnalysisFile")))
+        assert URIRef(new) in set(graph.objects(test, URIRef(DYN + "hasAnalysisFile")))
+        assert len(set(graph.subjects(RDF.type, URIRef(DYN + "SHPBAnalysisActivity")))) == 2
+        # the record with its history obeys the same rules, and rebuilds the current file
+        from dynamat.ontology.input_contract import get_cached_contract
+
+        report = get_cached_contract(om).validate_graph(graph, scope_subjects={old})
+        assert report.conforms, report.violations
+        again = R.regenerate_specimen(SPECIMEN, om, specimens_dir=setup_record.parent, force=True)
+        assert again.csv_status == PC.SAME
 
     def test_alignment_output_is_not_a_choice(self, om, setup_record):
         result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
@@ -786,6 +843,10 @@ class TestAnalysis:
         again = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
                       run_search_checks=False)
         assert not again.errors, again.errors
+        # the record's operator stays; the person analysing is on the run
+        saved, test = again.record.graph, URIRef(DYN + TEST_ID)
+        assert set(saved.objects(test, URIRef(DYN + "hasUser"))) == {URIRef(STORED_OPERATOR)}
+        assert saved.value(saved.value(test, URIRef(DYN + "hasAnalysis")), URIRef(DYN + "hasUser")) == URIRef(USER)
         assert again.shifts == (1010, -3066) and again.computed_shifts == (900, -3050)
         assert again.windows == first.windows
         graph, test = again.record.graph, URIRef(DYN + TEST_ID)
@@ -1199,6 +1260,10 @@ class TestElasticAnalysis:
         test = URIRef(DYN + ELASTIC_ID)
         cert = URIRef(DYN + f"CalCert_{ELASTIC_ID}")
         assert (test, URIRef(DYN + "hasCalibrationCertificate"), cert) in graph
+        # PROV-O: a dateTime, the time of the analysis that computed the TC.
+        generated = graph.value(cert, URIRef("http://www.w3.org/ns/prov#generatedAtTime"))
+        assert str(generated.datatype).endswith("#dateTime")
+        assert str(generated) == str(graph.value(test, URIRef(DYN + "hasAnalysisTimestamp")))
         assert (test, URIRef(DYN + "hasMeasuredWaveSpeed"), None) not in graph   # only on a dyn:isEchoUnusable bar
         assert (test, URIRef(DYN + "hasPulseRiseTime"), None) in graph
         assert (test, URIRef(DYN + "hasReflectedDetectionParams"), None) not in graph
@@ -1240,7 +1305,8 @@ class TestElasticAnalysis:
         from dynamat.mechanical.shpb.io import record_writer
 
         calls = []
-        monkeypatch.setattr(record_writer, "trigger_consensus", lambda state, om_: calls.append(state) or [])
+        monkeypatch.setattr(record_writer, "trigger_consensus",
+                            lambda state, om_, user: calls.append((state, user)) or [])
         test = URIRef(DYN + ELASTIC_ID)
         created = Graph().parse(elastic_setup / f"{ELASTIC_ID}.ttl", format="turtle").value(
             test, URIRef(DYN + "hasCreatedDate"))
@@ -1253,7 +1319,8 @@ class TestElasticAnalysis:
         graph = Graph().parse(result.ttl_path, format="turtle")
         assert graph.value(test, URIRef(DYN + "hasCreatedDate")) == created
         assert (test, URIRef(DYN + "hasCalibrationCertificate"), None) in graph
-        assert len(calls) == 1 and calls[0].is_elastic
+        (state, user), = calls
+        assert state.is_elastic and user == USER
 
     def test_the_bars_echo_speed_is_written_and_replaced(self, om, elastic_setup, echo_csv, monkeypatch):
         """Through the real gate: the record states it on the bar without making the bar its own."""

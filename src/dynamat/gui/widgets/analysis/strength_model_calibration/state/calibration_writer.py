@@ -50,6 +50,13 @@ No URIs added at this level — every triple goes through
   / ``unit:PER-SEC`` — quantity-kind + unit URIs (prefixed forms)
   attached to applicability conditions via the writer.
 
+A loaded run that is written again in place keeps what its records say of
+the run itself (``_RUN_FACTS``): ``prov:startedAtTime`` /
+``prov:endedAtTime``, ``prov:used``, ``prov:qualifiedUsage``,
+``prov:wasInformedBy``, ``prov:wasDerivedFrom``, ``dyn:hasCreatedBy`` /
+``dyn:hasCreatedDate``, ``dyn:hasUser``, ``dyn:hasAppCommit`` and
+``dyn:hasUncommittedChanges``.
+
 Related Modules
 ---------------
 - :mod:`dynamat.models.calibration.io.ttl_writer` — emits the TTL.
@@ -79,15 +86,24 @@ import logging
 import re
 import shutil
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
+
+from rdflib import BNode, Graph, URIRef
+from rdflib.namespace import PROV
 
 from dynamat.models.calibration.io.run_names import RUN_NAME_RE
 from dynamat.ontology.core.namespace_manager import (
     DYN_NAMESPACE_URI,
     NamespaceManager,
+)
+from dynamat.ontology.kept_analyses import keep_run_inputs
+from dynamat.ontology.provenance import (
+    CREATION_STAMPS,
+    HAS_APP_COMMIT,
+    HAS_UNCOMMITTED_CHANGES,
 )
 
 if TYPE_CHECKING:
@@ -96,6 +112,23 @@ if TYPE_CHECKING:
     from .calibration_state import CalibrationState
 
 logger = logging.getLogger(__name__)
+
+#: Per record file: the predicate that identifies the record, then what it
+#: states of the run itself, which a rewrite in place keeps.
+_CREATION_STAMPS = tuple(URIRef(predicate) for predicate in CREATION_STAMPS)
+_RUN_FACTS: dict[str, tuple[URIRef, ...]] = {
+    "calibration_activity.ttl": (
+        PROV.startedAtTime,
+        PROV.startedAtTime, PROV.endedAtTime,
+        PROV.used, PROV.qualifiedUsage, PROV.wasInformedBy,
+        *_CREATION_STAMPS, URIRef(DYN_NAMESPACE_URI + "hasUser"),
+        URIRef(HAS_APP_COMMIT), URIRef(HAS_UNCOMMITTED_CHANGES),
+    ),
+    "parameter_card.ttl": (
+        URIRef(DYN_NAMESPACE_URI + "isActive"),
+        PROV.wasDerivedFrom, *_CREATION_STAMPS,
+    ),
+}
 
 
 @contextmanager
@@ -555,10 +588,19 @@ def prepare_calibration_artefacts(
 
     with log_wall_time("calibration_export.prepare"):
         if not state.is_ensemble():
-            _write_single_seed_artefacts(
-                state, ontology_manager, run_name=run_name,
-                is_active=is_active, created_by=created_by,
-            )
+            # A loaded run re-exported into its own folder: like a rebuilt
+            # ensemble, it keeps its provenance and its active flag (the
+            # "Mark as active" box is out of reach in view mode).
+            in_place = Path(destination).resolve() == src_dir.resolve()
+            if in_place:
+                is_active = is_active or bool(_read_is_active_from_ttl(
+                    src_dir / f"{run_name}_parameter_card.ttl"))
+            with (_run_facts_kept(src_dir, f"{run_name}_") if in_place
+                  else nullcontext()):
+                _write_single_seed_artefacts(
+                    state, ontology_manager, run_name=run_name,
+                    is_active=is_active, created_by=created_by,
+                )
         elif ensemble_bundle is not None:
             rewrite_ensemble_artefacts(
                 state, ontology_manager, ensemble_bundle,
@@ -628,11 +670,11 @@ def rewrite_ensemble_artefacts(
         Destination folder basename.  Drives both the emitted
         filenames and the ``<run_name>_Calib*`` URIs already on disk.
     created_by : str
-        User URI for the provenance stamps and the activities'
-        ``dyn:hasUser``; stamped as ``dyn:hasModifiedBy`` on the
-        rewritten seed cards, whose creation stamps are kept.  Required
-        despite the ``None`` default: :class:`EnsembleRunner` raises
-        ``ValueError`` without it.
+        The user rebuilding, stamped as ``dyn:hasModifiedBy`` on every
+        rewritten record; the records keep who created them and who ran
+        the calibration (``_run_facts_kept``).  Required despite the
+        ``None`` default: :class:`EnsembleRunner` raises ``ValueError``
+        without it.
 
     Notes
     -----
@@ -684,7 +726,7 @@ def rewrite_ensemble_artefacts(
         ),
         root,
         ontology_manager=ontology_manager,
-        calibration_config=state.calibration_config_form_data or {},
+        calibration_config=state.build_calibration_config_dict(),
         created_by=created_by,
         run_name=effective_run_name,
     )
@@ -712,7 +754,8 @@ def rewrite_ensemble_artefacts(
 
     # 2-4. Ensemble cards + summary CSVs, through the runner's own
     # writers so the rebuilt graph matches a fresh run's exactly.
-    runner._write_ensemble_outputs(result, bundle.surface_grid_data)
+    with _run_facts_kept(root, "" if staged else f"{run_name}_"):
+        runner._write_ensemble_outputs(result, bundle.surface_grid_data)
     if was_active is not None and ensemble_card.exists():
         _set_is_active_in_ttl(ensemble_card, was_active)
     logger.info(
@@ -744,6 +787,51 @@ def _read_is_active_from_ttl(ttl_path: Path) -> bool | None:
     ):
         return bool(o.toPython())
     return None
+
+
+@contextmanager
+def _run_facts_kept(root: Path, prefix: str) -> Iterator[None]:
+    """Keep what a stored run's records say of the run while they are rewritten.
+
+    A loaded run written again in place re-derives its card from a
+    checkpoint; nothing is trained.  The writers describe a new run: now, by
+    the current user, with the running code, on the files as they are today.
+    On exit the predicates in ``_RUN_FACTS`` go back to what the files stated
+    on entry, absent ones included; the modification stamps and the
+    re-derived values stay as written.
+
+    Parameters
+    ----------
+    root : pathlib.Path
+        The run folder.
+    prefix : str
+        What the two file names start with (``"<run_name>_"``, or ``""`` in a
+        staged ensemble).  A file that does not exist yet keeps nothing.
+    """
+    stored = {
+        path: Graph().parse(path, format="turtle")
+        for basename in _RUN_FACTS
+        if (path := root / f"{prefix}{basename}").is_file()
+    }
+    yield
+    for path, before in stored.items():
+        anchor, *facts = _RUN_FACTS[path.name.removeprefix(prefix)]
+        after = Graph().parse(path, format="turtle")
+        old, new = (next(graph.subjects(anchor), None) for graph in (before, after))
+        if old is None:
+            logger.warning("%s: no stored run to keep the provenance of", path.name)
+            continue
+        for predicate in facts:
+            for value in list(after.objects(new, predicate)):
+                after.remove((new, predicate, value))
+                if isinstance(value, BNode):
+                    for triple in after.cbd(value):
+                        after.remove(triple)
+            for value in before.objects(old, predicate):
+                after.add((new, predicate, value))
+                if isinstance(value, BNode):
+                    after += before.cbd(value)
+        after.serialize(destination=str(path), format="turtle")
 
 
 def finalize_calibration_export(
@@ -787,6 +875,14 @@ def finalize_calibration_export(
         is the ensemble-folder slot (``ensemble/<run_name>/``); the
         per-seed slots are allocated by this function.
 
+    Notes
+    -----
+    A copy of each test file the run read is kept in its specimen's
+    folder (:func:`~dynamat.ontology.kept_analyses.keep_run_inputs`).  A
+    test analysed again since the run read it stays listed, in the
+    ensemble and in its members, without a link to a file version; a
+    loaded run written again in place keeps the links it has.
+
     Returns
     -------
     pathlib.Path
@@ -803,6 +899,7 @@ def finalize_calibration_export(
         raise ValueError("state.output_dir is unset; cannot finalize export.")
     destination = Path(destination)
     destination.mkdir(parents=True, exist_ok=True)
+    members: list[Path] = []
     with log_wall_time("calibration_export.finalize"):
         try:
             in_place = (
@@ -824,7 +921,7 @@ def finalize_calibration_export(
             # rather than recognising there is nothing to move.
             pass
         elif state.is_ensemble():
-            _finalize_ensemble_export(state, destination, is_active=is_active)
+            members = _finalize_ensemble_export(state, destination, is_active=is_active)
         else:
             _copy_tree(Path(state.output_dir), destination)
             _prefix_top_level_files(destination, destination.name)
@@ -839,6 +936,9 @@ def finalize_calibration_export(
         # flag without touching the new card.
         if is_active:
             _deactivate_other_cards(state, destination)
+        # The run is saved: keep the version of each test file it read.
+        # An ensemble's members read the same files as the ensemble.
+        keep_run_inputs(destination, members=members, saved_before=in_place)
     state.exported_file_path = destination
     logger.info("Calibration session exported to %s", destination)
     return destination
@@ -1024,6 +1124,7 @@ def _build_activity_data(
         "material_uri": state.material_uri or "",
         "test_uris": test_uris,
         "used_files": dataset.used_files() if hasattr(dataset, "used_files") else {},
+        "analyses": dataset.used_analyses() if hasattr(dataset, "used_analyses") else {},
         "card_uri": f"dyn:{card_id}",
         "bounds_uri": bounds_uri,
         # Merge form-data + DQV measurement / assessment criteria so
@@ -1732,7 +1833,7 @@ def _finalize_ensemble_export(
     destination: Path,
     *,
     is_active: bool = False,
-) -> None:
+) -> list[Path]:
     """Promote the staged ensemble tree to ``destination`` + sibling seed slots.
 
     Layout transformation (temp → user-facing destination):
@@ -1773,6 +1874,11 @@ def _finalize_ensemble_export(
         Preallocated ensemble destination
         (``<material>/ensemble/<run_name>/``).  Already created by
         :func:`finalize_calibration_export`.
+
+    Returns
+    -------
+    list of pathlib.Path
+        The members' new ``single_seed/<seed_run_name>/`` folders.
 
     Raises
     ------
@@ -1885,6 +1991,7 @@ def _finalize_ensemble_export(
             _inject_mat224_tables_into_card(
                 card_ttl, f"{ensemble_run_name}_CalibCard", mat224_tables,
             )
+    return [dst_seed for _, dst_seed, _, _ in seed_slots]
 
 
 # Match the runner's ``seed_NN`` / ``seed_NNN`` / ``run_NN`` folder

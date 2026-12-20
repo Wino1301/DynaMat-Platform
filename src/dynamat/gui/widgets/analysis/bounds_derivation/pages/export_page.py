@@ -48,6 +48,7 @@ from PyQt6.QtWidgets import (
     QCheckBox, QLabel, QPushButton, QTextEdit, QVBoxLayout,
 )
 
+from dynamat.ontology.kept_analyses import kept_copies, unlinked_note
 from ....base.base_wizard_page import BaseWizardPage, guarded_slot
 from .....sync_ui import push_saved_paths, start_background_sync
 
@@ -337,9 +338,15 @@ class BoundsExportPage(BaseWizardPage):
         self._write_btn.setEnabled(False)
         self._supersede_box.setEnabled(False)
         self._last_write_status = f"Written: {folder}"
+        # A test analysed again between the fit and this save.
+        note = unlinked_note(Path(folder))
+        if note:
+            self._last_write_status += f". {note}"
         self.set_status(self._last_write_status)
         self._refresh_summary()
         self._push_to_hub(Path(folder), amended_predecessor)
+        if note:
+            self.show_warning("Input Files Changed", note)
 
     # ------------------------------------------------------------------
     # Hub sync
@@ -358,7 +365,10 @@ class BoundsExportPage(BaseWizardPage):
         The superseded predecessor's folder rides along — its card TTL
         was amended in place and must reach the hub in the same commit.
 
-        The folder holds only card / activity TTLs and the derivation
+        The copies of the test files the derivation read go in the same
+        commit (their CSVs through LFS, ``specimens/*/analyses/``).
+
+        The folder itself holds only card / activity TTLs and the derivation
         JSON — nothing matches the data repo's LFS routes (``**/raw/``,
         ``*.pt``, ``calibration/**/logs/``), so the card ships in plain
         git and diffs reviewably in Gitea, per the .gitattributes
@@ -368,7 +378,7 @@ class BoundsExportPage(BaseWizardPage):
         local, and the next sync-out carries it.
         """
         mw = self.get_main_window()
-        paths = [folder]
+        paths = [folder, *kept_copies(folder)]
         if amended_predecessor is not None:
             paths.append(amended_predecessor)
         message = f"calibration: export bounds {folder.name}"

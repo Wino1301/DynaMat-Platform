@@ -164,6 +164,7 @@ DynaMat-Platform/
 │   ├── config.py                 # Paths, cache toggles, plot backend
 │   ├── cli.py                    # Command line + GUI dispatch
 │   ├── updater.py                # Code update at GUI launch
+│   ├── code_version.py           # Git commit of the running code, recorded on every run
 │   └── __main__.py               # Entry point: update, then cli
 ├── docs/                         # Standards + reference notes
 ├── guides/                       # Tutorial notebooks

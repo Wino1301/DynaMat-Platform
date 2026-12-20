@@ -55,6 +55,10 @@ from dynamat.models.calibration.io.ttl_writer import (
 # Module-level constants
 # ============================================================================
 
+#: A commit for the tests that pin the code a run records.
+TEST_COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+
 class TestJCParamMap:
     """JC_PARAM_MAP: 5 JC parameters with ontology metadata."""
 
@@ -1057,24 +1061,39 @@ class TestWriteParameterCardParentLink:
 
 class TestWriteActivity:
 
-    def test_used_files_beside_the_used_tests(self, writer, ontology_manager, tmp_path):
-        """One ``prov:Usage`` per file read, ``prov:used`` unchanged, and the gate takes it."""
+    def test_files_used_tests_and_analyses_informed_by(self, writer, ontology_manager, tmp_path):
+        """The file is an input, the test and its analysis are activities; the gate takes it."""
         from dynamat.ontology.input_contract import get_cached_contract
         from dynamat.ontology.payload_checksum import read_used_files
 
         files = {
-            "https://dynamat.utep.edu/ontology#DYNML_A356_0001_SHPBTest_processed_csv": "a" * 64}
+            "https://dynamat.utep.edu/ontology#DYNML_A356_0001_SHPBTest_processed_csv_aaaaaaaa": "a" * 64}
+        test, analysis = "DYNML_A356_0001_SHPBTest", "DYNML_A356_0001_SHPBTest_Analysis_20261219T101500"
         out = tmp_path / "activity.ttl"
         writer.write_activity({
             "created_by": _CREATOR, "activity_id": "TestActivity_Files", "method": "PINN",
-            "test_uris": ["dyn:DYNML_A356_0001_SHPBTest"], "used_files": files}, out)
+            "test_uris": [f"dyn:{test}"], "used_files": files,
+            "analyses": {str(writer._ns.DYN[test]): str(writer._ns.DYN[analysis])}}, out)
         g = Graph().parse(out, format="turtle")
         DYN, PROV = writer._ns.DYN, writer._ns.PROV
         activity = DYN["TestActivity_Files"]
-        assert list(g.objects(activity, PROV.used)) == [DYN["DYNML_A356_0001_SHPBTest"]]
+        assert [str(o) for o in g.objects(activity, PROV.used)] == list(files)
+        assert set(g.objects(activity, PROV.wasInformedBy)) == {DYN[test], DYN[analysis]}
         assert read_used_files(g, activity) == files
         report = get_cached_contract(ontology_manager).validate_graph(g, merge_ontology=False)
-        assert not [v for v in report.violations if "hecksum" in str(v.message) or "Usage" in str(v.message)]
+        assert not [v for v in report.violations
+                    if any(word in str(v.message) for word in ("hecksum", "Usage", "names at least one SHPB test"))]
+
+    def test_run_without_a_test_is_refused(self, writer, ontology_manager, tmp_path):
+        from dynamat.ontology.input_contract import get_cached_contract
+
+        out = tmp_path / "activity.ttl"
+        writer.write_activity({
+            "created_by": _CREATOR, "activity_id": "TestActivity_NoTest", "method": "PINN",
+            "test_uris": []}, out)
+        report = get_cached_contract(ontology_manager).validate_graph(
+            Graph().parse(out, format="turtle"), merge_ontology=False)
+        assert [v for v in report.violations if "names at least one SHPB test" in str(v.message)]
 
     def test_returns_same_path(self, writer, tmp_path):
         out = tmp_path / "activity.ttl"
@@ -1133,7 +1152,7 @@ class TestWriteActivity:
         act = DYN["TestActivity_4"]
         assert list(g.objects(act, DYN.hasSeed)) == []
 
-    def test_test_uris_emit_as_prov_used(self, writer, tmp_path):
+    def test_test_uris_emit_as_informed_by(self, writer, tmp_path):
         out = tmp_path / "activity.ttl"
         data = {"created_by": _CREATOR,
             "activity_id": "TestActivity_5",
@@ -1147,8 +1166,8 @@ class TestWriteActivity:
         DYN = writer._ns.DYN
         PROV = writer._ns.PROV
         act = DYN["TestActivity_5"]
-        used = list(g.objects(act, PROV.used))
-        assert len(used) == 2
+        assert set(g.objects(act, PROV.wasInformedBy)) == {DYN.Test_001, DYN.Test_002}
+        assert list(g.objects(act, PROV.used)) == []
 
     def test_start_time_required(self, writer, tmp_path):
         # SHACL requires prov:startedAtTime; the writer auto-supplies
@@ -1387,6 +1406,42 @@ class TestEntityMetadata:
         assert str(g.value(act, DYN.hasCreatedDate)) == "2026-09-30T09:00:00"
         assert str(g.value(act, DYN.hasAppVersion)) == Config.VERSION
         assert list(g.triples((None, DYN.hasOperator, None))) == []
+
+    @pytest.mark.parametrize("uncommitted", [False, True, None])
+    def test_activity_names_the_code_it_ran_with(
+        self, writer, tmp_path, pin_code, uncommitted,
+    ):
+        from dynamat.code_version import CodeState
+
+        known = uncommitted is not None
+        pin_code(CodeState(TEST_COMMIT, uncommitted) if known else None)
+        out = tmp_path / "activity.ttl"
+        writer.write_activity({
+            "created_by": _CREATOR, "activity_id": "Code_Act",
+            "method": "PINN", "timestamp": "2026-12-17T09:00:00",
+        }, out)
+        g = Graph().parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        act = DYN["Code_Act"]
+        assert [str(o) for o in g.objects(act, DYN.hasAppCommit)] == (
+            [TEST_COMMIT] if known else [])
+        assert [str(o) for o in g.objects(act, DYN.hasUncommittedChanges)] == (
+            ["true"] if uncommitted else [])
+        assert list(g.objects(act, DYN.hasSoftware)) == [DYN.DynaMat_Platform]
+
+    def test_card_carries_no_code_stamps(self, writer, tmp_path, pin_code):
+        from dynamat.code_version import CodeState
+
+        pin_code(CodeState(TEST_COMMIT, uncommitted=True))
+        out = tmp_path / "card.ttl"
+        writer.write_parameter_card({
+            "created_by": _CREATOR, "card_id": "Code_Card",
+            "material_uri": "dyn:A356",
+        }, out)
+        g = Graph().parse(str(out), format="turtle")
+        DYN = writer._ns.DYN
+        for pred in (DYN.hasAppCommit, DYN.hasUncommittedChanges, DYN.hasSoftware):
+            assert list(g.triples((None, pred, None))) == []
 
     def test_card_carries_stamps_but_no_operator(self, writer, tmp_path):
         out = tmp_path / "card.ttl"

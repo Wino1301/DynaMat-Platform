@@ -58,8 +58,8 @@ class ReadinessRow:
         batch-level mesh), or ``None`` when no mesh resolved.
     has_card : bool
         An active calibration card resolved into a deck-ready spec.
-    has_parquet : bool
-        The incident-velocity parquet (with the IC columns) is present.
+    has_processed : bool
+        The processed CSV the incident velocity is read from is present.
     is_ready : bool
         No blocking issue — the specimen can be solved.
     verdict : str
@@ -79,7 +79,7 @@ class ReadinessRow:
     has_mesh_sets: bool
     mesh_source: str | None
     has_card: bool
-    has_parquet: bool
+    has_processed: bool
     is_ready: bool
     verdict: str
     card_run_name: str | None = None
@@ -190,7 +190,7 @@ def build_readiness_rows(
             logger.warning("Resolver failed for %s: %s", sid, exc)
             rows.append(ReadinessRow(
                 specimen_id=sid, material="?", has_mesh_sets=False,
-                mesh_source=None, has_card=False, has_parquet=False,
+                mesh_source=None, has_card=False, has_processed=False,
                 is_ready=False, verdict=f"resolver error: {exc}",
                 issues=[str(exc)],
             ))
@@ -209,7 +209,7 @@ def build_readiness_rows(
             has_mesh_sets=r.mesh_has_boundary_sets,
             mesh_source=r.mesh_source,
             has_card=r.material_spec is not None,
-            has_parquet=r.processed_parquet is not None,
+            has_processed=r.processed_csv is not None,
             is_ready=r.is_ready,
             verdict=verdict,
             card_run_name=r.card_run_name,
