@@ -765,9 +765,12 @@ class CalibrationState:
           the same BNode and re-applied through
           :meth:`CalibrationDataset.with_exclusions` after the reload, so
           a loaded run trains on the same tests rather than the gate-only
-          superset.  ``None`` for runs written before the predicate
-          existed, which reads as "nothing was hand-excluded".  Fork and
-          Continue inherit it with the rest of the restored state.
+          superset.  It also names every other test that passes the gates
+          today but is not on the run's own list (``prov:wasInformedBy``).
+          ``None`` when there is none of either.  Fork and Continue inherit
+          it with the rest of the restored state.
+        - An ensemble merged before 2026-12-19 recorded neither gates,
+          batches nor exclusions: they are read from its first member.
         - ``quality_measurement_criteria`` /
           ``quality_assessment_criteria`` — re-extracted from the
           activity TTL's ``dyn:hasCalibrationConfig`` BNode (one of

@@ -33,7 +33,7 @@ Pages 1 and 3 are the ontology-heavy ones; Pages 4 – 12 are display-only or wr
   - `dyn:JCBoundsIndividual` (Level 1 / Level 2) — read via `CalibrationExperimentLoader._resolve_jc_bounds` for the bounds preview.
   - `dyn:CalibrationConfig` — auto-built form via `CustomizableFormBuilder`.
 - **Page 2 (Dataset Exploration)** —
-  - `dyn:hasExcludedTest` — the manual exclusion set built from the manifest table's Include checkboxes, written on the run's `dyn:CalibrationConfig` and read back by `_run_folder_loader._parse_excluded_tests`. Applied *after* the load through `CalibrationDataset.with_exclusions` (it narrows the discovered set, not the discovery query), which is why `_reload_dataset` replays it separately from the batch filter. Gate-excluded tests are never listed — those rows are locked in the UI.
+  - `dyn:hasExcludedTest` — the manual exclusion set built from the manifest table's Include checkboxes, written on the run's `dyn:CalibrationConfig` and read back by `_run_folder_loader._parse_excluded_tests`. Applied *after* the load through `CalibrationDataset.with_exclusions` (it narrows the discovered set, not the discovery query), which is why `_reload_dataset` replays it separately from the batch filter. On a loaded run the set also holds the tests that pass the gates today but that the run did not use (`_keep_run_tests`). Gate-excluded tests are never listed — those rows are locked in the UI.
   - `dyn:Metric_FBC_Plateau` — the DQV metric surfaced in the manifest's FBC column.
   - Otherwise consumes the gates Page 1 saved to state and passes them to the loader worker.
 - **Page 3 (Training Configuration)** —

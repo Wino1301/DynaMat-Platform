@@ -726,7 +726,7 @@ def rewrite_ensemble_artefacts(
         ),
         root,
         ontology_manager=ontology_manager,
-        calibration_config=state.calibration_config_form_data or {},
+        calibration_config=state.build_calibration_config_dict(),
         created_by=created_by,
         run_name=effective_run_name,
     )

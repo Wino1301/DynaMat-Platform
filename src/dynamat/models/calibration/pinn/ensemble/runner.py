@@ -759,12 +759,12 @@ class EnsembleRunner:
         self.stop_event = stop_event
         self.on_seed_start = on_seed_start
 
-        # CalibrationConfig form-data dict (keyed by full property URI)
-        # — threaded from the wizard's
-        # ``state.calibration_config_form_data`` so each per-seed
-        # activity TTL carries the same ``dyn:hasCalibrationConfig``
-        # BNode the single-seed path emits.  Required by
-        # ``JCCalibrationActivityShape`` (sh:minCount 1).
+        # The run's whole configuration, form fields and dataset
+        # selection (gates, batches, excluded tests), as
+        # ``CalibrationState.build_calibration_config_dict`` gives it,
+        # so each per-seed activity TTL carries the same
+        # ``dyn:hasCalibrationConfig`` BNode the single-seed path emits.
+        # Required by ``JCCalibrationActivityShape`` (sh:minCount 1).
         self.calibration_config = calibration_config or {}
 
         # Fork / Continue Training parent URIs — threaded into the

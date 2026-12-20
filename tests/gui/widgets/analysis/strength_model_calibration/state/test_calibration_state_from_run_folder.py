@@ -13,6 +13,8 @@ Validates that:
   calibration_config_form_data field at None (documented behaviour).
 - Missing checkpoint_final.pt on the PINN single-seed path raises
   FileNotFoundError.
+- A reloaded run holds the tests it recorded, whatever else passes its
+  gates today; an ensemble that recorded no selection reads its members'.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from rdflib import BNode, Graph, Literal, OWL, RDF, RDFS, URIRef
 from rdflib.namespace import XSD
@@ -714,6 +717,131 @@ class TestEnsembleHappyPath:
         )
         assert state.pinn_form_data is not None
         assert state.pinn_form_data[f"{DYN_NS}hasLearningRate"] == pytest.approx(0.001)
+
+
+@pytest.mark.skipif(not _HAS_TORCH, reason="torch required for run reconstruction")
+class TestReloadedTests:
+    """A reloaded run holds the tests it used, and no other.
+
+    The gates find the tests saved since the run too.  The metrics the
+    wizard recomputes on a loaded run would then describe another dataset
+    than its card: the eight stored SS316 ensembles reloaded 25 tests where
+    they had used 22 or 19.
+    """
+
+    _ENSEMBLE = "PINN_A356_Ensemble_001"
+    _SEEDS = ("PINN_A356_002", "PINN_A356_003", "PINN_A356_004")
+
+    @staticmethod
+    def _uri(number):
+        return f"{DYN_NS}DYNML_A356_000{number}_SHPBTest"
+
+    @pytest.fixture
+    def stored(self, fake_ontology_manager, monkeypatch):
+        """Five tests on disk: 1-4 in batch A, 5 in batch B; returns the manager."""
+        from dynamat.ontology.query import calibration_experiment_loader as mod
+
+        def one(number):
+            values = np.array([0.0, 0.1 * number])
+            test = mod.TestData(
+                test_uri=self._uri(number), specimen_uri=f"{DYN_NS}S{number}",
+                test_id=f"T{number}", specimen_id=f"S{number}",
+                time=values, stress=values, strain=values,
+                strain_rate=np.array([1e3, 2e3]), T_star=values, w_point=np.ones(2),
+            )
+            entry = mod.TestManifestEntry(
+                test_uri=test.test_uri, specimen_uri=test.specimen_uri,
+                test_id=test.test_id, specimen_id=test.specimen_id, included=True,
+            )
+            return test, entry
+
+        class Loader:
+            def __init__(self, _om):
+                pass
+
+            def load(self, material_uri, batch_uris=None, **_kwargs):
+                numbers = (1, 2, 3, 4) if batch_uris == [f"{DYN_NS}BatchA"] else (1, 2, 3, 4, 5)
+                tests, manifest = zip(*map(one, numbers))
+                return mod.CalibrationDataset(
+                    material_uri=material_uri, material_name="A356",
+                    tests=list(tests), manifest=list(manifest),
+                    density=2700.0, specific_heat=896.0, melting_point=933.0, T_room=293.0,
+                    jc_bounds=mod.ParameterBounds(bounds={
+                        "A": (100.0, 500.0), "B": (100.0, 500.0),
+                        "n": (0.1, 1.0), "C": (0.001, 0.1), "m": (0.5, 1.5)}),
+                )
+
+        monkeypatch.setattr(mod, "CalibrationExperimentLoader", Loader)
+        return fake_ontology_manager
+
+    def _record(self, run_dir, *, tests=(), batches=(), excluded=()):
+        """Add the run's tests and its selection to its stored activity."""
+        path = run_dir / f"{run_dir.name}_calibration_activity.ttl"
+        graph = Graph().parse(path, format="turtle")
+        activity = URIRef(f"{DYN_NS}{run_dir.name}_CalibActivity")
+        for number in tests:
+            graph.add((activity, URIRef(PROV + "wasInformedBy"), URIRef(self._uri(number))))
+        config = graph.value(activity, URIRef(DYN_NS + "hasCalibrationConfig"))
+        if config is None and (batches or excluded):
+            config = BNode()
+            graph.add((activity, URIRef(DYN_NS + "hasCalibrationConfig"), config))
+        for batch in batches:
+            graph.add((config, URIRef(DYN_NS + "hasSpecimenBatchFilter"), URIRef(DYN_NS + batch)))
+        for number in excluded:
+            graph.add((config, URIRef(DYN_NS + "hasExcludedTest"), URIRef(self._uri(number))))
+        graph.serialize(destination=str(path), format="turtle")
+
+    def _numbers(self, uris):
+        return [int(uri.removesuffix("_SHPBTest")[-1]) for uri in uris or ()]
+
+    def test_a_test_saved_since_the_run_is_left_out(self, single_seed_run_folder, stored):
+        self._record(single_seed_run_folder, tests=(1, 2), batches=["BatchA"], excluded=(3,))
+        state = CalibrationState.from_run_folder(single_seed_run_folder, stored)
+        assert self._numbers(t.test_uri for t in state.dataset.tests) == [1, 2]
+        # Normalised on the run's own tests: test 2 reaches 0.2, test 4 0.4.
+        assert state.dataset.strain_range == pytest.approx((0.0, 0.2))
+
+    def test_loading_the_data_again_does_not_bring_it_back(self, single_seed_run_folder, stored):
+        """Page 2 loads by the gates and applies the state's exclusions."""
+        self._record(single_seed_run_folder, tests=(1, 2), batches=["BatchA"], excluded=(3,))
+        state = CalibrationState.from_run_folder(single_seed_run_folder, stored)
+        assert self._numbers(state.excluded_test_uris) == [3, 4]
+        again = state.dataset.as_loaded.with_exclusions(state.excluded_test_uris)
+        assert self._numbers(t.test_uri for t in again.tests) == [1, 2]
+
+    def test_a_run_that_lists_no_test_follows_its_gates(self, single_seed_run_folder, stored):
+        self._record(single_seed_run_folder, batches=["BatchA"], excluded=(3,))
+        state = CalibrationState.from_run_folder(single_seed_run_folder, stored)
+        assert self._numbers(t.test_uri for t in state.dataset.tests) == [1, 2, 4]
+        assert self._numbers(state.excluded_test_uris) == [3]
+
+    def test_a_test_of_the_run_that_is_gone_is_logged(self, single_seed_run_folder, stored, caplog):
+        self._record(single_seed_run_folder, tests=(1, 2, 9), batches=["BatchA"])
+        state = CalibrationState.from_run_folder(single_seed_run_folder, stored)
+        assert self._numbers(t.test_uri for t in state.dataset.tests) == [1, 2]
+        assert ("PINN_A356_001: 1 of the 3 tests of the run do not load now: "
+                "DYNML_A356_0009_SHPBTest") in caplog.text
+
+    def test_an_ensemble_without_a_selection_reads_its_members(self, ensemble_run_folder, stored):
+        """The stored ensembles: the tests on their record, the gates on their members'."""
+        self._record(ensemble_run_folder, tests=(1, 2, 4))
+        for name in self._SEEDS:
+            self._record(ensemble_run_folder.parents[1] / "single_seed" / name,
+                         tests=(1, 2, 4), batches=["BatchA"], excluded=(3,))
+        state = CalibrationState.from_run_folder(ensemble_run_folder, stored)
+        assert self._numbers(t.test_uri for t in state.dataset.tests) == [1, 2, 4]
+        assert state.batch_uris == [f"{DYN_NS}BatchA"]
+        assert self._numbers(state.excluded_test_uris) == [3]
+        assert state.quality_measurement_criteria == {
+            f"{DYN_NS}Metric_FBC_Plateau": (">=", 0.80)}
+
+    def test_an_ensemble_s_own_selection_wins(self, ensemble_run_folder, stored):
+        self._record(ensemble_run_folder, tests=(1, 2, 5), excluded=(3, 4))
+        for name in self._SEEDS:
+            self._record(ensemble_run_folder.parents[1] / "single_seed" / name, batches=["BatchA"])
+        state = CalibrationState.from_run_folder(ensemble_run_folder, stored)
+        assert self._numbers(t.test_uri for t in state.dataset.tests) == [1, 2, 5]
+        assert state.batch_uris is None
 
 
 class TestNetworkCheckpoint:

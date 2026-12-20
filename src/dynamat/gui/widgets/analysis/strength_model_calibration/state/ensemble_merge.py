@@ -525,7 +525,7 @@ def merge_runs_into_ensemble(
         ),
         destination,
         ontology_manager=ontology_manager,
-        calibration_config=base_state.calibration_config_form_data or {},
+        calibration_config=base_state.build_calibration_config_dict(),
         created_by=created_by,
         run_name=run_name,
     )

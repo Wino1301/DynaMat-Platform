@@ -1952,13 +1952,14 @@ class TestEnsembleRebuildKeepsTheRun:
             )._write_ensemble_outputs(result, [])
             return root
 
-        def rebuild(root):
+        def rebuild(root, selection=None):
             pin_code(CodeState(self._RUNNING))
             on(self._REBUILD_DAY)
             load_tests(T1="b", T2="a", T3="c")
             state = SimpleNamespace(
                 training_result=result, output_dir=root, dataset=dataset,
-                training_config=training, model=None, calibration_config_form_data={},
+                training_config=training, model=None,
+                build_calibration_config_dict=lambda: dict(selection or {}),
             )
             bundle = SimpleNamespace(
                 requested_stage="final", surface_grid_data=[], stage_summary=lambda: "")
@@ -2031,3 +2032,16 @@ class TestEnsembleRebuildKeepsTheRun:
         assert set(read_used_files(graph, activity).values()) == {"a" * 64}
         # The usages the writer had put there are gone, not orphaned.
         assert len(list(graph.subjects(PROV.entity))) == 2
+
+    def test_a_rebuild_records_how_the_tests_were_chosen(self, ensemble):
+        from rdflib import URIRef
+
+        write, rebuild = ensemble
+        root = write()
+        rebuild(root, {"batch_uris": ["dyn:BatchA"], "excluded_test_uris": ["dyn:T3"]})
+        graph, _by, _date = self._read(root, "calibration_activity.ttl")
+        chosen = {str(p).removeprefix(DYN_NS): str(o).removeprefix(DYN_NS)
+                  for config in graph.objects(None, URIRef(DYN_NS + "hasCalibrationConfig"))
+                  for p, o in graph.predicate_objects(config)}
+        assert chosen["hasSpecimenBatchFilter"] == "BatchA"
+        assert chosen["hasExcludedTest"] == "T3"
