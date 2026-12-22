@@ -32,11 +32,12 @@ Also pins the DQV threading contract:
 - :meth:`ModelAssessor.assess` folds the ``surface_`` keys into
   the summary on a decomposable network and *omits* them (without
   raising) on a surrogate the gate cannot decompose.
-- The writer-side maps (``_derive_dqv_metrics`` /
-  ``_PER_SEED_DQV_METRIC_MAP``) and the read-side maps
-  (``_BROWSE_METRIC_MAP``, the loader's ``_read_dqv_metrics``) agree
-  on every ``dyn:Surface*Metric`` URI, so a value written by one
-  end is always readable by the other.
+- The writers' table (``io.quality_metrics.QUALITY_METRICS``) and the
+  read-side maps (``_BROWSE_METRIC_MAP``, the loader's
+  ``_read_dqv_metrics``) agree on every ``dyn:Surface*Metric`` URI, so a
+  value written by one end is always readable by the other.
+- :func:`profile_from_individual_uri` reverses
+  :func:`profile_individual_uri` over the ontology's profile individuals.
 """
 
 from __future__ import annotations
@@ -53,6 +54,7 @@ from dynamat.models.calibration.pinn.assessment.surface_gate import (  # noqa: E
     SurfaceGateResult,
     evaluate_surface_gate,
     profile_for_model,
+    profile_from_individual_uri,
     profile_individual_uri,
 )
 from dynamat.models.calibration.pinn.core.network import (  # noqa: E402
@@ -867,6 +869,35 @@ class TestOntologyProfileSync:
         self._individual(graph, self._PROFILES[name])
 
     @pytest.mark.parametrize("name", ["JC", "ZA"])
+    def test_uri_names_its_profile(self, graph, name):
+        """``profile_from_individual_uri`` reverses the naming rule."""
+        profile = self._PROFILES[name]
+        subject = self._individual(graph, profile)
+        expected = (profile.name, profile.version)
+        assert profile_from_individual_uri(str(subject)) == expected
+        assert profile_from_individual_uri(
+            profile_individual_uri(*expected)) == expected
+
+    def test_every_profile_individual_names_its_version(self, graph):
+        """Every stored profile individual, not only the current ones."""
+        from rdflib import URIRef
+
+        version = URIRef(self._DYN + "hasProfileVersion")
+        subjects = set(graph.subjects(version, None))
+        assert len(subjects) >= 2
+        for subject in subjects:
+            named = profile_from_individual_uri(str(subject))
+            assert named is not None, subject
+            assert named[1] == str(graph.value(subject, version))
+
+    @pytest.mark.parametrize("uri", [
+        "dyn:RMSEMetric", "https://dynamat.utep.edu/ontology#SS316",
+        "dyn:SurfaceProfile_2026_08_14", "dyn:JCSurfaceProfile_",
+    ])
+    def test_other_uris_name_no_profile(self, uri):
+        assert profile_from_individual_uri(uri) is None
+
+    @pytest.mark.parametrize("name", ["JC", "ZA"])
     def test_version_matches(self, graph, name):
         profile = self._PROFILES[name]
         s = self._individual(graph, profile)
@@ -1366,10 +1397,8 @@ _SURFACE_URIS = (
 
 class TestDqvThreading:
 
-    def test_wizard_writer_emits_every_surface_metric(self):
-        from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_writer import (
-            _derive_dqv_metrics,
-        )
+    def test_writers_emit_every_surface_metric(self):
+        from dynamat.models.calibration.io.quality_metrics import quality_measurements
         summary = {
             "surface_rate_inversions": 0.0,
             "surface_max_inversion_depth_mpa": 0.0,
@@ -1391,22 +1420,14 @@ class TestDqvThreading:
             "surface_forward_bias_mpa": 12.0,
             "surface_gate_passed": 1.0,
         }
-        uris = {m["metric_uri"] for m in _derive_dqv_metrics(summary)}
+        uris = {m["metric_uri"] for m in quality_measurements(summary)}
         assert set(_SURFACE_URIS) <= uris
 
-    def test_wizard_writer_skips_absent_gate(self):
+    def test_writers_skip_absent_gate(self):
         """A pre-gate summary emits no surface measurement at all."""
-        from dynamat.gui.widgets.analysis.strength_model_calibration.state.calibration_writer import (
-            _derive_dqv_metrics,
-        )
-        uris = {m["metric_uri"] for m in _derive_dqv_metrics({"RMSE_median": 50.0})}
+        from dynamat.models.calibration.io.quality_metrics import quality_measurements
+        uris = {m["metric_uri"] for m in quality_measurements({"RMSE_median": 50.0})}
         assert not (set(_SURFACE_URIS) & uris)
-
-    def test_ensemble_runner_map_matches_wizard_map(self):
-        from dynamat.models.calibration.pinn.ensemble.runner import (
-            _PER_SEED_DQV_METRIC_MAP,
-        )
-        assert set(_SURFACE_URIS) <= {u for _k, u in _PER_SEED_DQV_METRIC_MAP}
 
     def test_browse_map_reads_every_written_uri(self):
         """Round-trip contract: written URIs are readable by local name."""

@@ -117,6 +117,7 @@ from .surface_gate import (
     SurfaceProfile,
     evaluate_surface_gate,
     profile_for_model,
+    profile_from_individual_uri,
     profile_individual_uri,
 )
 from .surfaces import EnsembleSurfaceGenerator, SurfaceGenerator, binned_rates
@@ -146,6 +147,7 @@ __all__ = [
     "evaluate_surface_gate",
     "profile_for_model",
     "profile_individual_uri",
+    "profile_from_individual_uri",
     "SNAPSHOT_STAGES",
     "SnapshotBundle",
     "available_snapshot_stages",
