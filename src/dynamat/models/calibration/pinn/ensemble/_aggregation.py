@@ -362,19 +362,6 @@ _FLAG_SEVERITY: dict[str, int] = {
     "unknown": 4,
 }
 
-#: Consensus-assessment summary key → DQV metric URI.  Same six the
-#: SimplifiedFit card emits — both describe a constitutive parameter
-#: vector evaluated against experimental data.
-CONSENSUS_DQV_METRIC_URIS: tuple[tuple[str, str], ...] = (
-    ("RMSE_median",          "dyn:RMSEMetric"),
-    ("NRMSE_median",         "dyn:NRMSEMetric"),
-    ("CCC_median",           "dyn:CCCMetric"),
-    ("mean_bias_median",     "dyn:MeanBiasMetric"),
-    ("max_abs_error_median", "dyn:MaxAbsErrorMetric"),
-    ("rho_e_median",         "dyn:ResidualAutocorrDataMetric"),
-)
-
-
 def select_aggregation_indices(
     stages: Sequence[str],
     requested_stage: str,
@@ -502,11 +489,12 @@ def assess_consensus(
     dict[str, Any]
         ``{"per_test": [...], "summary": {...}, "dqv_metrics": [...]}``
         — per-test rows with the six fit-quality metrics, their
-        median/IQR aggregate, and the DQV re-shape keyed by
-        :data:`CONSENSUS_DQV_METRIC_URIS`.
+        median/IQR aggregate, and their DQV re-shape
+        (:func:`~dynamat.models.calibration.io.quality_metrics.quality_measurements`).
     """
     from dynamat.models.constitutive import JOHNSON_COOK, context_from_dataset
 
+    from ...io.quality_metrics import quality_measurements
     from ...io._metrics import (
         autocorrelation_lag1,
         concordance_correlation,
@@ -557,11 +545,7 @@ def assess_consensus(
             summary[f"{key}_median"] = None
             summary[f"{key}_iqr"] = None
 
-    dqv_metrics = [
-        {"metric_uri": uri, "value": summary[key]}
-        for key, uri in CONSENSUS_DQV_METRIC_URIS
-        if summary.get(key) is not None
-    ]
+    dqv_metrics = quality_measurements(summary)
     return {
         "per_test": per_test,
         "summary": summary,

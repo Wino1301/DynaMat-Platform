@@ -701,7 +701,6 @@ def rewrite_seed_cards(
     dataset: "CalibrationDataset",
     ontology_manager: "OntologyManager",
     applicability: list[dict[str, Any]],
-    dqv_metrics_fn: Any,
     model: "ConstitutiveModel | None" = None,
     *,
     modified_by: str | None = None,
@@ -743,10 +742,6 @@ def rewrite_seed_cards(
         (:func:`~dynamat.models.calibration.io.applicability.applicability_conditions`),
         identical for every seed
         (they share the dataset).
-    dqv_metrics_fn : callable
-        ``summary -> list[dict]`` reshaper — the runner's
-        ``_seed_dqv_metrics``, passed in to keep this module free of
-        a back-import into :mod:`..runner`.
     model : ConstitutiveModel or None, default None
         Resolved model driving the card's RDF class and per-parameter
         predicates.  Falls back to ``dataset.model``.
@@ -790,6 +785,7 @@ def rewrite_seed_cards(
     import json
 
     from ...io.json_writer import TrainingCardWriter
+    from ...io.quality_metrics import quality_measurements
     from ...io.ttl_writer import CalibrationTTLWriter, uncertainty_source
     from ..assessment.surface_gate import profile_individual_uri
 
@@ -854,7 +850,7 @@ def rewrite_seed_cards(
                     ),
                     "edot_ref": dataset.edot_ref,
                     "applicability": applicability,
-                    "dqv_metrics": dqv_metrics_fn(summary),
+                    "dqv_metrics": quality_measurements(summary),
                     "identifiability_flags":
                         uncertainty.get("identifiability_flags", {}),
                     "identifiability_flag_m":

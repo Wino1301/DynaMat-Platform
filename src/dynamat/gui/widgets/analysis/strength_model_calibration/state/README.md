@@ -23,7 +23,7 @@
 - `dyn:hasHyperparameterConfig` BNode of type `dyn:PINNHyperparameterConfig` or `dyn:SimplifiedFitHyperparameterConfig` — dispatched by the writer's `_SCHEMA_SPECS` registry.
 - `dyn:CalibrationConfig` BNode — built from `state.build_calibration_config_dict()`: the form fields plus the dataset selection (gates, batches, excluded tests).
 - `dyn:hasApplicableStrainRange` / `dyn:hasApplicableStrainRateRange` / `dyn:hasApplicableTstarRange` corridors — built by the shared `calibration.io.applicability_conditions`.
-- `dqv:QualityMeasurement` BNodes for the 6 standard fit-quality metrics — built by `_derive_dqv_metrics` from `state.assessment.summary`.
+- `dqv:QualityMeasurement` BNodes for the fit-quality and Surface Physicality gate metrics — built by the shared `calibration.io.quality_measurements` from `state.assessment.summary`.
 - `qudt:standardUncertainty` literals on each JC parameter QV BNode — from `state.uncertainty["standard_errors"]`.
 
 ## Public API

@@ -114,8 +114,8 @@ DQV = Namespace("http://www.w3.org/ns/dqv#")
 #: ``dyn:*Metric`` local name -> browse-table metric key.  The six
 #: model-agnostic fit metrics every parameter card writes — the same
 #: set (and the same keys) as
-#: :data:`...calibration.fit.assessment.diagnostics._DQV_METRIC_MAP`
-#: and :data:`...calibration.pinn.ensemble._aggregation` emit, minus
+#: :data:`...calibration.io.quality_metrics.QUALITY_METRICS` writes on
+#: every card (fit, PINN and consensus), minus
 #: the ``_median`` suffix the summary dicts carry — plus the seven
 #: Surface Physicality gate metrics PINN runs write.  The first six
 #: keys must match

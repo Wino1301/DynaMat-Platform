@@ -93,6 +93,7 @@ from rdflib import BNode, Graph, URIRef
 from rdflib.namespace import PROV, RDFS
 
 from dynamat.models.calibration.io.applicability import applicability_conditions
+from dynamat.models.calibration.io.quality_metrics import quality_measurements
 from dynamat.models.calibration.io.run_names import RUN_NAME_RE
 from dynamat.ontology.core.namespace_manager import (
     DYN_NAMESPACE_URI,
@@ -685,7 +686,7 @@ def rewrite_ensemble_artefacts(
     Export page can surface before anything is validated.
     """
     from dynamat.models.calibration.pinn.ensemble.runner import (
-        EnsembleConfig, EnsembleRunner, _seed_dqv_metrics,
+        EnsembleConfig, EnsembleRunner,
     )
     from dynamat.models.calibration.pinn.ensemble.snapshot import (
         rewrite_seed_cards,
@@ -748,7 +749,6 @@ def rewrite_ensemble_artefacts(
         state.dataset,
         ontology_manager,
         applicability_conditions(state.dataset),
-        _seed_dqv_metrics,
         model=state.model,
         modified_by=created_by,
     )
@@ -1182,7 +1182,7 @@ def _build_card_data(
     summary = assessment.get("summary") or {}
     dqv_metrics = (
         assessment.get("dqv_metrics")  # Fit-shaped DiagnosticsResult
-        or _derive_dqv_metrics(summary)
+        or quality_measurements(summary)
     )
 
     # The Surface Physicality profile that judged this run — resolved
@@ -1681,52 +1681,6 @@ def _build_analysis_files(
                 })
 
     return files
-
-
-def _derive_dqv_metrics(summary: dict[str, Any]) -> list[dict[str, Any]]:
-    """Build a DQV metric list from a PINN-style assessment summary.
-
-    Fit's ``DiagnosticsResult`` already carries a pre-shaped
-    ``dqv_metrics`` list; the PINN ``ModelAssessor.assess()`` returns
-    only the raw summary, so we reshape here to the same dict-of-dicts
-    the writer expects.  Mirrors calibration.fit.assessment.diagnostics._DQV_METRIC_MAP.
-    """
-    mapping = (
-        ("RMSE_median",          "dyn:RMSEMetric"),
-        ("NRMSE_median",         "dyn:NRMSEMetric"),
-        ("CCC_median",           "dyn:CCCMetric"),
-        ("mean_bias_median",     "dyn:MeanBiasMetric"),
-        ("max_abs_error_median", "dyn:MaxAbsErrorMetric"),
-        ("rho_e_median",         "dyn:ResidualAutocorrDataMetric"),
-        # Surface Physicality gate (surface_gate.evaluate_surface_gate,
-        # folded into the summary by ModelAssessor.assess).  Absent on
-        # runs whose gate could not evaluate — skipped like any None.
-        ("surface_rate_inversions",         "dyn:SurfaceRateInversionMetric"),
-        ("surface_max_inversion_depth_mpa", "dyn:SurfaceInversionDepthMetric"),
-        ("surface_rate_spread_frac",        "dyn:SurfaceRateSpreadMetric"),
-        ("surface_f_eps_monotone",          "dyn:SurfaceFEpsMonotoneMetric"),
-        ("surface_f_rate_fall",             "dyn:SurfaceFRateMonotoneMetric"),
-        ("surface_f_temp_ratio",            "dyn:SurfaceFTempDirectionMetric"),
-        ("surface_f_temp_rebound",          "dyn:SurfaceFTempReboundMetric"),
-        ("surface_delta_swing_mpa",         "dyn:SurfaceDeltaSwingMetric"),
-        ("surface_delta_dominance",         "dyn:SurfaceDeltaDominanceMetric"),
-        ("surface_delta_nonlinearity",      "dyn:SurfaceDeltaNonlinearityMetric"),
-        ("surface_delta_rate_order",        "dyn:SurfaceDeltaRateOrderMetric"),
-        ("surface_delta_strain_reversal",   "dyn:SurfaceDeltaStrainReversalMetric"),
-        ("surface_delta_band_crossings",    "dyn:SurfaceDeltaBandCrossingMetric"),
-        ("surface_delta_knee_share",        "dyn:SurfaceDeltaKneeShareMetric"),
-        ("surface_backbone_rate_share",     "dyn:SurfaceBackboneRateShareMetric"),
-        ("surface_backbone_strain_share",   "dyn:SurfaceBackboneStrainShareMetric"),
-        ("surface_forward_bias_share",      "dyn:SurfaceForwardBiasShareMetric"),
-        ("surface_forward_bias_mpa",        "dyn:SurfaceForwardBiasMetric"),
-        ("surface_gate_passed",             "dyn:SurfaceGateMetric"),
-    )
-    out: list[dict[str, Any]] = []
-    for key, uri in mapping:
-        val = summary.get(key)
-        if val is not None:
-            out.append({"metric_uri": uri, "value": val})
-    return out
 
 
 def _copy_tree(src: Path, dest: Path) -> None:

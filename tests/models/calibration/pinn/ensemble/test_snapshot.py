@@ -690,7 +690,7 @@ class TestRewriteSeedCardsKeepsStanding:
                 [{"card_id": "SS316_007_CalibCard",
                   "activity_id": "SS316_007_CalibActivity", "seed": 7}],
                 SimpleNamespace(material_uri="dyn:SS316", edot_ref=1.0, model=None),
-                ontology_manager, [], lambda summary: [],
+                ontology_manager, [],
                 modified_by="dyn:User_Retrofit",
             )
         card_path = seed_dir / "SS316_007_parameter_card.ttl"
@@ -739,7 +739,7 @@ class TestRewriteSeedCardsKeepsStanding:
             SimpleNamespace(seeds=[snapshot]),
             [{"card_id": "S_CalibCard", "activity_id": "S_CalibActivity"}],
             SimpleNamespace(material_uri="dyn:SS316", edot_ref=1.0, model=None),
-            ontology_manager, [], lambda summary: [], modified_by="dyn:User_Test",
+            ontology_manager, [], modified_by="dyn:User_Test",
         )
         g = Graph().parse(seed_dir / "parameter_card.ttl", format="turtle")
         card = URIRef(dyn + "S_CalibCard")

@@ -8,8 +8,7 @@ Pure helpers from the calibration export pipeline. Tests focus on:
   ``_build_json_data``, ``_build_optimizer_block``,
   ``_build_analysis_files``).
 - Method-label dispatch (``_resolve_method_label``) +
-  seed extraction (``_resolve_seed``) + DQV metric reshape
-  (``_derive_dqv_metrics``).
+  seed extraction (``_resolve_seed``).
 - ``_copy_tree`` shutil wrapper.
 - ``export_calibration_session`` ``ValueError`` paths (no training
   result, missing output_dir, vanished output_dir).
@@ -36,8 +35,6 @@ Validates that:
 - ``_build_analysis_files`` returns three dicts referencing the
   documented filenames (calibration_activity.ttl, parameter_card.ttl,
   training_card.json).
-- ``_derive_dqv_metrics`` maps each summary key to its DQV URI and
-  skips entries whose value is missing.
 - ``_copy_tree`` propagates source contents to the destination
   even when the destination directory pre-exists.
 - ``export_calibration_session`` raises ``ValueError`` for the
@@ -502,10 +499,6 @@ class TestBuildAnalysisFiles:
                        for label in labels)
 
 
-# ============================================================================
-# _derive_dqv_metrics
-# ============================================================================
-
 class TestWriteSingleSeedJsonName:
     """The staged JSON must carry the run prefix like its TTL siblings.
 
@@ -559,43 +552,6 @@ class TestWriteSingleSeedJsonName:
             "JCPINN_SS316_060_calibration_activity.ttl"
         )
         assert written["card_path"].name == "JCPINN_SS316_060_parameter_card.ttl"
-
-
-class TestDeriveDqvMetrics:
-
-    def test_empty_summary_returns_empty(self):
-        assert cw._derive_dqv_metrics({}) == []
-
-    def test_documented_keys_map_to_uris(self):
-        summary = {
-            "RMSE_median": 12.5,
-            "NRMSE_median": 0.05,
-            "CCC_median": 0.95,
-            "mean_bias_median": -0.1,
-            "max_abs_error_median": 25.0,
-            "rho_e_median": 0.02,
-        }
-        result = cw._derive_dqv_metrics(summary)
-        assert len(result) == 6
-        # Verify each documented mapping
-        by_uri = {d["metric_uri"]: d["value"] for d in result}
-        assert by_uri["dyn:RMSEMetric"] == 12.5
-        assert by_uri["dyn:NRMSEMetric"] == 0.05
-        assert by_uri["dyn:CCCMetric"] == 0.95
-        assert by_uri["dyn:MeanBiasMetric"] == -0.1
-        assert by_uri["dyn:MaxAbsErrorMetric"] == 25.0
-        assert by_uri["dyn:ResidualAutocorrDataMetric"] == 0.02
-
-    def test_partial_summary_only_emits_present_keys(self):
-        result = cw._derive_dqv_metrics({"RMSE_median": 5.0})
-        assert len(result) == 1
-        assert result[0]["metric_uri"] == "dyn:RMSEMetric"
-
-    def test_none_value_dropped(self):
-        result = cw._derive_dqv_metrics({"RMSE_median": None, "CCC_median": 0.9})
-        # Only CCC survives — None is treated as missing
-        assert len(result) == 1
-        assert result[0]["metric_uri"] == "dyn:CCCMetric"
 
 
 # ============================================================================
