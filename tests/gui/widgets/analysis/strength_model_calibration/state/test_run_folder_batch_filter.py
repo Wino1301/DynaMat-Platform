@@ -39,7 +39,8 @@ Validates that:
   reloaded run at the loader defaults.
 - The bounds-card pin round-trips: ``_read_used_bounds`` reads the
   model-typed ``dyn:usedJCBounds`` / ``dyn:usedZABounds`` link off the
-  activity (``None`` for pre-link runs), and ``_reload_dataset``
+  activity (``None`` for pre-link runs and for an ensemble that names
+  several cards), and ``_reload_dataset``
   forwards it as ``bounds_uri`` so the reloaded dataset carries the
   corridor the run actually trained under, not whatever card is newest
   at reload time.
@@ -326,4 +327,12 @@ class TestReadUsedBounds:
         # A run written before the link existed restores as automatic
         # resolution, not an error.
         graph, activity = self._graph_with(None)
+        assert _read_used_bounds(graph, activity) is None
+
+    def test_several_links_are_none(self):
+        # Merged over members with different cards: its dataset is the
+        # first member's, which the caller reads instead.
+        graph, activity = self._graph_with("usedJCBounds")
+        graph.add((activity, URIRef(f"{DYN_NS}usedJCBounds"),
+                   URIRef(f"{DYN_NS}SS316_OtherBounds")))
         assert _read_used_bounds(graph, activity) is None

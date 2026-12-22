@@ -528,6 +528,9 @@ def merge_runs_into_ensemble(
         calibration_config=base_state.build_calibration_config_dict(),
         created_by=created_by,
         run_name=run_name,
+        # What the members recorded, not the first one's card: a merge
+        # with allow_mismatch accepts members with different cards.
+        bounds_uris=[uri for uri in _distinct(verdict.identities, "bounds_uri") if uri],
     )
 
     ensemble_result, surface_grid_data = runner._aggregate(seed_results)
