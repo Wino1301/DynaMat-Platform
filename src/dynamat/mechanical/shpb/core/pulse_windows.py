@@ -100,7 +100,7 @@ class Segment:
         segment index back to the raw trace, e.g. to compare arrival
         times against the bar geometry.
     centering_shift : int
-        Samples the energy-median centring moved the window: positive
+        Samples the energy-centroid centring moved the window: positive
         moves the content right (the window starts earlier in the raw
         trace).  ``raw_start = context_start - centering_shift``.
     context_start : int
@@ -276,7 +276,8 @@ class PulseDetector:
         if peaks.size == 0:
             return []
 
-        # Keep isolated peaks only
+        # Thin the threshold crossings (every sample above thr, not correlation
+        # maxima): the first, then each one min_separation past the last kept
         peaks = np.sort(peaks)
         selected = [peaks[0]]
         for p in peaks[1:]:
@@ -421,7 +422,7 @@ class PulseDetector:
         sign_tolerance: float = _DEFAULT_SIGN_TOLERANCE,
         debug: bool = False,
     ) -> np.ndarray:
-        """Expand window, center on energy median, and clean noise.
+        """Expand window, center on energy centroid, and clean noise.
 
         The segment array of :meth:`segment`; see there for the
         parameters and the procedure.
@@ -446,11 +447,11 @@ class PulseDetector:
         sign_tolerance: float = _DEFAULT_SIGN_TOLERANCE,
         debug: bool = False,
     ) -> Segment:
-        """Expand window, center on energy median, and clean noise.
+        """Expand window, center on energy centroid, and clean noise.
 
         Takes a detected pulse window and:
         1. Expands to n_points with padding
-        2. Centers on energy-weighted median
+        2. Centers on the energy centroid (``sum(i * V**2) / sum(V**2)``)
         3. Suppresses low-amplitude and opposite-sign noise
 
         Parameters
@@ -484,10 +485,11 @@ class PulseDetector:
         -----
         Three-step procedure: (1) widen the window with
         ``half_pad = (n_points - L) // 2`` samples of leading
-        context; (2) move the window so the energy-weighted median
-        sits at the segment midpoint; (3) zero out samples whose
-        magnitude falls below ``thresh_ratio * max(|seg|)`` and whose
-        sign disagrees with ``polarity``.  The polarity sign mask is
+        context; (2) move the window so the energy centroid
+        (``sum(i * V**2) / sum(V**2)``, rounded to a sample) sits at
+        the segment midpoint; (3) zero out samples whose magnitude
+        falls below ``thresh_ratio * max(|seg|)`` and whose sign
+        disagrees with ``polarity``.  The polarity sign mask is
         the noise-cleaning step — without it, opposite-sign noise
         survives the amplitude threshold.
 
@@ -528,7 +530,7 @@ class PulseDetector:
         context_start = max(0, i0 - half_pad)
         context = _extract(signal, context_start, n_points)
 
-        # 2. Center on energy median: shift the window, zero-filling (no wrap)
+        # 2. Center on energy centroid: shift the window, zero-filling (no wrap)
         idx = np.arange(n_points)
         energy = context ** 2
         total = np.sum(energy)
@@ -542,13 +544,6 @@ class PulseDetector:
 
         # 3. Noise suppression
         mag_max = np.max(np.abs(seg))
-
-        # Auto-detect polarity if needed
-        if polarity is None:
-            polarity = (
-                "compressive" if seg[np.argmax(np.abs(seg))] < 0
-                else "tensile"
-            )
 
         # Amplitude mask
         mask = np.abs(seg) >= thresh_ratio * mag_max
