@@ -46,7 +46,9 @@ Writes:
 - ``dyn:hasSeed`` — emitted on the parameter card (informational)
   and the PINNHyperparameterConfig BNode (reproducibility); not on
   the activity (was a redundant third copy).
-- ``dyn:usedJCBounds`` / ``dyn:hasCalibrationConfig`` /
+- ``dyn:usedJCBounds`` / ``dyn:usedZABounds`` — the bounds card the run
+  searched in (:meth:`CalibrationTTLWriter._write_bounds_links`).
+- ``dyn:hasCalibrationConfig`` /
   ``dyn:hasHyperparameterConfig`` / ``dyn:hasMeasurementCriterion``
   / ``dyn:hasAssessmentCriterion`` / ``dyn:hasMetric`` /
   ``dyn:hasOperator`` / ``dyn:hasThreshold`` /
@@ -61,8 +63,11 @@ Writes:
 - ``dyn:hasReferenceStrainRate`` — QV BNode recording the
   ``edot_ref`` convention the fitted C is expressed against
   (emitted when the payload carries ``edot_ref``).
-- ``dyn:hasApplicabilityCondition`` / ``dyn:hasAnalysisFile`` /
-  ``dyn:hasFilePath``.
+- ``dyn:hasApplicableStrainRange`` / ``dyn:hasApplicableStrainRateRange``
+  / ``dyn:hasApplicableTstarRange`` (sub-properties of
+  ``dyn:hasApplicabilityCondition``), as named by the payload's
+  conditions (:func:`~dynamat.models.calibration.io.applicability.applicability_conditions`).
+- ``dyn:hasAnalysisFile`` / ``dyn:hasFilePath``.
 - ``dyn:DeterminedValue`` / ``dyn:SpecifiedValue`` — value roles: the
   fitted parameters and the applicability corridors are determined,
   the reference strain rate is specified.
@@ -142,6 +147,7 @@ new entry in :data:`_SCHEMA_SPECS`; everything else stays put.
 
 import logging
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -454,9 +460,7 @@ class CalibrationTTLWriter:
             g.add((activity_uri, PROV.wasInformedBy, self._uri(parent_activity_uri)))
 
         # Bounds — model-typed link (dyn:usedJCBounds / dyn:usedZABounds).
-        if "bounds_uri" in data:
-            g.add((activity_uri, self._uri(model.bounds_link_prop),
-                   self._uri(data["bounds_uri"])))
+        self._write_bounds_links(g, activity_uri, model, [data.get("bounds_uri")])
 
         # CalibrationConfig as BNode
         cfg = data.get("config", {})
@@ -1060,6 +1064,24 @@ class CalibrationTTLWriter:
         self._schema_cache[cache_key] = rows
         return rows
 
+    def _write_bounds_links(
+        self,
+        graph: Graph,
+        activity_uri: URIRef,
+        model: "ConstitutiveModel",
+        bounds_uris: Iterable[str | None],
+    ) -> None:
+        """Link *activity_uri* to each bounds card its parameters were searched in.
+
+        The predicate is the model's (``dyn:usedJCBounds`` /
+        ``dyn:usedZABounds``).  An empty entry (a run without a dataset)
+        writes nothing.  Single runs have one card; an ensemble merged
+        over members with different cards has several.
+        """
+        for uri in bounds_uris:
+            if uri:
+                graph.add((activity_uri, self._uri(model.bounds_link_prop), self._uri(uri)))
+
     def _write_applicability_condition(
         self,
         graph: Graph,
@@ -1072,10 +1094,10 @@ class CalibrationTTLWriter:
         the ``lower_bound`` / ``upper_bound`` contract of
         :func:`dynamat.gui.parsers.rdf_core.create_bounds_quantity_value`
         (the same writer the bounds widget and the bounds-derivation
-        card use) and links the returned BNode to *card_uri* with
-        ``dyn:hasApplicabilityCondition``.  The node is typed
-        ``dyn:BoundsQuantityValue``, the property's range, and never
-        ``qudt:QuantityValue``.
+        card use) and links the returned BNode to *card_uri* with the
+        property the condition names, which says what the range is of.
+        The node is typed ``dyn:BoundsQuantityValue``, the property's
+        range, and never ``qudt:QuantityValue``.
 
         Parameters
         ----------
@@ -1084,21 +1106,22 @@ class CalibrationTTLWriter:
         card_uri : rdflib.URIRef
             Parameter card the condition is attached to.
         cond : dict
-            ``'lower'`` and ``'upper'`` (required, ``lower < upper``);
-            optional ``'quantity_kind'`` and ``'unit'`` as prefixed
-            URIs.  Every producer (``_build_applicability`` in the fit
-            writer, the PINN runner and the wizard's calibration writer)
-            supplies all four.
+            ``'property'``, ``'lower'`` and ``'upper'`` (required,
+            ``lower < upper``); optional ``'quantity_kind'`` and
+            ``'unit'``.  URIs are prefixed.
+            :func:`~dynamat.models.calibration.io.applicability.applicability_conditions`
+            supplies all five.
 
         Raises
         ------
         KeyError
-            If ``'lower'`` or ``'upper'`` is missing.
+            If ``'property'``, ``'lower'`` or ``'upper'`` is missing.
         ValueError
             If ``lower >= upper`` (raised by the shared writer);
             ``dyn:BoundsQuantityValueShape`` would reject the corridor
             on export anyway, so the write fails first.
         """
+        property_uri = self._uri(cond["property"])
         value_dict: dict[str, Any] = {
             "lower_bound": cond["lower"],
             "upper_bound": cond["upper"],
@@ -1111,10 +1134,10 @@ class CalibrationTTLWriter:
             value_dict["unit"] = cond["unit"]
         bnode = create_bounds_quantity_value(
             graph, value_dict,
-            property_uri=str(self._ns.DYN.hasApplicabilityCondition),
+            property_uri=str(property_uri),
             ns_manager=self._ns,
         )
-        graph.add((card_uri, self._ns.DYN.hasApplicabilityCondition, bnode))
+        graph.add((card_uri, property_uri, bnode))
 
     def _write_dqv_measurement(
         self,

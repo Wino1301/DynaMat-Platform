@@ -11,7 +11,9 @@ helper — no torch.  Tests cover:
 - ``_uri`` resolver: prefixed URIs / full URIs / bare names.
 - ``_jc_param_qv`` QV BNode builder including NaN-uncertainty filter.
 - ``_write_calibration_config`` measurement + assessment criteria.
-- ``_write_applicability_condition`` — routes through
+- ``_write_bounds_links`` — an empty card URI writes no link.
+- ``_write_applicability_condition`` — the condition's own property is
+  the predicate; routes through
   ``rdf_core.create_bounds_quantity_value``: the bounds BNode is typed
   ``dyn:BoundsQuantityValue`` (the property's range, targeted by
   ``dyn:BoundsQuantityValueShape``) and never ``qudt:QuantityValue``
@@ -415,6 +417,7 @@ class TestWriteApplicabilityCondition:
         DYN = writer._ns.DYN
         card = DYN["TestCard"]
         cond = {
+            "property": "dyn:hasApplicableStrainRange",
             "quantity_kind": "qkdv:DimensionlessRatio",
             "lower": 0.0,
             "upper": 0.5,
@@ -422,7 +425,9 @@ class TestWriteApplicabilityCondition:
         }
         writer._write_applicability_condition(g, card, cond)
 
-        bnodes = list(g.objects(card, DYN.hasApplicabilityCondition))
+        bnodes = list(g.objects(card, DYN.hasApplicableStrainRange))
+        # The sub-property only: it says what the range is of.
+        assert not list(g.objects(card, DYN.hasApplicabilityCondition))
         assert len(bnodes) == 1
         types = set(g.objects(bnodes[0], RDF.type))
         # The span of the calibration data: a determined value.
@@ -435,10 +440,10 @@ class TestWriteApplicabilityCondition:
         DYN = writer._ns.DYN
         QUDT = writer._ns.QUDT
         card = DYN["TestCard"]
-        cond = {"lower": 0.0, "upper": 0.5}
+        cond = {"property": "dyn:hasApplicableTstarRange", "lower": 0.0, "upper": 0.5}
         writer._write_applicability_condition(g, card, cond)
 
-        bnode = list(g.objects(card, DYN.hasApplicabilityCondition))[0]
+        bnode = list(g.objects(card, DYN.hasApplicableTstarRange))[0]
         lower = list(g.objects(bnode, QUDT.lowerBound))[0]
         upper = list(g.objects(bnode, QUDT.upperBound))[0]
         assert float(lower) == 0.0
@@ -452,13 +457,14 @@ class TestWriteApplicabilityCondition:
         QUDT = writer._ns.QUDT
         card = DYN["TestCard"]
         cond = {
+            "property": "dyn:hasApplicableStrainRange",
             "quantity_kind": "qkdv:DimensionlessRatio",
             "lower": 0.0,
             "upper": 0.5,
             "unit": "unit:UNITLESS",
         }
         writer._write_applicability_condition(g, card, cond)
-        bnode = list(g.objects(card, DYN.hasApplicabilityCondition))[0]
+        bnode = list(g.objects(card, DYN.hasApplicableStrainRange))[0]
         assert g.value(bnode, QUDT.unit) == writer._ns.resolve_prefixed_uri("unit:UNITLESS")
         assert g.value(bnode, QUDT.hasQuantityKind) == writer._ns.resolve_prefixed_uri("qkdv:DimensionlessRatio")
 
@@ -468,16 +474,21 @@ class TestWriteApplicabilityCondition:
         writer._ns.setup_graph_namespaces(g)
         card = writer._ns.DYN["TestCard"]
         with pytest.raises(ValueError):
-            writer._write_applicability_condition(g, card, {"lower": 0.5, "upper": 0.5})
+            writer._write_applicability_condition(
+                g, card, {"property": "dyn:hasApplicableStrainRange", "lower": 0.5, "upper": 0.5})
         assert len(g) == 0
 
-    def test_missing_endpoint_raises(self, writer):
-        """A one-sided condition is a caller bug: the shape requires both."""
+    @pytest.mark.parametrize("cond", [
+        {"property": "dyn:hasApplicableStrainRange", "lower": 0.0},
+        {"lower": 0.0, "upper": 0.5},
+    ])
+    def test_missing_endpoint_or_property_raises(self, writer, cond):
+        """A caller bug: the shape requires both ends, a reader the quantity."""
         g = Graph()
         writer._ns.setup_graph_namespaces(g)
         card = writer._ns.DYN["TestCard"]
         with pytest.raises(KeyError):
-            writer._write_applicability_condition(g, card, {"lower": 0.0})
+            writer._write_applicability_condition(g, card, cond)
 
 
 # ============================================================================
@@ -1218,6 +1229,16 @@ class TestWriteActivity:
         act = DYN["TestActivity_8"]
         bounds = list(g.objects(act, DYN.usedJCBounds))[0]
         assert str(bounds).endswith("Bounds_A356_L2")
+
+    def test_no_bounds_link_for_an_empty_uri(self, writer, tmp_path):
+        # What a dataset without a card passes; it must not become a link
+        # to the bare namespace.
+        out = tmp_path / "activity.ttl"
+        writer.write_activity(
+            {"created_by": _CREATOR, "activity_id": "TestActivity_9",
+             "method": "PINN", "bounds_uri": ""}, out)
+        graph = Graph().parse(out, format="turtle")
+        assert not list(graph.subject_objects(writer._ns.DYN.usedJCBounds))
 
 
 class TestWriteActivityModelDriven:

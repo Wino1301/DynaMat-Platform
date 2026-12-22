@@ -121,7 +121,7 @@ import logging
 import secrets
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -704,6 +704,11 @@ class EnsembleRunner:
         Required despite the ``None`` default (kept for keyword
         compatibility): an empty value raises ``ValueError`` at
         construction.
+    bounds_uris : sequence of str or None, default None
+        Bounds cards the ensemble activity names.  ``None`` names the
+        dataset's card, which the runner's own seeds are trained on; a
+        merge passes the cards its members recorded, since they may
+        differ from the dataset's.
 
     Raises
     ------
@@ -725,6 +730,7 @@ class EnsembleRunner:
         parent_activity_uri: str | None = None,
         created_by: str | None = None,
         run_name: str | None = None,
+        bounds_uris: Sequence[str] | None = None,
     ) -> None:
         # Required, and checked before anything else (the output folder
         # is created below) so a run fails before any training or
@@ -783,6 +789,7 @@ class EnsembleRunner:
         # activities' operator (``dyn:hasUser``); checked at the top of
         # __init__.
         self.created_by = created_by
+        self.bounds_uris = None if bounds_uris is None else list(bounds_uris)
 
         # Material name for IDs
         self._mat_name = dataset.material_name.replace(" ", "").replace("-", "")
@@ -916,6 +923,7 @@ class EnsembleRunner:
     ) -> SeedResult:
         """Train, re-derive at the snapshot stage, and write one run's outputs."""
         from ..core.training import PINNTrainer
+        from ...io.applicability import applicability_conditions
         from ...io.ttl_writer import CalibrationTTLWriter
         from ...io.json_writer import TrainingCardWriter
 
@@ -1005,6 +1013,7 @@ class EnsembleRunner:
             "used_files": self.dataset.used_files() if hasattr(self.dataset, "used_files") else {},
             "analyses": self.dataset.used_analyses() if hasattr(self.dataset, "used_analyses") else {},
             "card_uri": f"dyn:{card_id}",
+            "bounds_uri": self._dataset_bounds_uri(),
             # CalibrationConfig + HyperparameterConfig BNodes —
             # required by JCCalibrationActivityShape (minCount 1 each).
             # Mirrors the single-seed path in calibration_writer.py.
@@ -1032,7 +1041,7 @@ class EnsembleRunner:
             "jc_params": training_result.jc_params,
             "standard_errors": uncertainty["standard_errors"],
             "edot_ref": self.dataset.edot_ref,
-            "applicability": self._build_applicability(),
+            "applicability": applicability_conditions(self.dataset),
             # Per-seed DQV — required by JCParameterCardShape
             # (minCount 1 on dqv:hasQualityMeasurement).  Reshapes the
             # assessor's median summary into the same metric URIs the
@@ -1350,6 +1359,7 @@ class EnsembleRunner:
 
     def _write_ensemble_ttl(self, result: EnsembleResult, summary_dir: Path) -> None:
         """Write ensemble activity + ensemble parameter card TTL."""
+        from ...io.applicability import applicability_conditions
         from ...io.ensemble_writer import EnsembleTTLWriter
 
         timestamp = datetime.now().isoformat()
@@ -1361,8 +1371,11 @@ class EnsembleRunner:
             "ensemble_size": len(result.seed_results),
             "seed_activity_uris": [f"dyn:{sr.activity_id}" for sr in result.seed_results],
             "card_uri": f"dyn:{result.card_id}",
-            # Resolved model drives the ensemble activity RDF class.
+            # Resolved model drives the ensemble activity RDF class and
+            # the bounds link's predicate.
             "model": getattr(self.dataset, "model", None),
+            "bounds_uris": (self.bounds_uris if self.bounds_uris is not None
+                            else [self._dataset_bounds_uri()]),
             "material_uri": self.dataset.material_uri,
             "test_uris": [t.test_uri for t in self.dataset.tests],
             "used_files": self.dataset.used_files() if hasattr(self.dataset, "used_files") else {},
@@ -1435,7 +1448,7 @@ class EnsembleRunner:
             ] + list(consensus_dqv),
             "identifiability_flags": result.consensus_flags,
             "identifiability_flag_m": result.consensus_flag_m,
-            "applicability": self._build_applicability(),
+            "applicability": applicability_conditions(self.dataset),
         }
         if self.parent_card_uri:
             card_payload["parent_card_uri"] = self.parent_card_uri
@@ -1443,6 +1456,10 @@ class EnsembleRunner:
         ttl_writer.write_ensemble_parameter_card(
             card_payload, self._artefact_path("parameter_card.ttl"),
         )
+
+    def _dataset_bounds_uri(self) -> str:
+        """URI of the bounds card the dataset's corridor was read from; ``""`` when it names none."""
+        return getattr(getattr(self.dataset, "jc_bounds", None), "source_uri", "") or ""
 
     def _attach_entity_metadata(
         self,
@@ -1597,39 +1614,6 @@ class EnsembleRunner:
         cfg[_EXPORT_SNAPSHOT_URI] = stage
         cfg[_SURFACE_TSTAR_REF_URI] = self._surface_tstar_ref()
         return cfg
-
-    def _build_applicability(self) -> list[dict[str, str | float]]:
-        """Build applicability conditions from dataset ranges.
-
-        Returns
-        -------
-        list[dict[str, str | float]]
-            Three dicts (strain / strain-rate / T* ranges), each
-            with keys ``quantity_kind`` (QUDT URI), ``lower`` /
-            ``upper`` (numeric range bounds), and ``unit`` (QUDT
-            URI).  Consumed by both ``write_parameter_card`` and
-            ``write_ensemble_parameter_card`` in the TTL writers.
-        """
-        return [
-            {
-                "quantity_kind": "http://qudt.org/vocab/quantitykind/DimensionlessRatio",
-                "lower": self.dataset.strain_range[0],
-                "upper": self.dataset.strain_range[1],
-                "unit": "http://qudt.org/vocab/unit/UNITLESS",
-            },
-            {
-                "quantity_kind": "http://qudt.org/vocab/quantitykind/StrainRate",
-                "lower": self.dataset.strain_rate_range[0],
-                "upper": self.dataset.strain_rate_range[1],
-                "unit": "http://qudt.org/vocab/unit/PER-SEC",
-            },
-            {
-                "quantity_kind": "http://qudt.org/vocab/quantitykind/DimensionlessRatio",
-                "lower": self.dataset.T_star_range[0],
-                "upper": self.dataset.T_star_range[1],
-                "unit": "http://qudt.org/vocab/unit/UNITLESS",
-            },
-        ]
 
     # ------------------------------------------------------------------
     # Comparison table

@@ -46,16 +46,14 @@ No URIs added at this level — every triple goes through
 
 - ``dyn:hasMethod dyn:PINN`` or ``dyn:hasMethod dyn:SimplifiedFit``
   on the activity (URI individual references, not literals).
-- ``qkdv:DimensionlessRatio`` / ``qkdv:StrainRate`` / ``unit:UNITLESS``
-  / ``unit:PER-SEC`` — quantity-kind + unit URIs (prefixed forms)
-  attached to applicability conditions via the writer.
 
 A loaded run that is written again in place keeps what its records say of
 the run itself (``_RUN_FACTS``): ``prov:startedAtTime`` /
 ``prov:endedAtTime``, ``prov:used``, ``prov:qualifiedUsage``,
-``prov:wasInformedBy``, ``prov:wasDerivedFrom``, ``dyn:hasCreatedBy`` /
-``dyn:hasCreatedDate``, ``dyn:hasUser``, ``dyn:hasAppCommit`` and
-``dyn:hasUncommittedChanges``.
+``prov:wasInformedBy``, ``prov:wasDerivedFrom``, ``dyn:usedJCBounds`` /
+``dyn:usedZABounds``, ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate``,
+``dyn:hasUser``, ``dyn:hasAppCommit``, ``dyn:hasUncommittedChanges`` and
+``rdfs:comment`` (a note on the record, which no writer emits).
 
 Related Modules
 ---------------
@@ -92,8 +90,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
 
 from rdflib import BNode, Graph, URIRef
-from rdflib.namespace import PROV
+from rdflib.namespace import PROV, RDFS
 
+from dynamat.models.calibration.io.applicability import applicability_conditions
 from dynamat.models.calibration.io.run_names import RUN_NAME_RE
 from dynamat.ontology.core.namespace_manager import (
     DYN_NAMESPACE_URI,
@@ -121,12 +120,14 @@ _RUN_FACTS: dict[str, tuple[URIRef, ...]] = {
         PROV.startedAtTime,
         PROV.startedAtTime, PROV.endedAtTime,
         PROV.used, PROV.qualifiedUsage, PROV.wasInformedBy,
+        URIRef(DYN_NAMESPACE_URI + "usedJCBounds"),
+        URIRef(DYN_NAMESPACE_URI + "usedZABounds"), RDFS.comment,
         *_CREATION_STAMPS, URIRef(DYN_NAMESPACE_URI + "hasUser"),
         URIRef(HAS_APP_COMMIT), URIRef(HAS_UNCOMMITTED_CHANGES),
     ),
     "parameter_card.ttl": (
         URIRef(DYN_NAMESPACE_URI + "isActive"),
-        PROV.wasDerivedFrom, *_CREATION_STAMPS,
+        PROV.wasDerivedFrom, RDFS.comment, *_CREATION_STAMPS,
     ),
 }
 
@@ -746,7 +747,7 @@ def rewrite_ensemble_artefacts(
         ],
         state.dataset,
         ontology_manager,
-        runner._build_applicability(),
+        applicability_conditions(state.dataset),
         _seed_dqv_metrics,
         model=state.model,
         modified_by=created_by,
@@ -1209,7 +1210,7 @@ def _build_card_data(
         # Reference strain rate the fitted C is expressed against —
         # emitted as dyn:hasReferenceStrainRate on the card TTL.
         "edot_ref": getattr(state.dataset, "edot_ref", 1.0),
-        "applicability": _build_applicability(state.dataset),
+        "applicability": applicability_conditions(state.dataset),
         "dqv_metrics": dqv_metrics,
         "surface_profile_uri": surface_profile_uri,
         "identifiability_flags": unc.get("identifiability_flags", {}),
@@ -1492,44 +1493,6 @@ def _resolve_seed(state: "CalibrationState") -> int:
         except (TypeError, ValueError):
             return 0
     return 0
-
-
-def _build_applicability(dataset) -> list[dict[str, Any]]:
-    """Build the three :class:`dyn:hasApplicability` bound conditions.
-
-    Mirrors :func:`dynamat.models.calibration.fit.io.writer._build_applicability`
-    line-for-line so GUI-emitted and notebook-emitted parameter cards
-    carry identical applicability triples.  Promoting this to a shared
-    helper in :mod:`dynamat.models.calibration.io` is parked under
-    Tier-C of the doc-pass commit; for now duplication keeps the
-    cross-module change surface small.
-    """
-    if dataset is None:
-        return []
-
-    conditions: list[dict[str, Any]] = []
-    if hasattr(dataset, "strain_range"):
-        conditions.append({
-            "quantity_kind": "qkdv:DimensionlessRatio",
-            "lower": dataset.strain_range[0],
-            "upper": dataset.strain_range[1],
-            "unit": "unit:UNITLESS",
-        })
-    if hasattr(dataset, "strain_rate_range"):
-        conditions.append({
-            "quantity_kind": "qkdv:StrainRate",
-            "lower": dataset.strain_rate_range[0],
-            "upper": dataset.strain_rate_range[1],
-            "unit": "unit:PER-SEC",
-        })
-    if hasattr(dataset, "T_star_range"):
-        conditions.append({
-            "quantity_kind": "qkdv:DimensionlessRatio",
-            "lower": dataset.T_star_range[0],
-            "upper": dataset.T_star_range[1],
-            "unit": "unit:UNITLESS",
-        })
-    return conditions
 
 
 def _build_mat224_tables(

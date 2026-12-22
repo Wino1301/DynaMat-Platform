@@ -6,7 +6,7 @@ Pure helpers from the calibration export pipeline. Tests focus on:
   ``_material_slug`` + ``_next_run_sequence``) with ``tmp_path``.
 - Dict builders (``_build_activity_data``, ``_build_card_data``,
   ``_build_json_data``, ``_build_optimizer_block``,
-  ``_build_applicability``, ``_build_analysis_files``).
+  ``_build_analysis_files``).
 - Method-label dispatch (``_resolve_method_label``) +
   seed extraction (``_resolve_seed``) + DQV metric reshape
   (``_derive_dqv_metrics``).
@@ -33,11 +33,6 @@ Validates that:
   unknown -> ``"PINN"`` with a warning.
 - ``_resolve_seed`` returns ``config.seed`` (coerced to int) when
   present, 0 otherwise.
-- ``_build_applicability`` emits up to three condition dicts
-  matching the documented strain / strain_rate / T_star ranges
-  with the correct quantity-kind + unit URIs; missing dataset
-  attributes drop the corresponding entry; ``None`` dataset
-  returns ``[]``.
 - ``_build_analysis_files`` returns three dicts referencing the
   documented filenames (calibration_activity.ttl, parameter_card.ttl,
   training_card.json).
@@ -363,51 +358,6 @@ class TestResolveSeed:
     def test_unparsable_seed_returns_zero(self):
         s = CalibrationState(training_config=SimpleNamespace(seed="not_a_number"))
         assert cw._resolve_seed(s) == 0
-
-
-# ============================================================================
-# _build_applicability
-# ============================================================================
-
-class TestBuildApplicability:
-
-    def test_none_dataset_returns_empty_list(self):
-        assert cw._build_applicability(None) == []
-
-    def test_full_dataset_three_conditions(self):
-        dataset = SimpleNamespace(
-            strain_range=(0.0, 0.5),
-            strain_rate_range=(100.0, 5000.0),
-            T_star_range=(0.0, 0.6),
-        )
-        result = cw._build_applicability(dataset)
-        assert len(result) == 3
-        # Quantity kinds documented in the source
-        kinds = [c["quantity_kind"] for c in result]
-        assert "qkdv:DimensionlessRatio" in kinds
-        assert "qkdv:StrainRate" in kinds
-
-    def test_strain_range_block(self):
-        dataset = SimpleNamespace(strain_range=(0.0, 0.5))
-        result = cw._build_applicability(dataset)
-        assert len(result) == 1
-        block = result[0]
-        assert block["quantity_kind"] == "qkdv:DimensionlessRatio"
-        assert block["lower"] == 0.0
-        assert block["upper"] == 0.5
-        assert block["unit"] == "unit:UNITLESS"
-
-    def test_strain_rate_block(self):
-        dataset = SimpleNamespace(strain_rate_range=(100.0, 5000.0))
-        result = cw._build_applicability(dataset)
-        assert len(result) == 1
-        assert result[0]["quantity_kind"] == "qkdv:StrainRate"
-        assert result[0]["unit"] == "unit:PER-SEC"
-
-    def test_partial_dataset_skips_missing(self):
-        # Only strain_range — strain_rate / T_star absent
-        dataset = SimpleNamespace(strain_range=(0.0, 0.5))
-        assert len(cw._build_applicability(dataset)) == 1
 
 
 # ============================================================================
@@ -1896,6 +1846,9 @@ class TestEnsembleRebuildKeepsTheRun:
     @pytest.fixture
     def ensemble(self, tmp_path, monkeypatch, ontology_manager, pin_code, on):
         """Write the stored ensemble; return (root, rebuild)."""
+        from rdflib import Graph, Literal, URIRef
+        from rdflib.namespace import RDFS
+
         from dynamat.code_version import CodeState
         from dynamat.models.calibration.pinn.core.config import TrainingConfig
         from dynamat.models.calibration.pinn.ensemble import runner as R
@@ -1925,6 +1878,7 @@ class TestEnsembleRebuildKeepsTheRun:
             material_name="SS316", material_uri="dyn:SS316", model=None,
             edot_ref=1.0, strain_range=(0.0, 0.2),
             strain_rate_range=(1e3, 4e3), T_star_range=(0.0, 0.1),
+            jc_bounds=SimpleNamespace(source_uri=f"{DYN_NS}SS316_JCBounds_001"),
         )
         training = TrainingConfig()
 
@@ -1950,12 +1904,21 @@ class TestEnsembleRebuildKeepsTheRun:
                 root, ontology_manager=ontology_manager, created_by=self._OWNER,
                 run_name=None if staged else self._RUN, parent_card_uri=parent,
             )._write_ensemble_outputs(result, [])
+            # Someone noted something on both records since.
+            for path in root.glob("*.ttl"):
+                graph = Graph().parse(path, format="turtle")
+                local = "CalibActivity" if "activity" in path.name else "CalibCard"
+                graph.add((URIRef(f"{DYN_NS}{self._RUN}_{local}"), RDFS.comment,
+                           Literal("Links added afterwards.")))
+                graph.serialize(path, format="turtle")
             return root
 
         def rebuild(root, selection=None):
             pin_code(CodeState(self._RUNNING))
             on(self._REBUILD_DAY)
             load_tests(T1="b", T2="a", T3="c")
+            # Automatic resolution finds a newer card today.
+            dataset.jc_bounds = SimpleNamespace(source_uri=f"{DYN_NS}SS316_JCBounds_002")
             state = SimpleNamespace(
                 training_result=result, output_dir=root, dataset=dataset,
                 training_config=training, model=None,
@@ -2010,8 +1973,8 @@ class TestEnsembleRebuildKeepsTheRun:
             assert modified == self._REBUILD_DAY.isoformat()
 
     def test_what_the_activity_keeps(self, ensemble):
-        # The same rule by name: who ran it, when, on which files.
-        from rdflib.namespace import PROV
+        # The same rule by name: who ran it, when, on which files and card.
+        from rdflib.namespace import PROV, RDFS
 
         from dynamat.ontology.payload_checksum import read_used_files
 
@@ -2026,6 +1989,8 @@ class TestEnsembleRebuildKeepsTheRun:
         assert values[str(PROV.startedAtTime)] == run_day
         assert values["hasCreatedDate"] == run_day
         assert values["hasCreatedBy"] == values["hasUser"] == "User_Owner"
+        assert values["usedJCBounds"] == "SS316_JCBounds_001"
+        assert values[str(RDFS.comment)] == "Links added afterwards."
         assert "hasAppCommit" not in values
         assert {str(t).removeprefix(DYN_NS)
                 for t in graph.objects(activity, PROV.wasInformedBy)} >= {"T1", "T2"}
