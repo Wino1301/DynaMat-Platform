@@ -18,6 +18,14 @@ A processed file's node is named after its bytes
 (:func:`processed_file_name`), so a run's link keeps naming the version it
 read when the test is analysed again.
 
+The same usage carries the other inputs a run reads: a mesh file (its
+bytes, :data:`FILE_DIGEST`) and a parameter or bounds card (its values,
+:data:`VALUE_DIGEST`, from :mod:`dynamat.ontology.card_digest`).  A card
+forked or continued from another records the parent the same way, on a
+``prov:Derivation`` (:func:`write_derivation`).  :func:`read_used_files`
+returns only the test files among them: they are what kept copies and the
+run-input check are about.
+
 A comparison only ever reports.  Nothing here raises on a mismatch, and a
 record without a checksum compares as :data:`NOT_RECORDED`.  Whoever
 opens a data file calls :func:`check_file` (its record is at hand) or
@@ -27,10 +35,14 @@ Ontology Terms
 --------------
 - ``dyn:hasChecksum`` -- SHA-256 of the file's bytes, lowercase hexadecimal
 - ``dyn:hasChecksumAlgorithm`` / ``dyn:SHA256_Checksum`` -- the algorithm
+  of a file's checksum; ``dyn:SHA256_ValueDigest`` -- of a card's
 - ``dyn:AnalysisFile`` -- the file node
 - ``prov:used`` -- activity -> the file it read
 - ``prov:qualifiedUsage`` / ``prov:Usage`` / ``prov:entity`` -- the same link
-  with the checksum the file had then
+  with the checksum the file or card had then
+- ``prov:wasDerivedFrom`` / ``prov:qualifiedDerivation`` /
+  ``prov:Derivation`` -- card -> the card it was derived from, with that
+  card's checksum then
 
 Related Modules
 ---------------
@@ -41,8 +53,9 @@ Related Modules
 - :mod:`dynamat.ontology.run_inputs` -- writes a run's usages beside its
   links to the tests and their analyses
 - :mod:`dynamat.ontology.kept_analyses` -- keeps the version a run read
-- ``ontology/shapes/information_object_shapes.ttl`` -- ``dyn:ChecksumShape``
-  and ``dyn:FileUsageShape``
+- :mod:`dynamat.ontology.card_digest` -- the checksum of a card's values
+- ``ontology/shapes/information_object_shapes.ttl`` -- ``dyn:ChecksumShape``,
+  ``dyn:UsageShape`` and ``dyn:DerivationShape``
 
 Notes
 -----
@@ -58,12 +71,15 @@ same numbers.
 Public API
 ----------
 - :data:`SAME` / :data:`DIFFERS` / :data:`NOT_RECORDED` / :data:`MISSING`
+- :data:`FILE_DIGEST` / :data:`VALUE_DIGEST`
 - :func:`digest_bytes` / :func:`digest_file`
 - :func:`write_checksum` / :func:`read_checksums` / :func:`compare`
 - :func:`processed_file_name` / :func:`without_version` / :func:`version_of`
-- :func:`name_of_test`
+- :func:`name_of_test` / :func:`is_test_file`
 - :func:`check_file` / :func:`check_saved_file` / :func:`recorded_checksums`
-- :func:`write_used_files` / :func:`read_used_files`
+- :func:`write_used_files` / :func:`write_used_values` / :func:`read_used_inputs`
+  / :func:`read_used_files` / :func:`read_used_values`
+- :func:`write_derivation` / :func:`read_derivations`
 - :class:`RunInputCheck` / :func:`compare_run_inputs`
 - :func:`shorten_names`
 """
@@ -85,6 +101,11 @@ from rdflib.namespace import PROV, RDF, XSD
 logger = logging.getLogger(__name__)
 
 DYN = Namespace("https://dynamat.utep.edu/ontology#")
+
+#: The algorithm of a file's checksum: SHA-256 of its bytes.
+FILE_DIGEST = DYN.SHA256_Checksum
+#: The algorithm of a card's checksum: SHA-256 of its values.
+VALUE_DIGEST = DYN.SHA256_ValueDigest
 
 FileStatus = TypingLiteral["same", "differs", "not recorded", "missing"]
 
@@ -192,17 +213,26 @@ def without_version(file_uri: str) -> str:
     return _VERSION.sub(r"\1", file_uri)
 
 
-def write_checksum(graph: Graph, node: URIRef | BNode, digest: str) -> None:
+def is_test_file(file_uri: str) -> bool:
+    """True for the node of a test's data file, of any version (not a mesh or a card)."""
+    return without_version(file_uri).endswith(_FILE_NODE_SUFFIXES)
+
+
+def write_checksum(
+    graph: Graph, node: URIRef | BNode, digest: str, algorithm: URIRef = FILE_DIGEST,
+) -> None:
     """Set *digest* as the one checksum of *node*, replacing any other."""
     graph.remove((node, DYN.hasChecksum, None))
     graph.remove((node, DYN.hasChecksumAlgorithm, None))
     graph.add((node, DYN.hasChecksum, Literal(digest, datatype=XSD.string)))
-    graph.add((node, DYN.hasChecksumAlgorithm, DYN.SHA256_Checksum))
+    graph.add((node, DYN.hasChecksumAlgorithm, algorithm))
 
 
-def read_checksums(graph: Graph, node: URIRef | BNode) -> frozenset[str]:
+def read_checksums(
+    graph: Graph, node: URIRef | BNode, algorithm: URIRef = FILE_DIGEST,
+) -> frozenset[str]:
     """
-    Return the SHA-256 checksums *node* carries.
+    Return the checksums of *algorithm* that *node* carries.
 
     Returns
     -------
@@ -211,7 +241,7 @@ def read_checksums(graph: Graph, node: URIRef | BNode) -> frozenset[str]:
         cannot be compared).  One in a record; a long-lived graph that
         parsed the record again after an export can hold the old one too.
     """
-    if (node, DYN.hasChecksumAlgorithm, DYN.SHA256_Checksum) not in graph:
+    if (node, DYN.hasChecksumAlgorithm, algorithm) not in graph:
         return frozenset()
     return frozenset(str(value) for value in graph.objects(node, DYN.hasChecksum))
 
@@ -354,29 +384,138 @@ def write_used_files(
     """
     for file_uri, digest in used_files.items():
         graph.add((activity, PROV.used, URIRef(file_uri)))
-        usage = BNode()
-        graph.add((activity, PROV.qualifiedUsage, usage))
-        graph.add((usage, RDF.type, PROV.Usage))
-        graph.add((usage, PROV.entity, URIRef(file_uri)))
-        write_checksum(graph, usage, digest)
+        _write_usage(graph, activity, file_uri, digest, FILE_DIGEST)
+
+
+def write_used_values(
+    graph: Graph, activity: URIRef, used_cards: Mapping[str, str],
+) -> None:
+    """
+    Record the cards *activity* read, each with the checksum of its values then.
+
+    Only the usage is written: the link itself is the caller's, because it
+    is ``prov:used`` for a simulation and a sub-property of it
+    (``dyn:usedJCBounds`` / ``dyn:usedZABounds``) for a calibration run.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        The activity's graph; mutated.
+    activity : URIRef
+        The activity.
+    used_cards : mapping of str to str
+        Card URI -> :func:`~dynamat.ontology.card_digest.card_value_digest`
+        of the card that was read.
+    """
+    for card_uri, digest in used_cards.items():
+        _write_usage(graph, activity, card_uri, digest, VALUE_DIGEST)
+
+
+def _write_usage(
+    graph: Graph, activity: URIRef, entity: str, digest: str, algorithm: URIRef,
+) -> None:
+    """Add one ``prov:Usage`` of *entity* with its checksum to *activity*."""
+    usage = BNode()
+    graph.add((activity, PROV.qualifiedUsage, usage))
+    graph.add((usage, RDF.type, PROV.Usage))
+    graph.add((usage, PROV.entity, URIRef(entity)))
+    write_checksum(graph, usage, digest, algorithm)
+
+
+def read_used_inputs(
+    graph: Graph, activity: URIRef, algorithm: URIRef = FILE_DIGEST,
+) -> dict[str, str]:
+    """
+    Return every input *activity* recorded with a checksum of *algorithm*.
+
+    Returns
+    -------
+    dict of str to str
+        Input URI -> its checksum as read: every file (tests and meshes)
+        for :data:`FILE_DIGEST`, every card for :data:`VALUE_DIGEST`.
+        Empty for a run written before checksums were recorded.
+    """
+    used: dict[str, str] = {}
+    for usage in graph.objects(activity, PROV.qualifiedUsage):
+        entity = graph.value(usage, PROV.entity)
+        for digest in read_checksums(graph, usage, algorithm):
+            if entity is not None:
+                used[str(entity)] = digest
+    return used
 
 
 def read_used_files(graph: Graph, activity: URIRef) -> dict[str, str]:
     """
-    Return the files *activity* recorded, as :func:`write_used_files` took them.
+    Return the test files *activity* recorded, as :func:`write_used_files` took them.
+
+    A mesh file the run recorded beside them is left out
+    (:func:`read_used_inputs` returns it).
 
     Returns
     -------
     dict of str to str
         Empty for a run written before checksums were recorded.
     """
-    used: dict[str, str] = {}
-    for usage in graph.objects(activity, PROV.qualifiedUsage):
-        file_uri = graph.value(usage, PROV.entity)
-        for digest in read_checksums(graph, usage):
-            if file_uri is not None:
-                used[str(file_uri)] = digest
-    return used
+    return {uri: digest for uri, digest in read_used_inputs(graph, activity).items()
+            if is_test_file(uri)}
+
+
+def read_used_values(graph: Graph, activity: URIRef) -> dict[str, str]:
+    """
+    Return the cards *activity* recorded, as :func:`write_used_values` took them.
+
+    Returns
+    -------
+    dict of str to str
+        Card URI -> the checksum of its values as read; empty for a run
+        written before card checksums were recorded.
+    """
+    return read_used_inputs(graph, activity, VALUE_DIGEST)
+
+
+def write_derivation(graph: Graph, card: URIRef, source: str, digest: str | None) -> None:
+    """
+    Record that *card* was derived from *source* (a fork or a continuation).
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        The card's graph; mutated.
+    card : URIRef
+        The new card.
+    source : str
+        The card it was derived from (``prov:wasDerivedFrom``).
+    digest : str or None
+        The checksum of *source*'s values when it was read
+        (``prov:qualifiedDerivation``); ``None`` writes the link alone.
+    """
+    graph.add((card, PROV.wasDerivedFrom, URIRef(source)))
+    if digest is None:
+        return
+    derivation = BNode()
+    graph.add((card, PROV.qualifiedDerivation, derivation))
+    graph.add((derivation, RDF.type, PROV.Derivation))
+    graph.add((derivation, PROV.entity, URIRef(source)))
+    write_checksum(graph, derivation, digest, VALUE_DIGEST)
+
+
+def read_derivations(graph: Graph, card: URIRef) -> dict[str, str]:
+    """
+    Return the cards *card* was derived from, as :func:`write_derivation` took them.
+
+    Returns
+    -------
+    dict of str to str
+        Card URI -> the checksum of its values then; empty for a card
+        written before they were recorded.
+    """
+    derived: dict[str, str] = {}
+    for derivation in graph.objects(card, PROV.qualifiedDerivation):
+        source = graph.value(derivation, PROV.entity)
+        for digest in read_checksums(graph, derivation, VALUE_DIGEST):
+            if source is not None:
+                derived[str(source)] = digest
+    return derived
 
 
 def _test_name(file_uri: str) -> str:

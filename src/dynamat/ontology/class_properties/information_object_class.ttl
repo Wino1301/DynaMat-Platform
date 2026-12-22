@@ -26,17 +26,19 @@ dyn:isTemplate rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDisplayName "Is Template" ;
     rdfs:comment "Whether this entity is a reusable template configuration. Domain-free — SHACL shapes enforce per-class usage." .
 
-# Payload checksums: on a dyn:AnalysisFile (the file as it was written) and on
-# a prov:Usage (the file as an activity read it, beside prov:entity).
+# Payload checksums: on a dyn:AnalysisFile (the file as it was written), on a
+# parameter or bounds card (its values as they were written), on a prov:Usage
+# (the file or card as an activity read it, beside prov:entity) and on a
+# prov:Derivation (the card a card was derived from, as it was then).
 dyn:hasChecksum rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:range xsd:string ;
     rdfs:label "Checksum"@en ;
-    rdfs:comment "Digest of a file's bytes, as lowercase hexadecimal. On a dyn:AnalysisFile: the file as it was written. On a prov:Usage: the file as the activity read it, so a later rewrite of the file can be detected. Always beside dyn:hasChecksumAlgorithm. Domain-free — dyn:ChecksumShape enforces the pair."@en .
+    rdfs:comment "Digest, as lowercase hexadecimal, of a file's bytes (dyn:SHA256_Checksum) or of a card's values (dyn:SHA256_ValueDigest). On a dyn:AnalysisFile or a mesh file: the file as it was written. On a parameter or bounds card: its values as they were written. On a prov:Usage: the file or card as the activity read it, so a later change to it can be detected. On a prov:Derivation: the card a card was derived from, as it was then. Always beside dyn:hasChecksumAlgorithm. Domain-free — dyn:ChecksumShape enforces the pair."@en .
 
 dyn:hasChecksumAlgorithm rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:range dyn:ChecksumAlgorithm ;
     rdfs:label "Checksum Algorithm"@en ;
-    rdfs:comment "Algorithm dyn:hasChecksum was computed with. Every writer uses dyn:SHA256_Checksum, whose digest of a Git LFS file is also its LFS object id. Domain-free — dyn:ChecksumShape enforces the pair."@en .
+    rdfs:comment "Algorithm dyn:hasChecksum was computed with: dyn:SHA256_Checksum for a file (its digest of a Git LFS file is also the LFS object id), dyn:SHA256_ValueDigest for a card. Domain-free — dyn:ChecksumShape enforces the pair."@en .
 
 # ══════════════════════════════════════════════════════════════════
 # Data-collection catalog classes

@@ -236,8 +236,70 @@ class TestVersions:
         assert list(graph.objects(ACTIVITY, PROV.used)) == [CSV_NODE]
 
 
+MESH_NODE = DYN.BATCH_SS316_2025_02_Model_001_KFile
+CARD = DYN.JCPINN_SS316_Ensemble_001_CalibCard
+
+
+class TestOtherInputs:
+    """A mesh file and a card beside the test files (2026-12-22)."""
+
+    def _run(self):
+        graph = Graph()
+        PC.write_used_files(graph, ACTIVITY, {str(CSV_NODE): "a" * 64, str(MESH_NODE): "b" * 64})
+        graph.add((ACTIVITY, PROV.used, CARD))
+        PC.write_used_values(graph, ACTIVITY, {str(CARD): "c" * 64})
+        return Graph().parse(data=graph.serialize(format="turtle"), format="turtle")
+
+    def test_test_files_alone_are_test_files(self):
+        assert PC.read_used_files(self._run(), ACTIVITY) == {str(CSV_NODE): "a" * 64}
+
+    def test_every_file_is_an_input(self):
+        assert PC.read_used_inputs(self._run(), ACTIVITY) == {
+            str(CSV_NODE): "a" * 64, str(MESH_NODE): "b" * 64}
+
+    def test_a_card_is_read_by_its_values(self):
+        graph = self._run()
+        assert PC.read_used_values(graph, ACTIVITY) == {str(CARD): "c" * 64}
+        assert sorted(map(str, graph.objects(ACTIVITY, PROV.used))) == sorted(
+            map(str, (CSV_NODE, MESH_NODE, CARD)))
+
+    def test_a_card_usage_adds_no_link(self):
+        graph = Graph()
+        PC.write_used_values(graph, ACTIVITY, {str(CARD): "c" * 64})
+        assert list(graph.objects(ACTIVITY, PROV.used)) == []
+
+    @pytest.mark.parametrize("name, is_test", [
+        (f"{NAME}_csv", True),
+        ("DYNML_SS316_0040_SHPBTest_processed_csv_1f0c9a3e", True),
+        ("DYNML_SS316_0040_SHPBTest_raw_csv", True),
+        ("BATCH_SS316_2025_02_Model_001_KFile", False),
+        ("JCPINN_SS316_Ensemble_001_CalibCard", False),
+    ])
+    def test_is_test_file(self, name, is_test):
+        assert PC.is_test_file(str(DYN[name])) is is_test
+
+
+class TestDerivation:
+    PARENT = DYN.JCPINN_SS316_001_CalibCard
+
+    def test_round_trip(self):
+        graph = Graph()
+        PC.write_derivation(graph, CARD, str(self.PARENT), "d" * 64)
+        again = Graph().parse(data=graph.serialize(format="turtle"), format="turtle")
+        assert PC.read_derivations(again, CARD) == {str(self.PARENT): "d" * 64}
+        assert list(again.objects(CARD, PROV.wasDerivedFrom)) == [self.PARENT]
+        assert len(list(again.subjects(RDF.type, PROV.Derivation))) == 1
+
+    def test_without_a_checksum_the_link_alone(self):
+        graph = Graph()
+        PC.write_derivation(graph, CARD, str(self.PARENT), None)
+        assert list(graph.objects(CARD, PROV.wasDerivedFrom)) == [self.PARENT]
+        assert PC.read_derivations(graph, CARD) == {}
+        assert list(graph.objects(CARD, PROV.qualifiedDerivation)) == []
+
+
 class TestGate:
-    """``dyn:ChecksumShape`` and ``dyn:FileUsageShape``, through the save gate."""
+    """``dyn:ChecksumShape``, ``dyn:UsageShape`` and ``dyn:DerivationShape``, through the save gate."""
 
     @staticmethod
     def _messages(graph, ontology_manager):
@@ -281,3 +343,22 @@ class TestGate:
         graph = Graph()
         graph.add((self._usage(graph), PROV.entity, URIRef(CSV_NODE)))
         assert ["as it was read" in m for m in self._messages(graph, ontology_manager)] == [True]
+
+    def test_cards_and_derivations_complete(self, ontology_manager):
+        graph = Graph()
+        PC.write_checksum(graph, CARD, "a" * 64, PC.VALUE_DIGEST)
+        PC.write_used_values(graph, ACTIVITY, {str(CARD): "b" * 64})
+        PC.write_derivation(graph, CARD, str(TestDerivation.PARENT), "c" * 64)
+        assert self._messages(graph, ontology_manager) == []
+
+    def test_derivation_needs_its_card_and_checksum(self, ontology_manager):
+        graph = Graph()
+        derivation = BNode()
+        graph.add((CARD, PROV.qualifiedDerivation, derivation))
+        PC.write_checksum(graph, derivation, "a" * 64, PC.VALUE_DIGEST)
+        assert ["prov:entity" in m for m in self._messages(graph, ontology_manager)] == [True]
+        graph = Graph()
+        derivation = BNode()
+        graph.add((CARD, PROV.qualifiedDerivation, derivation))
+        graph.add((derivation, PROV.entity, TestDerivation.PARENT))
+        assert ["as it was then" in m for m in self._messages(graph, ontology_manager)] == [True]

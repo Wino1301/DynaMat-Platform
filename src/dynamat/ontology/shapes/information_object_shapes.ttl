@@ -42,9 +42,10 @@ dyn:InformationObjectShape a sh:NodeShape ;
 #    Checksum Shape (any node carrying a checksum)
 #################################################################
 
-# Targets whatever carries either property (a dyn:AnalysisFile or a
-# prov:Usage), so a digest without its algorithm, or the reverse, is
-# refused, and a record written before checksums existed is not touched.
+# Targets whatever carries either property (a file node, a card, a
+# prov:Usage or a prov:Derivation), so a digest without its algorithm, or the
+# reverse, is refused, and a record written before checksums existed is not
+# touched.
 dyn:ChecksumShape a sh:NodeShape ;
     sh:targetSubjectsOf dyn:hasChecksum, dyn:hasChecksumAlgorithm ;
     rdfs:comment "A checksum is one SHA-256 digest with its algorithm" ;
@@ -62,29 +63,29 @@ dyn:ChecksumShape a sh:NodeShape ;
 
     sh:property [
         sh:path dyn:hasChecksumAlgorithm ;
-        sh:in ( dyn:SHA256_Checksum ) ;
+        sh:in ( dyn:SHA256_Checksum dyn:SHA256_ValueDigest ) ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
         sh:name "Checksum Algorithm" ;
-        sh:message "A checksum must name its algorithm, dyn:SHA256_Checksum" ;
+        sh:message "A checksum must name its algorithm: dyn:SHA256_Checksum (a file's bytes) or dyn:SHA256_ValueDigest (a card's values)" ;
         sh:severity sh:Violation ;
     ] .
 
 #################################################################
-#    File Usage Shape (a file an activity read)
+#    Usage Shape (a file or card an activity read)
 #################################################################
 
-dyn:FileUsageShape a sh:NodeShape ;
+dyn:UsageShape a sh:NodeShape ;
     sh:targetObjectsOf prov:qualifiedUsage ;
-    rdfs:comment "An input file of an activity: which file, and its checksum when it was read" ;
+    rdfs:comment "An input of an activity, a file or a card: which one, and its checksum when it was read" ;
 
     sh:property [
         sh:path prov:entity ;
         sh:nodeKind sh:IRI ;
         sh:minCount 1 ;
         sh:maxCount 1 ;
-        sh:name "File" ;
-        sh:message "A prov:Usage must name the one file the activity read (prov:entity)" ;
+        sh:name "Input" ;
+        sh:message "A prov:Usage must name the one file or card the activity read (prov:entity)" ;
         sh:severity sh:Violation ;
     ] ;
 
@@ -92,7 +93,33 @@ dyn:FileUsageShape a sh:NodeShape ;
         sh:path dyn:hasChecksum ;
         sh:minCount 1 ;
         sh:name "Checksum When Read" ;
-        sh:message "A prov:Usage must record the checksum of the file as it was read" ;
+        sh:message "A prov:Usage must record the checksum of the file or card as it was read" ;
+        sh:severity sh:Violation ;
+    ] .
+
+#################################################################
+#    Derivation Shape (the card a card was derived from)
+#################################################################
+
+dyn:DerivationShape a sh:NodeShape ;
+    sh:targetObjectsOf prov:qualifiedDerivation ;
+    rdfs:comment "The card a forked or continued card was derived from, and its checksum then" ;
+
+    sh:property [
+        sh:path prov:entity ;
+        sh:nodeKind sh:IRI ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:name "Derived From" ;
+        sh:message "A prov:Derivation must name the one card the card was derived from (prov:entity)" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasChecksum ;
+        sh:minCount 1 ;
+        sh:name "Checksum Then" ;
+        sh:message "A prov:Derivation must record the checksum of the card it was derived from, as it was then" ;
         sh:severity sh:Violation ;
     ] .
 
