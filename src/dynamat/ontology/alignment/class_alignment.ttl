@@ -1,0 +1,326 @@
+@prefix dc: <http://purl.org/dc/terms/> .
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix iof: <https://spec.industrialontologies.org/ontology/core/Core/> .
+@prefix mseo: <https://purl.matolab.org/mseo/mid/> .
+@prefix mto: <https://gitlab.com/kupferdigital/ontologies/mechanical-testing-ontology/> .
+@prefix nfdi: <https://nfdi.fiz-karlsruhe.de/ontology/> .
+@prefix obo: <http://purl.obolibrary.org/obo/> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix pmd: <https://w3id.org/pmd/co/> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix tto: <https://w3id.org/pmd/tto/> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+# =============================================================================
+# DynaMat classes and main properties -> PMDco, TTO, MTO and BFO
+# =============================================================================
+#
+# A separate graph: the platform does not load it (ontology_loader reads
+# core/, class_properties/, shapes/ and class_individuals/ only).  The value
+# roles are mapped in value_roles_alignment.ttl.  class_alignment_table.md
+# holds the same mappings as a table, with a note on each and the terms that
+# have no counterpart.
+#
+# How to read the relations (subject = DynaMat term):
+#   skos:closeMatch    the two can stand for each other in most uses
+#   skos:narrowMatch   the target is narrower than the DynaMat term
+#   skos:broadMatch    the target is broader: the nearest class above, stated
+#                      because the target has no class for the term itself
+#   skos:relatedMatch  associated, but of another kind (a role, a method)
+# There is no skos:exactMatch: no pair of definitions coincides.  A broader
+# term that is only a root of the target (information content entity, ...) is
+# not stated for a term below the roots.
+#
+# Scope: 50 terms.  The Johnson-Cook and Zerilli-Armstrong calibration
+# activities, and their ensembles, fall under dyn:CalibrationActivity and
+# dyn:EnsembleAggregationActivity.  The bounds cards, bounds derivation and
+# consensus activities are not mapped.
+#
+#   target        terms  counterpart  broader  related  none
+#   PMDco 3.1.2      48           20       22        1     5
+#   PMDco 2.0.8      49           14       26        0     9
+#   TTO 3.0.0        48            1        0        0    47
+#   MTO 4.0.2        48           13       11        1    23
+#   BFO 2020          4            2        2        0     0
+#   (counterpart = close or narrow match; BFO is mapped for the top classes.
+#   dyn:Entity, and outside PMDco 2.0.8 dyn:PhysicalObject, are compared with
+#   BFO only: the other targets take these classes from BFO, or from PROV-O)
+#
+# Sources, checked 2026-12-22; every IRI and label was read from the file of
+# the release:
+#   PMD Core Ontology 3.1.2, 2026-10-21 (pmdco-full.ttl; with the BFO, IAO,
+#     OBI, COB, NCBITaxon and NFDIcore terms it includes)
+#   PMD Core Ontology 2.0.8, 2024-09-17 (pmd_core.ttl), the last 2.x release
+#   Tensile Test Ontology 3.0.0, 2026-04-16 (tto-base.ttl); 2.0.1, created
+#     2023-07-14 (pmd_tto.ttl), for tto:TensileTest, which 3.0.0 dropped
+#   Mechanical Testing Ontology 4.0.2, 2024-07-01 (MTO4.0.2.ttl)
+#   BFO 2020, tag release-2024-01-29 (src/owl/bfo-core.ttl)
+#
+# MTO publishes no rdfs:label: the labels given here for mto:, mseo: and iof:
+# terms are the local names of their IRIs.  The iof: IRIs are the ones MTO
+# declares; IOF Core 202604 publishes its terms under another namespace
+# (https://spec.industrialontologies.org/ontology/construct/).
+# =============================================================================
+
+<https://dynamat.utep.edu/ontology/alignment/classes> a owl:Ontology ;
+    rdfs:label "DynaMat class alignment"@en ;
+    rdfs:comment "skos mappings from the main DynaMat classes and properties to the PMD Core Ontology (3.1.2 and 2.0.8), the Tensile Test Ontology, the Mechanical Testing Ontology and BFO. Kept apart from the ontology the platform loads."@en ;
+    dc:created "2026-12-22"^^xsd:date .
+
+# --- Top classes -----------------------------------------------------------
+
+dyn:Entity
+    skos:closeMatch obo:BFO_0000001 .
+
+dyn:PhysicalObject
+    skos:closeMatch obo:BFO_0000040 , pmd:Object .
+
+dyn:InformationObject
+    skos:closeMatch obo:IAO_0000030 , pmd:DigitalEntity , iof:InformationContentEntity ;
+    skos:broadMatch obo:BFO_0000031 .
+
+# --- Activities ------------------------------------------------------------
+
+dyn:Activity
+    skos:closeMatch obo:COB_0000082 , pmd:Process , iof:PlannedProcess ;
+    skos:broadMatch obo:BFO_0000015 .
+
+dyn:LaboratoryActivity
+    skos:closeMatch obo:OBI_0000070 , pmd:AnalysingProcess , mseo:Experiment .
+
+dyn:ComputationalActivity
+    skos:closeMatch pmd:PMD_0000583 ;
+    skos:narrowMatch pmd:SimulationProcess ;
+    skos:relatedMatch mseo:ActOfAnalysing .
+
+dyn:MechanicalTest
+    skos:closeMatch pmd:PMD_0000849 , pmd:MechanicalTestingProcess , mto:MechanicalTesting .
+
+dyn:DynamicTest
+    skos:broadMatch pmd:PMD_0000849 , pmd:MechanicalTestingProcess , mto:MechanicalTesting .
+
+dyn:CompressionTest
+    skos:closeMatch pmd:PMD_0000581 , mto:CompressionTest ;
+    skos:broadMatch pmd:MechanicalTestingProcess .
+
+dyn:TensileTest
+    skos:closeMatch pmd:PMD_0000974 , tto:TensileTest , mto:TensileTest ;
+    skos:broadMatch pmd:MechanicalTestingProcess ;
+    skos:relatedMatch tto:TTO_0000054 .
+
+dyn:QuasistaticTest
+    skos:broadMatch pmd:PMD_0000849 , pmd:MechanicalTestingProcess , mto:MechanicalTesting .
+
+dyn:SHPBCompression
+    skos:broadMatch pmd:PMD_0000581 , pmd:MechanicalTestingProcess , mto:CompressionTest .
+
+dyn:CharacterizationTest
+    skos:narrowMatch pmd:PMD_0000957 ;
+    skos:broadMatch pmd:AnalysingProcess , mseo:Experiment .
+
+dyn:SHPBAnalysisActivity
+    skos:broadMatch pmd:PMD_0000583 , mseo:ActOfAnalysing .
+
+dyn:ShiftSearchActivity
+    skos:broadMatch pmd:PMD_0000583 , mseo:ActOfAnalysing .
+
+dyn:CalibrationActivity
+    skos:broadMatch pmd:PMD_0000583 .
+
+dyn:EnsembleAggregationActivity
+    skos:broadMatch pmd:PMD_0000583 .
+
+dyn:SHPBSimulationActivity
+    skos:broadMatch pmd:PMD_0000933 , pmd:SimulationProcess .
+
+# --- Objects ---------------------------------------------------------------
+
+dyn:Specimen
+    skos:closeMatch pmd:Specimen , mseo:Specimen ;
+    skos:narrowMatch pmd:TestPiece ;
+    skos:relatedMatch obo:OBI_0000067 .
+
+dyn:Material
+    skos:closeMatch pmd:PMD_0000000 , pmd:EngineeredMaterial .
+
+dyn:Metal
+    skos:closeMatch pmd:PMD_0000852 ;
+    skos:broadMatch pmd:EngineeredMaterial .
+
+dyn:SteelAlloy
+    skos:closeMatch pmd:PMD_0020096 ;
+    skos:broadMatch pmd:EngineeredMaterial .
+
+dyn:AluminiumAlloy
+    skos:closeMatch pmd:PMD_0020186 ;
+    skos:broadMatch pmd:EngineeredMaterial .
+
+dyn:TitaniumAlloy
+    skos:closeMatch pmd:PMD_0020189 ;
+    skos:broadMatch pmd:EngineeredMaterial .
+
+dyn:Polymer
+    skos:closeMatch pmd:PMD_0000888 ;
+    skos:broadMatch pmd:EngineeredMaterial .
+
+dyn:Composite
+    skos:closeMatch pmd:PMD_0000577 ;
+    skos:broadMatch pmd:EngineeredMaterial .
+
+dyn:SpecimenBatchID
+    skos:closeMatch pmd:PMD_0020138 .
+
+dyn:Equipment
+    skos:closeMatch pmd:PMD_0000602 , pmd:ProcessingNode , iof:PieceOfEquipment .
+
+dyn:Bar
+    skos:broadMatch pmd:PMD_0000602 , pmd:ProcessingNode , iof:PieceOfEquipment .
+
+dyn:MeasurementEquipment
+    skos:closeMatch pmd:MeasuringDevice , mseo:MeasurementDevice ;
+    skos:broadMatch pmd:PMD_0000602 .
+
+dyn:StrainGauge
+    skos:broadMatch pmd:PMD_0000602 , pmd:MeasuringDevice , mseo:MeasurementDevice .
+
+dyn:PulseShaper
+    skos:broadMatch pmd:PMD_0000602 , pmd:ProcessingNode , iof:PieceOfEquipment .
+
+# --- Information -----------------------------------------------------------
+
+dyn:DataSeries
+    skos:closeMatch pmd:PMD_0000992 , mto:ProcessDataSet ;
+    skos:broadMatch pmd:ValueObject .
+
+dyn:RawSignal
+    skos:closeMatch pmd:PrimaryData , mto:RawDataSet ;
+    skos:broadMatch obo:IAO_0000109 .
+
+dyn:ProcessedData
+    skos:closeMatch pmd:SecondaryData , mto:AnalysedDataSet ;
+    skos:broadMatch pmd:PMD_0025035 .
+
+# dyn:PulseWindow: no match in any target
+
+dyn:AnalysisFile
+    skos:closeMatch nfdi:NFDI_0000027 ;
+    skos:broadMatch pmd:DigitalEntity .
+
+# dyn:MaterialModel: no match in any target
+
+dyn:JCParameterCard
+    skos:broadMatch obo:IAO_0001000 , pmd:SecondaryData .
+
+dyn:ZAParameterCard
+    skos:broadMatch obo:IAO_0001000 , pmd:SecondaryData .
+
+dyn:EnsembleAggregationCard
+    skos:broadMatch obo:IAO_0001000 , pmd:SecondaryData .
+
+# dyn:ScienceTrustCard: no match in any target
+
+# --- Agents ----------------------------------------------------------------
+
+dyn:User
+    skos:narrowMatch pmd:Operator ;
+    skos:broadMatch obo:NCBITaxon_9606 , iof:Person .
+
+dyn:Laboratory
+    skos:closeMatch pmd:Laboratory ;
+    skos:broadMatch obo:OBI_0000245 , iof:Organization .
+
+dyn:SoftwareModel
+    skos:closeMatch obo:IAO_0000010 , mseo:Software ;
+    skos:broadMatch pmd:ProcessingNode .
+
+# --- Properties ------------------------------------------------------------
+
+dyn:performedOn
+    skos:broadMatch obo:OBI_0000293 , pmd:input .
+
+dyn:hasMaterial
+    skos:broadMatch pmd:composedOf .
+
+dyn:hasDataSeries
+    skos:broadMatch obo:OBI_0000299 , pmd:output .
+
+# dyn:derivedFrom: no match in any target
+
+dyn:hasAnalysis
+    skos:broadMatch obo:BFO_0000063 , pmd:nextProcess .
+
+# Labels of the mapped terms, as their releases publish them (MTO: local names).
+
+iof:InformationContentEntity rdfs:label "InformationContentEntity" .
+iof:Organization rdfs:label "Organization" .
+iof:Person rdfs:label "Person" .
+iof:PieceOfEquipment rdfs:label "PieceOfEquipment" .
+iof:PlannedProcess rdfs:label "PlannedProcess" .
+mseo:ActOfAnalysing rdfs:label "ActOfAnalysing" .
+mseo:Experiment rdfs:label "Experiment" .
+mseo:MeasurementDevice rdfs:label "MeasurementDevice" .
+mseo:Software rdfs:label "Software" .
+mseo:Specimen rdfs:label "Specimen" .
+mto:AnalysedDataSet rdfs:label "AnalysedDataSet" .
+mto:CompressionTest rdfs:label "CompressionTest" .
+mto:MechanicalTesting rdfs:label "MechanicalTesting" .
+mto:ProcessDataSet rdfs:label "ProcessDataSet" .
+mto:RawDataSet rdfs:label "RawDataSet" .
+mto:TensileTest rdfs:label "TensileTest" .
+nfdi:NFDI_0000027 rdfs:label "file data item"@en .
+obo:BFO_0000001 rdfs:label "entity"@en .
+obo:BFO_0000015 rdfs:label "process"@en .
+obo:BFO_0000031 rdfs:label "generically dependent continuant"@en .
+obo:BFO_0000040 rdfs:label "material entity"@en .
+obo:BFO_0000063 rdfs:label "precedes"@en .
+obo:COB_0000082 rdfs:label "planned process"@en .
+obo:IAO_0000010 rdfs:label "software"@en .
+obo:IAO_0000030 rdfs:label "information content entity"@en .
+obo:IAO_0000109 rdfs:label "measurement datum"@en .
+obo:IAO_0001000 rdfs:label "data collection"@en .
+obo:NCBITaxon_9606 rdfs:label "Homo sapiens"@en .
+obo:OBI_0000067 rdfs:label "evaluant role"@en .
+obo:OBI_0000070 rdfs:label "assay"@en .
+obo:OBI_0000245 rdfs:label "organization"@en .
+obo:OBI_0000293 rdfs:label "has specified input"@en .
+obo:OBI_0000299 rdfs:label "has specified output"@en .
+pmd:AnalysingProcess rdfs:label "Analysing Process"@en .
+pmd:DigitalEntity rdfs:label "Digital Entity"@en .
+pmd:EngineeredMaterial rdfs:label "Engineered Material"@en .
+pmd:Laboratory rdfs:label "Laboratory"@en .
+pmd:MeasuringDevice rdfs:label "Measuring Device"@en .
+pmd:MechanicalTestingProcess rdfs:label "Mechanical Testing Process"@en .
+pmd:Object rdfs:label "Object"@en .
+pmd:Operator rdfs:label "Operator"@en .
+pmd:PMD_0000000 rdfs:label "material"@en .
+pmd:PMD_0000577 rdfs:label "composite"@en .
+pmd:PMD_0000581 rdfs:label "compression testing process"@en .
+pmd:PMD_0000583 rdfs:label "computing process"@en .
+pmd:PMD_0000602 rdfs:label "device"@en .
+pmd:PMD_0000849 rdfs:label "mechanical property analyzing process"@en .
+pmd:PMD_0000852 rdfs:label "metal"@en .
+pmd:PMD_0000888 rdfs:label "polymer"@en .
+pmd:PMD_0000933 rdfs:label "simulation process"@en .
+pmd:PMD_0000957 rdfs:label "structural property analyzing process"@en .
+pmd:PMD_0000974 rdfs:label "tensile testing process"@en .
+pmd:PMD_0000992 rdfs:label "time series"@en .
+pmd:PMD_0020096 rdfs:label "steel"@en .
+pmd:PMD_0020138 rdfs:label "lot"@en .
+pmd:PMD_0020186 rdfs:label "aluminium alloy"@en .
+pmd:PMD_0020189 rdfs:label "titanium alloy"@en .
+pmd:PMD_0025035 rdfs:label "calculation datum"@en .
+pmd:PrimaryData rdfs:label "Primary Data"@en .
+pmd:Process rdfs:label "Process"@en .
+pmd:ProcessingNode rdfs:label "Processing Node"@en .
+pmd:SecondaryData rdfs:label "Secondary Data"@en .
+pmd:SimulationProcess rdfs:label "Simulation Process"@en .
+pmd:Specimen rdfs:label "Specimen"@en .
+pmd:TestPiece rdfs:label "Test Piece"@en .
+pmd:ValueObject rdfs:label "Value Object"@en .
+pmd:composedOf rdfs:label "composed of"@en .
+pmd:input rdfs:label "input"@en .
+pmd:nextProcess rdfs:label "next process"@en .
+pmd:output rdfs:label "output"@en .
+tto:TTO_0000054 rdfs:label "tensile test method"@en .
+tto:TensileTest rdfs:label "Tensile Test"@en .
