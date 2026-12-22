@@ -100,6 +100,17 @@ dyn:SHA256_Checksum rdf:type owl:NamedIndividual, dyn:ChecksumAlgorithm ;
     dyn:hasHashLength 256 ;
     dyn:hasDescription "SHA-256 cryptographic hash for file integrity verification"@en .
 
+# A card's checksum: of its values, not of its file, so a card file rewritten
+# with the same values (a migration, a re-save) keeps it.  The text it hashes
+# is spelled out here so anyone can recompute it; the code that writes it is
+# dynamat.ontology.card_digest.
+dyn:SHA256_ValueDigest rdf:type owl:NamedIndividual, dyn:ChecksumAlgorithm ;
+    rdfs:label "SHA-256 of card values"@en ;
+    dyn:hasName "SHA-256 Value Digest"@en ;
+    dyn:hasAlgorithmType "Cryptographic Hash"@en ;
+    dyn:hasHashLength 256 ;
+    dyn:hasDescription "SHA-256, as lowercase hexadecimal, of the values a parameter or bounds card holds, not of its file. The hashed text is UTF-8: the line 'dynamat card values 1', then, sorted, one line per number the card holds under a constitutive-model parameter property (such as dyn:hasJCYieldStrength or dyn:hasZA_C2) or under dyn:hasReferenceStrainRate. A line is the property's local name, the field (numericValue, lowerBound or upperBound of its value node; value for a plain literal) and the number written with the C format %.17g, separated by single spaces. Every line ends with a newline. Labels, stamps, uncertainties, applicability ranges and quality scores are left out: the checksum changes only when a value a calibration run or a simulation uses changes."@en .
+
 dyn:MD5_Checksum rdf:type owl:NamedIndividual, dyn:ChecksumAlgorithm ;
     rdfs:label "MD5"@en ;
     dyn:hasName "MD5 Hash Algorithm"@en ;

@@ -23,6 +23,14 @@
 # TTL + generator.
 *.k
 *.npz
+# ...except the mesh of a model-generation bundle
+# (<owner>_ModelGen_NNN/<owner>_Model_NNN.k / .npz): one per bundle,
+# routed to LFS by .gitattributes. A simulation records the k-file it ran
+# on with its checksum, so the file itself goes to the hub; a rebuild is
+# not guaranteed to give the same bytes. The decks and the solver output
+# built on it (SimRun mesh.k, d3plot, ...) stay local.
+!**/*_ModelGen_*/*_Model_[0-9][0-9][0-9].k
+!**/*_ModelGen_*/*_Model_[0-9][0-9][0-9].npz
 
 # LS-DYNA SHPB simulation runs (specimens/<ID>/<ID>_SimRun_NNN/).
 # The deck (*.k, above) and the bulky solver result binaries are all

@@ -43,7 +43,10 @@ Ontology Terms
 - :class:`dyn:ModelGenArtifact` (subClassOf :class:`dyn:AnalysisFile`)
   — one node per emitted file; carries ``dyn:hasFilePath`` (relative
   to the activity folder for portability), ``dyn:hasFileFormat``,
-  ``dyn:hasFileName``, ``dyn:hasFileSize``, optional
+  ``dyn:hasFileName``, ``dyn:hasFileSize``, ``dyn:hasChecksum`` /
+  ``dyn:hasChecksumAlgorithm`` (SHA-256 of the file as written: a
+  simulation records the checksum of the mesh it read, so a mesh
+  generated again in place is told apart), optional
   ``dyn:appliesToPhase`` for per-phase STL/OBJ files, and
   ``prov:wasGeneratedBy`` back-link.  Attached to the Activity via
   ``dyn:hasAnalysisFile`` (matches the calibration
@@ -79,6 +82,7 @@ if TYPE_CHECKING:
     from dynamat.lattice_generation.monolithic.config import MonolithicConfig
     from dynamat.ontology import OntologyManager
 
+from ...ontology.payload_checksum import digest_file, write_checksum
 from ...ontology.provenance import code_stamps, running_code
 from . import rdf_core
 from .lattice_writer_helpers import (
@@ -494,6 +498,11 @@ def _build_model_bundle_graph(
                 graph, file_ref, "dyn:hasFileSize", int(size),
                 ontology_manager.graph, ns_manager,
             )
+        digest = f.digest
+        if digest is None and file_path.exists():
+            digest = digest_file(file_path)
+        if digest is not None:
+            write_checksum(graph, file_ref, digest)
         if f.applies_to_phase is not None:
             rdf_core.add_value_to_graph(
                 graph, file_ref, "dyn:appliesToPhase",
@@ -606,8 +615,8 @@ def _staged_model_files(
     ``model_000`` stub for the ``Model_{NNN}`` slug, and builds the
     :class:`ModelGenFile` records against those paths. The files are
     still staged, so each record's ``size_bytes`` comes from its staged
-    source. The moves run in :func:`_land_staged_artifacts`, after the
-    save gate passes.
+    source, and so does its ``digest``. The moves run in
+    :func:`_land_staged_artifacts`, after the save gate passes.
 
     Parameters
     ----------
@@ -646,9 +655,11 @@ def _staged_model_files(
     files = build_model_gen_files(
         final_export_paths, phase_uris=phase_uris, export_stats=export_stats,
     )
-    staged_sizes = {dst: src.stat().st_size for src, dst in moves if src.exists()}
+    staged = {dst: src for src, dst in moves if src.exists()}
     for f in files:
-        f.size_bytes = staged_sizes.get(f.path)
+        src = staged.get(f.path)
+        if src is not None:
+            f.size_bytes, f.digest = src.stat().st_size, digest_file(src)
     return files, final_export_paths, moves
 
 

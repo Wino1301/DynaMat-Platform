@@ -258,3 +258,36 @@ class TestUnitSymbol:
             def get_unit_by_uri(self, uri):
                 raise RuntimeError("qudt cache unavailable")
         assert _unit_symbol("unit:MegaPA", _Boom()) == ""
+
+
+class TestCardDigest:
+    """The summary carries the checksum of its card's values (2026-12-22)."""
+
+    def test_read_with_the_card(self, tmp_path):
+        from dynamat.ontology.card_digest import card_value_digest
+        from dynamat.ontology.query.calibration_browse_queries import _parse_run
+
+        run_dir = tmp_path / "JCFIT_SS316_001"
+        run_dir.mkdir()
+        prefixes = (
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix qudt: <http://qudt.org/schema/qudt/> .\n"
+            "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n"
+        )
+        (run_dir / "JCFIT_SS316_001_calibration_activity.ttl").write_text(
+            prefixes + "dyn:JCFIT_SS316_001_CalibActivity a dyn:JCCalibrationActivity .\n",
+            encoding="utf-8",
+        )
+        card = run_dir / "JCFIT_SS316_001_parameter_card.ttl"
+        card.write_text(
+            prefixes
+            + "dyn:JCFIT_SS316_001_CalibCard a dyn:JCParameterCard ;\n"
+            "    dyn:forMaterial dyn:SS316 ;\n"
+            '    dyn:hasJCYieldStrength [ a qudt:QuantityValue ; qudt:numericValue "574.5"^^xsd:double ] ;\n'
+            '    dyn:hasReferenceStrainRate [ a qudt:QuantityValue ; qudt:numericValue "1700.0"^^xsd:double ] .\n',
+            encoding="utf-8",
+        )
+        summary = _parse_run(run_dir, str(DYN.SS316), is_ensemble=False)
+        assert summary is not None
+        expected = card_value_digest(Graph().parse(card), DYN.JCFIT_SS316_001_CalibCard)
+        assert summary.card_digest == expected and len(expected) == 64

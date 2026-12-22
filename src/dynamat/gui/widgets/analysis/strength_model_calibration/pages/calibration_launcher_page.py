@@ -537,6 +537,7 @@ class CalibrationLauncherPage(BaseWizardPage):
         new_state.selected_model_id = None
         new_state.workflow_mode = "fork"
         new_state.parent_card_uri = self._selected_summary.card_uri
+        new_state.parent_card_digest = self._selected_summary.card_digest or None
         new_state.parent_activity_uri = self._selected_summary.activity_uri
         wizard.state = new_state
         self.state = wizard.state
@@ -615,6 +616,7 @@ class CalibrationLauncherPage(BaseWizardPage):
             return
         new_state.workflow_mode = "continue"
         new_state.parent_card_uri = self._selected_summary.card_uri
+        new_state.parent_card_digest = self._selected_summary.card_digest or None
         new_state.parent_activity_uri = self._selected_summary.activity_uri
         new_state.parent_checkpoint_path = checkpoint_path
         wizard.state = new_state

@@ -44,6 +44,10 @@ from types import SimpleNamespace
 import pytest
 from rdflib import OWL, RDF, RDFS, XSD, Graph, Literal, Namespace, URIRef
 
+from dynamat.ontology.card_digest import card_value_digest
+from dynamat.ontology.payload_checksum import (
+    VALUE_DIGEST, read_checksums, read_derivations, read_used_files, read_used_values,
+)
 from dynamat.models.calibration.io.ttl_writer import (
     JC_PARAM_MAP,
     CalibrationTTLWriter,
@@ -1065,6 +1069,53 @@ class TestWriteParameterCardParentLink:
         PROV = writer._ns.PROV
         assert list(g.objects(DYN["TestCard_Fresh"], PROV.wasDerivedFrom)) == []
 
+    def test_parent_checksum_qualifies_the_derivation(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        writer.write_parameter_card(
+            {"created_by": _CREATOR, "card_id": "TestCard_Fork", "material_uri": "dyn:A356",
+             "parent_card_uri": "dyn:TestCard_Parent", "parent_card_digest": "ab" * 32}, out)
+        g = Graph().parse(out, format="turtle")
+        DYN, PROV = writer._ns.DYN, writer._ns.PROV
+        card = DYN["TestCard_Fork"]
+        assert (card, PROV.wasDerivedFrom, DYN["TestCard_Parent"]) in g
+        assert read_derivations(g, card) == {str(DYN["TestCard_Parent"]): "ab" * 32}
+
+    def test_parent_without_checksum_is_derived_from_only(self, writer, tmp_path):
+        # A parent read before cards had checksums: the link, no claim on its values.
+        out = tmp_path / "card.ttl"
+        writer.write_parameter_card(
+            {"created_by": _CREATOR, "card_id": "TestCard_Fork", "material_uri": "dyn:A356",
+             "parent_card_uri": "dyn:TestCard_Parent", "parent_card_digest": None}, out)
+        g = Graph().parse(out, format="turtle")
+        DYN, PROV = writer._ns.DYN, writer._ns.PROV
+        card = DYN["TestCard_Fork"]
+        assert (card, PROV.wasDerivedFrom, DYN["TestCard_Parent"]) in g
+        assert read_derivations(g, card) == {}
+        assert not list(g.objects(card, PROV.qualifiedDerivation))
+
+
+class TestWriteParameterCardValueChecksum:
+    """Every card carries the checksum of its values (``dyn:SHA256_ValueDigest``)."""
+
+    def test_card_carries_the_checksum_of_its_values(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        writer.write_parameter_card(
+            {"created_by": _CREATOR, "card_id": "TestCard_Sum", "material_uri": "dyn:A356",
+             "jc_params": {"A": 250.0, "B": 100.0, "n": 0.3, "C": 0.014, "m": 1.0},
+             "standard_errors": {"A": 5.0}, "edot_ref": 1.0}, out)
+        g = Graph().parse(out, format="turtle")
+        card = writer._ns.DYN["TestCard_Sum"]
+        digest = card_value_digest(g, card)
+        assert digest is not None
+        assert read_checksums(g, card, VALUE_DIGEST) == {digest}
+
+    def test_a_card_without_values_has_none(self, writer, tmp_path):
+        out = tmp_path / "card.ttl"
+        writer.write_parameter_card(
+            {"created_by": _CREATOR, "card_id": "TestCard_Empty", "material_uri": "dyn:A356"}, out)
+        g = Graph().parse(out, format="turtle")
+        assert read_checksums(g, writer._ns.DYN["TestCard_Empty"], VALUE_DIGEST) == frozenset()
+
 
 # ============================================================================
 # write_activity — end-to-end (no training_config to stay torch-free)
@@ -1239,6 +1290,30 @@ class TestWriteActivity:
              "method": "PINN", "bounds_uri": ""}, out)
         graph = Graph().parse(out, format="turtle")
         assert not list(graph.subject_objects(writer._ns.DYN.usedJCBounds))
+
+    def test_bounds_checksum_qualifies_the_usage(self, writer, tmp_path):
+        # The dataset's ParameterBounds.used(): a full URI as the key.
+        DYN = writer._ns.DYN
+        out = tmp_path / "activity.ttl"
+        writer.write_activity(
+            {"created_by": _CREATOR, "activity_id": "TestActivity_10", "method": "PINN",
+             "bounds_uri": str(DYN["Bounds_A356_L2"]),
+             "bounds_digests": {str(DYN["Bounds_A356_L2"]): "cd" * 32}}, out)
+        g = Graph().parse(out, format="turtle")
+        act = DYN["TestActivity_10"]
+        assert (act, DYN.usedJCBounds, DYN["Bounds_A356_L2"]) in g
+        assert read_used_values(g, act) == {str(DYN["Bounds_A356_L2"]): "cd" * 32}
+        assert read_used_files(g, act) == {}
+
+    def test_bounds_without_checksum_has_no_usage(self, writer, tmp_path):
+        DYN = writer._ns.DYN
+        out = tmp_path / "activity.ttl"
+        writer.write_activity(
+            {"created_by": _CREATOR, "activity_id": "TestActivity_11", "method": "PINN",
+             "bounds_uri": "dyn:Bounds_A356_L2", "bounds_digests": {}}, out)
+        g = Graph().parse(out, format="turtle")
+        assert (DYN["TestActivity_11"], DYN.usedJCBounds, DYN["Bounds_A356_L2"]) in g
+        assert read_used_values(g, DYN["TestActivity_11"]) == {}
 
 
 class TestWriteActivityModelDriven:

@@ -424,6 +424,31 @@ class TestBatchMeshFallback:
         assert out.mesh_source == "specimen"
         assert out.mesh_kfile.name == "DYNML-A356-0010_Model_001.k"
 
+    def test_a_batch_mesh_names_its_model_and_file(self, monkeypatch, tmp_path, ontology_manager):
+        """A batch's mesh is a manufacturing instance; until 2026-12-22 it was not found."""
+        _, batch_root = self._setup(monkeypatch, tmp_path, with_specimen_model=False)
+        bundle = batch_root / "BATCH_X" / "BATCH_X_ModelGen_001"
+        (bundle / "BATCH_X_ModelGen_001.ttl").write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n"
+            "dyn:BATCH_X_Model_001 a dyn:MonolithicManufacturingInstance .\n"
+            "dyn:BATCH_X_Model_001_KFile a dyn:ModelGenArtifact ;\n"
+            '    dyn:hasFileName "BATCH_X_Model_001.k"^^xsd:string .\n'
+            "dyn:BATCH_X_Model_001_NPZ a dyn:ModelGenArtifact ;\n"
+            '    dyn:hasFileName "BATCH_X_Model_001.npz"^^xsd:string .\n',
+            encoding="utf-8",
+        )
+        out = R.resolve_specimen_sim_inputs(ontology_manager, "DYNML-A356-0010")
+        assert out.mesh_model_uri == str(DYN.BATCH_X_Model_001)
+        assert out.mesh_file_uri == str(DYN.BATCH_X_Model_001_KFile)
+        assert R.mesh_file(out) == {str(DYN.BATCH_X_Model_001_KFile): digest_file(out.mesh_kfile)}
+
+    def test_a_mesh_its_record_does_not_describe(self, monkeypatch, tmp_path, ontology_manager):
+        self._setup(monkeypatch, tmp_path, with_specimen_model=False)
+        out = R.resolve_specimen_sim_inputs(ontology_manager, "DYNML-A356-0010")
+        assert out.mesh_model_uri is None and out.mesh_file_uri is None
+        assert R.mesh_file(out) == {}
+
 
 class TestMeshCandidates:
     """Mesh-variant enumeration for the panel + the runner's per-specimen plan."""

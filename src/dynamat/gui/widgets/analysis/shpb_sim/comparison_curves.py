@@ -65,6 +65,7 @@ Related Modules
 from __future__ import annotations
 
 import logging
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -78,6 +79,9 @@ _EXP_STRESS_COL = "true_stress_1w"
 #: Simulation CSV columns (x, y).
 _SIM_STRAIN_COL = "true_strain"
 _SIM_STRESS_COL = "true_stress"
+
+# A mesh model's local name ends with its number; its files' nodes add a suffix.
+_MODEL_NAME = re.compile(r"_Model_\d{3}$")
 
 #: Separator between the card part and the mesh part of a two-part label.
 _LABEL_SEP = " · "
@@ -206,7 +210,8 @@ def _sim_identities(run_dir) -> tuple[str | None, str | None]:
     One parse of the run's ``*_SimRun_*.ttl`` yields both ``prov:used``
     objects that matter for the legend:
 
-    - the **mesh model** (``_Model_`` in its local-name), whose display
+    - the **mesh model** (local-name ending ``_Model_NNN``; its k-file's
+      node, ``..._Model_NNN_KFile``, is used too and is not it), whose display
       form is its user-set ``rdfs:label`` live-looked-up from the
       model's ModelGen bundle in the same specimen folder, falling back
       to the URI local-name.  Reading the label from the model node
@@ -240,7 +245,7 @@ def _sim_identities(run_dir) -> tuple[str | None, str | None]:
     card_label: str | None = None
     for _, _, obj in g.triples((None, prov.used, None)):
         local = NamespaceManager.extract_local_name(str(obj))
-        if mesh_label is None and "_Model_" in local:
+        if mesh_label is None and _MODEL_NAME.search(local):
             # run_dir is .../{specimen}/{specimen}_SimRun_NNN; the model's
             # ModelGen bundle lives one level up alongside the SimRun folder.
             mesh_label = _model_label_from_bundle(run_dir.parent, obj) or local

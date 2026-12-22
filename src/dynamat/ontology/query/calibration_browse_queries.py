@@ -36,6 +36,8 @@ Ontology Terms
 - ``dyn:hasMethod`` — calibration method on the activity.
 - ``dyn:hasEnsembleSize`` — seed count on ensemble cards.
 - ``dyn:isActive`` — active-flag glyph in the Active column.
+- ``dyn:SHA256_ValueDigest`` — the checksum of the card's values, computed
+  from the card as parsed here (:mod:`dynamat.ontology.card_digest`).
 - ``dyn:hasSeed`` — seed integer on single-seed cards
   (informational; not surfaced in the table).
 - the resolved model's parameter predicates — JC
@@ -91,6 +93,7 @@ from rdflib import Graph, Literal, Namespace, URIRef
 from rdflib.namespace import RDF, RDFS
 
 from ...models.constitutive import ConstitutiveModel, get_model
+from ..card_digest import card_value_digest
 from ..core.namespace_manager import NamespaceManager
 from ..run_inputs import run_tests
 
@@ -524,6 +527,7 @@ def _parse_run(
         card_uri=str(card_uri),
         activity_uri=str(activity_uri) if activity_uri is not None else "",
         reference_strain_rate=reference_strain_rate,
+        card_digest=card_value_digest(card_graph, card_uri) or "",
     )
 
 

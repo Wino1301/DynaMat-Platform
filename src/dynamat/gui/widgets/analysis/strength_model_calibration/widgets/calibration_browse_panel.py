@@ -263,6 +263,11 @@ class CalibrationRunSummary:
         calibrated at, so the two travel together on the card and the
         FEA resolver reads the rate from here rather than re-parsing
         the card TTL (see the note on :mod:`...shpb.sim.resolver`).
+    card_digest : str
+        The checksum of the card's values as read here
+        (:func:`~dynamat.ontology.card_digest.card_value_digest`); a
+        simulation records it with the card, and a fork or continuation
+        with its parent card.  ``""`` when the card holds no value.
     """
 
     run_dir: Path
@@ -283,6 +288,7 @@ class CalibrationRunSummary:
     card_uri: str = ""
     activity_uri: str = ""
     reference_strain_rate: float | None = None
+    card_digest: str = ""
 
 
 class _ParameterTable(QWidget):

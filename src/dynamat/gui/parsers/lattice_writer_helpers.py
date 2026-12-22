@@ -964,6 +964,10 @@ class ModelGenFile:
         yet: the finalizers build the bundle against the slot paths and
         take the sizes from the staged files, because the files move
         only after the save gate passes. ``None`` stats ``path``.
+    digest
+        Optional ``dyn:hasChecksum`` (SHA-256 of the bytes), for a file
+        that is not at ``path`` yet, like ``size_bytes``. ``None`` hashes
+        ``path`` when it exists.
     """
 
     uri_suffix: str
@@ -972,6 +976,7 @@ class ModelGenFile:
     applies_to_phase: str | None = None
     mesh_stats: "MeshStats | None" = None
     size_bytes: int | None = None
+    digest: str | None = None
 
 
 def format_run_summary_lines(

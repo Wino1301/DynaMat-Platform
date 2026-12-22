@@ -56,6 +56,7 @@ from ._rdf import DYN, parse_ttl, qv_numeric
 from .resolver import (
     ResolvedSimInputs,
     list_specimen_mesh_candidates,
+    mesh_file,
     resolve_specimen_sim_inputs,
     source_file,
 )
@@ -736,6 +737,7 @@ def run_specimen_simulation(
     duration_s: float | None = None
 
     try:
+        mesh_files = mesh_file(resolved)
         _, deck_path = prepare_deck(
             resolved, run_dir, deck_config=cfg,
             deck_filename=f"{base}_Sim_{n:03d}.k",
@@ -796,7 +798,9 @@ def run_specimen_simulation(
         specimen_id=specimen_id,
         specimen_uri=resolved.specimen_uri,
         mesh_model_uri=resolved.mesh_model_uri,
+        mesh_files=mesh_files,
         jc_card_uri=resolved.jc_card_uri,
+        jc_card_digest=resolved.jc_card_digest,
         source_test_uri=resolved.source_test_uri,
         source_files=source_files,
         source_analysis_uri=source_analysis,

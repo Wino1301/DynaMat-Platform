@@ -22,7 +22,7 @@ curve-loading logic stay unit-testable without a `QApplication`.
 - `dyn:hasSpecimenBatchID` — groups specimens into the manufacturing batch the runner can scope to
 - `dyn:hasSimulation` — links a specimen to its completed `SimRun` bundles
 - `dyn:TrueStress` / `dyn:TrueStrain` — the stress-strain series overlaid in the comparison plot
-- `prov:used` — read from a `SimRun` bundle to label each simulated curve by the mesh model it solved
+- `prov:used` — read from a `SimRun` bundle to label each simulated curve by the mesh model it solved (the object whose local name ends `_Model_NNN`; the mesh's k-file node, also used, ends `_KFile`)
 
 ## Public API
 

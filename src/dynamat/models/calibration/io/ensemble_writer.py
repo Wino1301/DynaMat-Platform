@@ -82,6 +82,8 @@ from typing import Any
 from rdflib import OWL, RDF, XSD, Graph, Literal
 
 from dynamat.models.constitutive import JOHNSON_COOK
+from dynamat.ontology.card_digest import stamp_card_digest
+from dynamat.ontology.payload_checksum import write_derivation
 from dynamat.ontology.run_inputs import write_run_inputs
 from dynamat.ontology.value_roles import DETERMINED
 from .ttl_writer import JC_PARAM_MAP, CalibrationTTLWriter  # noqa: F401  (JC_PARAM_MAP re-exported)
@@ -135,6 +137,8 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
             - ``bounds_uris`` : list[str], optional — the bounds cards
               the members were trained on: one, or several when a merge
               accepted members with different cards.
+            - ``bounds_digests`` : dict[str, str], optional — each of
+              those cards -> the checksum of its values as read.
             - ``config`` : dict — calibration config form data.
               Threaded from the wizard's
               ``state.calibration_config_form_data``; required by
@@ -212,7 +216,9 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         )
 
         # Bounds — model-typed link, as on the members' own activities
-        self._write_bounds_links(g, activity_uri, model, data.get("bounds_uris") or ())
+        self._write_bounds_links(
+            g, activity_uri, model, data.get("bounds_uris") or (), data.get("bounds_digests"),
+        )
 
         # CalibrationConfig BNode (same structure as single-run)
         cfg = data.get("config", {})
@@ -288,6 +294,11 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
               ``prov:wasDerivedFrom <parent_card_uri>`` on the new
               ensemble card.  Mirrors the single-seed writer
               (commit ``964a30d``).
+            - ``parent_card_digest`` : str (optional) — the checksum of
+              the parent's values when it was read
+              (``prov:qualifiedDerivation``).
+
+        The card's own checksum (of its values) is stamped last.
 
         Returns
         -------
@@ -334,7 +345,8 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         # for fresh New runs.
         parent_card_uri = data.get("parent_card_uri")
         if parent_card_uri:
-            g.add((card_uri, PROV.wasDerivedFrom, self._uri(parent_card_uri)))
+            write_derivation(g, card_uri, str(self._uri(parent_card_uri)),
+                             data.get("parent_card_digest"))
 
         # prov:hadMember for each seed card
         for seed_card_uri in data.get("seed_card_uris", []):
@@ -408,6 +420,7 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
 
         # Canonical ``dyn:Entity`` metadata stamps (parent helper).
         self._write_entity_metadata(g, card_uri, data)
+        stamp_card_digest(g, card_uri)
 
         g.serialize(destination=str(path), format="turtle")
         logger.info("Wrote ensemble parameter card TTL: %s", path)

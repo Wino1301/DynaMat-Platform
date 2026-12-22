@@ -9,8 +9,9 @@ the ModelGen bundle pattern in :mod:`dynamat.gui.parsers.model_writer`.
 The bundle holds three node kinds:
 
 - ``dyn:SHPBSimulationActivity`` — the run record: ``prov:used`` the FEA
-  mesh ModelInstance + the JCParameterCard + the processed file the
-  incident velocity was read from (+ the SpecimenBatchID);
+  mesh model and its k-file + the JCParameterCard + the processed file the
+  incident velocity was read from (+ the SpecimenBatchID), the k-file,
+  the card and the processed file each with its checksum as read;
   ``prov:wasInformedBy`` the source SHPB test and the analysis that made
   that file; ``prov:generated`` the result; ``dyn:hasSoftwareModel`` / ``hasMaterialModel`` / solver
   settings / status / timestamps / provenance stamps;
@@ -68,8 +69,12 @@ Ontology Terms
   ``dyn:ActivityShape``).
 - ``prov:used`` / ``prov:generated`` / ``prov:wasInformedBy`` /
   ``prov:wasGeneratedBy`` / ``prov:startedAtTime`` / ``prov:endedAtTime``.
-- ``prov:qualifiedUsage`` with ``dyn:hasChecksum`` — that file as read
-  (:func:`~dynamat.ontology.run_inputs.write_run_inputs`).
+- ``prov:qualifiedUsage`` with ``dyn:hasChecksum`` — the processed file
+  and the mesh k-file as read (``dyn:SHA256_Checksum``,
+  :func:`~dynamat.ontology.run_inputs.write_run_inputs`,
+  :func:`~dynamat.ontology.payload_checksum.write_used_files`), and the
+  card's values as read (``dyn:SHA256_ValueDigest``,
+  :func:`~dynamat.ontology.payload_checksum.write_used_values`).
 - ``dyn:hasAnalysisFile`` / ``dyn:hasFilePath`` / ``dyn:hasFileFormat`` /
   ``dyn:hasFileName`` / ``dyn:hasFileSize`` — artifact records.
 - ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` / ``dyn:hasAppVersion``.
@@ -100,6 +105,7 @@ from rdflib.namespace import RDF
 
 from ...code_version import CodeState
 from ...ontology.kept_analyses import keep_run_inputs
+from ...ontology.payload_checksum import write_used_files, write_used_values
 from ...ontology.provenance import add_code_stamps
 from ...ontology.query.quantity_helpers import QUANTITY_VALUE_PATTERN
 from ...ontology.run_inputs import write_run_inputs
@@ -302,9 +308,16 @@ class SimRunRecord:
     specimen_uri : str
         Specimen individual URI — gains a ``dyn:hasSimulation`` link.
     mesh_model_uri : str
-        FEA mesh ``dyn:ModelInstance`` URI (``prov:used``).
+        FEA mesh model URI, of any ``dyn:SpecimenModel`` class
+        (``prov:used``).
+    mesh_files : dict of str to str
+        The mesh k-file's node -> its checksum as read (``prov:used`` +
+        ``prov:qualifiedUsage``); empty when the bundle does not describe it.
     jc_card_uri : str or None
         Calibrated ``dyn:JCParameterCard`` URI (``prov:used``).
+    jc_card_digest : str or None
+        The checksum of that card's values as read
+        (``prov:qualifiedUsage``, ``dyn:SHA256_ValueDigest``).
     source_test_uri : str or None
         Source SHPB test URI — incident-velocity origin
         (``prov:wasInformedBy``).
@@ -353,7 +366,9 @@ class SimRunRecord:
     specimen_id: str
     specimen_uri: str
     mesh_model_uri: str
+    mesh_files: dict[str, str] = field(default_factory=dict)
     jc_card_uri: str | None = None
+    jc_card_digest: str | None = None
     source_test_uri: str | None = None
     source_files: dict[str, str] = field(default_factory=dict)
     source_analysis_uri: str | None = None
@@ -457,11 +472,16 @@ def build_sim_run_graph(
         activity_ref, RDF.type,
         rdf_core.resolve_uri("dyn:SHPBSimulationActivity", ns),
     ))
-    # prov:used inputs (mesh required; card, batch and file when known),
+    # prov:used inputs (mesh required; its k-file, card, batch and file
+    # when known), each file and the card with its checksum as read;
     # prov:wasInformedBy the test and its analysis: activities, not inputs.
     add(activity_ref, "prov:used", record.mesh_model_uri)
+    write_used_files(graph, activity_ref, record.mesh_files)
     if record.jc_card_uri:
         add(activity_ref, "prov:used", record.jc_card_uri)
+        if record.jc_card_digest:
+            write_used_values(graph, activity_ref, {
+                str(rdf_core.resolve_uri(record.jc_card_uri, ns)): record.jc_card_digest})
     if record.batch_uri:
         add(activity_ref, "prov:used", record.batch_uri)
     write_run_inputs(

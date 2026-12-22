@@ -47,7 +47,13 @@ Writes:
   and the PINNHyperparameterConfig BNode (reproducibility); not on
   the activity (was a redundant third copy).
 - ``dyn:usedJCBounds`` / ``dyn:usedZABounds`` — the bounds card the run
-  searched in (:meth:`CalibrationTTLWriter._write_bounds_links`).
+  searched in (:meth:`CalibrationTTLWriter._write_bounds_links`), with a
+  ``prov:qualifiedUsage`` carrying the checksum of its values as read.
+- ``dyn:hasChecksum`` / ``dyn:hasChecksumAlgorithm``
+  ``dyn:SHA256_ValueDigest`` — on every card, the checksum of its values
+  (:func:`~dynamat.ontology.card_digest.stamp_card_digest`).
+- ``prov:wasDerivedFrom`` / ``prov:qualifiedDerivation`` — a forked or
+  continued card's parent, with the checksum of its values then.
 - ``dyn:hasCalibrationConfig`` /
   ``dyn:hasHyperparameterConfig`` / ``dyn:hasMeasurementCriterion``
   / ``dyn:hasAssessmentCriterion`` / ``dyn:hasMetric`` /
@@ -147,7 +153,7 @@ new entry in :data:`_SCHEMA_SPECS`; everything else stays put.
 
 import logging
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -161,6 +167,8 @@ from dynamat.gui.parsers.rdf_core import (
     create_quantity_value,
 )
 from dynamat.models.constitutive import JOHNSON_COOK, ConstitutiveModel
+from dynamat.ontology.card_digest import stamp_card_digest
+from dynamat.ontology.payload_checksum import write_derivation, write_used_values
 from dynamat.ontology.run_inputs import write_run_inputs
 from dynamat.ontology.provenance import add_code_stamps, running_code
 from dynamat.ontology.query.binding_helpers import bind_literal, bind_uri, finalize
@@ -382,6 +390,9 @@ class CalibrationTTLWriter:
               (``CalibrationDataset.used_analyses``).
             - ``card_uri`` : str — generated parameter card URI.
             - ``bounds_uri`` : str — bounds individual URI.
+            - ``bounds_digests`` : dict[str, str], optional — that card ->
+              the checksum of its values as the run read them
+              (:meth:`ParameterBounds.used`).
             - ``config`` : dict — calibration config (thresholds + weighting).
             - ``training_config`` : TrainingConfig — full hyperparameter
               dataclass (serialised via the ontology-driven schema
@@ -460,7 +471,9 @@ class CalibrationTTLWriter:
             g.add((activity_uri, PROV.wasInformedBy, self._uri(parent_activity_uri)))
 
         # Bounds — model-typed link (dyn:usedJCBounds / dyn:usedZABounds).
-        self._write_bounds_links(g, activity_uri, model, [data.get("bounds_uri")])
+        self._write_bounds_links(
+            g, activity_uri, model, [data.get("bounds_uri")], data.get("bounds_digests"),
+        )
 
         # CalibrationConfig as BNode
         cfg = data.get("config", {})
@@ -525,6 +538,12 @@ class CalibrationTTLWriter:
               emitted as ``dyn:usedSurfaceProfile``.  Empty/absent on
               fit cards and gate-unknown runs.
             - ``identifiability_flag_m`` : str.
+            - ``parent_card_uri`` : str, optional — the card a Fork or a
+              Continue Training started from (``prov:wasDerivedFrom``).
+            - ``parent_card_digest`` : str, optional — the checksum of its
+              values when it was read (``prov:qualifiedDerivation``).
+
+        The card's own checksum (of its values) is stamped last.
 
         Returns
         -------
@@ -565,10 +584,12 @@ class CalibrationTTLWriter:
 
         # PROV-O: wasDerivedFrom — populated by the wizard's launcher
         # Fork and Continue Training actions so the new card links back
-        # to the parent run's card.  Stays absent for fresh starts.
+        # to the parent run's card, with the checksum of its values then.
+        # Stays absent for fresh starts.
         parent_card_uri = data.get("parent_card_uri")
         if parent_card_uri:
-            g.add((card_uri, PROV.wasDerivedFrom, self._uri(parent_card_uri)))
+            write_derivation(g, card_uri, str(self._uri(parent_card_uri)),
+                             data.get("parent_card_digest"))
 
         # Fitted parameters as QuantityValue BNodes with uncertainty, keyed
         # by the resolved model's writer-side param_map.  Each QV also carries
@@ -643,6 +664,7 @@ class CalibrationTTLWriter:
 
         # Canonical metadata stamps (shared with ensemble writer).
         self._write_entity_metadata(g, card_uri, data)
+        stamp_card_digest(g, card_uri)
 
         g.serialize(destination=str(path), format="turtle")
         logger.info("Wrote parameter card TTL: %s", path)
@@ -1070,17 +1092,24 @@ class CalibrationTTLWriter:
         activity_uri: URIRef,
         model: "ConstitutiveModel",
         bounds_uris: Iterable[str | None],
+        digests: Mapping[str, str] | None = None,
     ) -> None:
         """Link *activity_uri* to each bounds card its parameters were searched in.
 
         The predicate is the model's (``dyn:usedJCBounds`` /
         ``dyn:usedZABounds``).  An empty entry (a run without a dataset)
         writes nothing.  Single runs have one card; an ensemble merged
-        over members with different cards has several.
+        over members with different cards has several.  A card in
+        *digests* (card URI -> the checksum of its values as read) also
+        gets a ``prov:qualifiedUsage`` with that checksum.
         """
+        digests = {str(self._uri(uri)): digest for uri, digest in (digests or {}).items()}
         for uri in bounds_uris:
             if uri:
-                graph.add((activity_uri, self._uri(model.bounds_link_prop), self._uri(uri)))
+                card = self._uri(uri)
+                graph.add((activity_uri, self._uri(model.bounds_link_prop), card))
+                if str(card) in digests:
+                    write_used_values(graph, activity_uri, {str(card): digests[str(card)]})
 
     def _write_applicability_condition(
         self,

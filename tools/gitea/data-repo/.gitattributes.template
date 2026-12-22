@@ -18,6 +18,12 @@ specimens/*/analyses/**/*.csv   filter=lfs diff=lfs merge=lfs -text
 # bit-reproducible, so they are kept rather than regenerated.
 *.pt        filter=lfs diff=lfs merge=lfs -text
 
+# The mesh of a model-generation bundle (one .k, up to 218 MB for a
+# lattice, and its voxel .npz), the one .gitignore lets through. A
+# simulation records the k-file's checksum, which is then its LFS object id.
+**/*_ModelGen_*/*_Model_[0-9][0-9][0-9].k     filter=lfs diff=lfs merge=lfs -text
+**/*_ModelGen_*/*_Model_[0-9][0-9][0-9].npz   filter=lfs diff=lfs merge=lfs -text
+
 # Calibration training logs -- per-epoch telemetry (epoch_metrics,
 # gradient_norms, network_health, per_layer_gradient_norms), 11-13 MB per run
 # and one more set with every run. At this size plain git bought no reviewable

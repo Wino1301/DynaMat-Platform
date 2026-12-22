@@ -127,7 +127,7 @@ _RUN_FACTS: dict[str, tuple[URIRef, ...]] = {
     ),
     "parameter_card.ttl": (
         URIRef(DYN_NAMESPACE_URI + "isActive"),
-        PROV.wasDerivedFrom, RDFS.comment, *_CREATION_STAMPS,
+        PROV.wasDerivedFrom, PROV.qualifiedDerivation, RDFS.comment, *_CREATION_STAMPS,
     ),
 }
 
@@ -1108,8 +1108,12 @@ def _build_activity_data(
     """
     dataset = state.dataset
     bounds_uri = ""
+    bounds_digests: dict[str, str] = {}
     if dataset is not None and hasattr(dataset, "jc_bounds"):
         bounds_uri = getattr(dataset.jc_bounds, "source_uri", "") or ""
+        # The checksum of the card's values as the dataset read them.
+        digest = getattr(dataset.jc_bounds, "value_digest", "")
+        bounds_digests = {bounds_uri: digest} if bounds_uri and digest else {}
 
     test_uris = []
     if dataset is not None:
@@ -1128,6 +1132,7 @@ def _build_activity_data(
         "analyses": dataset.used_analyses() if hasattr(dataset, "used_analyses") else {},
         "card_uri": f"dyn:{card_id}",
         "bounds_uri": bounds_uri,
+        "bounds_digests": bounds_digests,
         # Merge form-data + DQV measurement / assessment criteria so
         # the writer's ``_write_calibration_config`` finds every key
         # it expects on one dict.  See
@@ -1230,6 +1235,7 @@ def _build_card_data(
     # for fresh starts.
     if state.workflow_mode in ("fork", "continue") and state.parent_card_uri:
         card_data["parent_card_uri"] = state.parent_card_uri
+        card_data["parent_card_digest"] = state.parent_card_digest
     # Canonical ``dyn:Entity`` metadata stamps (writer emits when present).
     _attach_entity_metadata(card_data, created_by=created_by)
     return card_data

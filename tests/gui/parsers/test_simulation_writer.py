@@ -83,7 +83,9 @@ def _record(folder: Path, *, status="Completed", with_result=True) -> W.SimRunRe
         specimen_id="DYNML-A356-0001",
         specimen_uri="dyn:DYNML_A356_0001",
         mesh_model_uri="dyn:DYNML_A356_0001_Model_001",
+        mesh_files={str(DYN.DYNML_A356_0001_Model_001_KFile): "b" * 64},
         jc_card_uri="dyn:PINN_A356_001_CalibCard",
+        jc_card_digest="c" * 64,
         source_test_uri="dyn:DYNML_A356_0001_SHPBTest",
         source_files={str(DYN.DYNML_A356_0001_SHPBTest_processed_parquet_aaaaaaaa): "a" * 64},
         source_analysis_uri=str(DYN.DYNML_A356_0001_SHPBTest_Analysis_20261219T101500),
@@ -127,7 +129,9 @@ class TestBuildSimRunGraph:
         assert statuses[0].datatype is None
 
     def test_inputs_are_used_activities_inform(self, ontology_manager, tmp_path):
-        from dynamat.ontology.payload_checksum import read_used_files
+        from dynamat.ontology.payload_checksum import (
+            read_used_files, read_used_inputs, read_used_values,
+        )
 
         rec = _record(tmp_path / "f")
         g = W.build_sim_run_graph(
@@ -138,11 +142,34 @@ class TestBuildSimRunGraph:
         )
         act = next(g.subjects(RDF.type, DYN.SHPBSimulationActivity))
         assert set(g.objects(act, PROV.used)) == {
-            DYN.DYNML_A356_0001_Model_001, DYN.PINN_A356_001_CalibCard, DYN.BATCH_A356,
+            DYN.DYNML_A356_0001_Model_001, DYN.DYNML_A356_0001_Model_001_KFile,
+            DYN.PINN_A356_001_CalibCard, DYN.BATCH_A356,
             DYN.DYNML_A356_0001_SHPBTest_processed_parquet_aaaaaaaa}
         assert set(g.objects(act, PROV.wasInformedBy)) == {
             DYN.DYNML_A356_0001_SHPBTest, DYN.DYNML_A356_0001_SHPBTest_Analysis_20261219T101500}
+        # The mesh's k-file and the card are recorded with their checksums
+        # (2026-12-22); the test files alone are the run's test files.
         assert read_used_files(g, act) == rec.source_files
+        assert read_used_inputs(g, act) == {**rec.source_files, **rec.mesh_files}
+        assert read_used_values(g, act) == {str(DYN.PINN_A356_001_CalibCard): "c" * 64}
+
+    def test_a_run_without_mesh_file_or_card_checksum(self, ontology_manager, tmp_path):
+        """A mesh its record does not describe, a card read without its checksum."""
+        from dataclasses import replace
+
+        from dynamat.ontology.payload_checksum import read_used_inputs, read_used_values
+
+        rec = replace(_record(tmp_path / "f"), mesh_files={}, jc_card_digest=None)
+        g = W.build_sim_run_graph(
+            ontology_manager, rec,
+            activity_local="DYNML-A356-0001_SimRun_001",
+            result_local="DYNML-A356-0001_SimResult_001",
+            activity_folder=tmp_path / "f",
+        )
+        act = next(g.subjects(RDF.type, DYN.SHPBSimulationActivity))
+        assert (act, PROV.used, DYN.PINN_A356_001_CalibCard) in g
+        assert read_used_values(g, act) == {}
+        assert read_used_inputs(g, act) == rec.source_files
 
     def test_invalid_status_raises(self, ontology_manager, tmp_path):
         rec = _record(tmp_path / "f", status="Bogus")

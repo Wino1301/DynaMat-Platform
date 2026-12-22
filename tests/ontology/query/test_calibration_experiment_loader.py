@@ -1346,6 +1346,12 @@ class TestExtractZABoundsFromFCCCard:
         assert bounds is not None
         assert bounds.names() == ("C1", "C2", "C3", "C4", "C5", "m")
         assert bounds.source_uri == _DYN + "FCCMetalZABounds"
+        # The checksum of the card's values in the graph they were read from.
+        from dynamat.ontology.card_digest import card_value_digest
+
+        assert bounds.value_digest == card_value_digest(
+            real_loader.sparql.graph, _DYN + "FCCMetalZABounds")
+        assert len(bounds.value_digest) == 64
         # Spot-check corridors from za_calibration_individuals.ttl.
         assert bounds["C1"] == (1.0, 1500.0)
         assert bounds["C3"] == (0.0001, 0.02)

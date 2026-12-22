@@ -54,6 +54,10 @@ Ontology Terms
   ``dyn:hasJCHardeningExponent`` / ``dyn:hasStrainRateCoefficient`` — JC
   parameter QV BNodes (A / B / n / C); A and n are gray-zone subproperties.
 - ``dyn:hasReferenceStrainRate`` — JC reference strain rate QV BNode.
+- ``dyn:SpecimenModel`` — a mesh bundle's model is typed with one of its
+  subclasses (per-specimen ``dyn:ModelInstance``, batch
+  ``dyn:MonolithicManufacturingInstance`` / ``LatticeManufacturingInstance``).
+- ``dyn:hasFileName`` — names the k-file's node in the bundle's record.
 - ``dyn:hasDensity`` / ``dyn:hasElasticModulus`` /
   ``dyn:hasPoissonsRatio`` — material QV BNodes.
 - ``qudt:numericValue`` — scalar extraction from each QV BNode.
@@ -65,6 +69,7 @@ Public API
 - :func:`resolve_material_card_spec`
 - :func:`deck_binding`
 - :func:`list_batch_mesh_candidates`, :func:`list_specimen_mesh_candidates`
+- :func:`source_file`, :func:`mesh_file`
 """
 from __future__ import annotations
 
@@ -74,6 +79,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, TypedDict
 
 from rdflib import URIRef
+from rdflib.namespace import RDF, RDFS
 
 from dynamat.models.constitutive import get_model
 from .material_cards import MODEL_SIMPLIFIED_JC, MaterialCardSpec
@@ -128,10 +134,17 @@ class ResolvedSimInputs:
         the specimen's ``dyn:hasSpecimenBatchID``), or ``None`` when no
         mesh was found.
     mesh_model_uri : str or None
-        The ``dyn:ModelInstance`` URI of the chosen mesh bundle
-        (``prov:used`` on the simulation activity).
+        The mesh model of the chosen bundle, of any ``dyn:SpecimenModel``
+        class (``prov:used`` on the simulation activity).
+    mesh_file_uri : str or None
+        The node of ``mesh_kfile`` in the bundle's record; the run records
+        the file it read under it (:func:`mesh_file`).  ``None`` when the
+        record does not describe the file.
     jc_card_uri : str or None
         The active ``dyn:JCParameterCard`` URI (``prov:used``).
+    jc_card_digest : str or None
+        The checksum of that card's values, as read with them
+        (:func:`~dynamat.ontology.card_digest.card_value_digest`).
     card_run_name : str or None
         Run folder name of the active card (e.g. ``PINN_SS316_003``).
         Display-only — the batch runner names the calibration a specimen
@@ -161,7 +174,9 @@ class ResolvedSimInputs:
     mesh_npz: Path | None = None
     mesh_source: str | None = None
     mesh_model_uri: str | None = None
+    mesh_file_uri: str | None = None
     jc_card_uri: str | None = None
+    jc_card_digest: str | None = None
     card_run_name: str | None = None
     source_test_uri: str | None = None
     mesh_has_boundary_sets: bool = False
@@ -186,8 +201,9 @@ class MeshCandidate:
     bundle : pathlib.Path
         The ``*_ModelGen_NNN`` bundle directory.
     model_uri : str or None
-        The ``dyn:ModelInstance`` URI inside the bundle (``prov:used`` on the
-        run; lets provenance distinguish batch vs specimen origin later).
+        The mesh model inside the bundle, of any ``dyn:SpecimenModel`` class
+        (``prov:used`` on the run; lets provenance distinguish batch vs
+        specimen origin later).
     source : str
         ``"batch"`` (shared batch-level variant) or ``"specimen"``
         (per-specimen override).
@@ -255,17 +271,33 @@ def _read_specimen_material(
     return SpecimenMaterial(specimen_uri, material_uri, name)
 
 
-def _subject_of_type(ttl: Path, type_uri: URIRef) -> str | None:
-    """First URIRef subject of *type_uri* in a TTL file, or None."""
-    from rdflib.namespace import RDF
+def _mesh_nodes(
+    om: "OntologyManager", bundle_ttl: Path | None, kfile: Path | None,
+) -> tuple[str | None, str | None]:
+    """
+    Name the mesh model a ModelGen bundle's record describes, and its k-file's node.
 
-    g = parse_ttl(ttl)
+    The model is the subject typed with any ``dyn:SpecimenModel`` class the
+    ontology defines: a specimen's ``dyn:ModelInstance`` and a batch's
+    manufacturing instance alike.  (Until 2026-12-22 only
+    ``dyn:ModelInstance`` was matched, so a simulation on a batch mesh
+    recorded no mesh.)  The k-file's node is the subject whose
+    ``dyn:hasFileName`` is the k-file's name.
+
+    Returns
+    -------
+    model_uri, kfile_uri : str or None
+        Either is ``None`` when the record is absent or does not say.
+    """
+    g = parse_ttl(bundle_ttl) if bundle_ttl is not None else None
     if g is None:
-        return None
-    for s in g.subjects(RDF.type, type_uri):
-        if isinstance(s, URIRef):
-            return str(s)
-    return None
+        return None, None
+    classes = set(om.graph.transitive_subjects(RDFS.subClassOf, DYN.SpecimenModel))
+    models = sorted(str(s) for s, cls in g.subject_objects(RDF.type)
+                    if cls in classes and isinstance(s, URIRef))
+    kfiles = sorted(str(s) for s, name in g.subject_objects(DYN.hasFileName)
+                    if kfile is not None and str(name) == kfile.name and isinstance(s, URIRef))
+    return (models[0] if models else None), (kfiles[0] if kfiles else None)
 
 
 def _source_test_uri(specimen_dir: Path) -> str | None:
@@ -322,17 +354,38 @@ def source_file(resolved: "ResolvedSimInputs") -> tuple[dict[str, str], str | No
     return files, str(analysis) if analysis is not None else None
 
 
+def mesh_file(resolved: "ResolvedSimInputs") -> dict[str, str]:
+    """
+    Name the mesh file a run reads, with its checksum.
+
+    Call it as the deck is built, like :func:`source_file`: the mesh can
+    be generated again in place.
+
+    Returns
+    -------
+    dict of str to str
+        The k-file's node -> its checksum; empty without a k-file or when
+        the bundle's record does not describe it.
+    """
+    if resolved.mesh_kfile is None or resolved.mesh_file_uri is None:
+        return {}
+    return {resolved.mesh_file_uri: digest_file(resolved.mesh_kfile)}
+
+
 class CardProvenance(TypedDict, total=False):
     """Out-param sink for :func:`resolve_material_card_spec` provenance.
 
     ``card_uri`` is the active calibration card's URI, surfaced for the
-    simulation activity's ``prov:used`` link. ``run_name`` is that card's
-    run folder name, shown in the batch runner's Card column so the table
-    names *which* calibration a specimen will be solved with rather than
-    just reporting that one exists. Both absent when no active card.
+    simulation activity's ``prov:used`` link, and ``card_digest`` the
+    checksum of its values as they were read for the deck. ``run_name`` is
+    that card's run folder name, shown in the batch runner's Card column so
+    the table names *which* calibration a specimen will be solved with
+    rather than just reporting that one exists. All absent when no active
+    card.
     """
 
     card_uri: str
+    card_digest: str
     run_name: str
 
 
@@ -457,6 +510,8 @@ def resolve_material_card_spec(
     if provenance is not None:
         if getattr(run, "card_uri", None):
             provenance["card_uri"] = run.card_uri
+        if getattr(run, "card_digest", None):
+            provenance["card_digest"] = run.card_digest
         if getattr(run, "run_name", None):
             provenance["run_name"] = run.run_name
 
@@ -586,7 +641,7 @@ def _specimen_batch_dir(om: "OntologyManager", specimen_dir: Path) -> Path | Non
     return batch_dir if batch_dir.exists() else None
 
 
-def _mesh_candidate(bundle: Path, source: str) -> MeshCandidate:
+def _mesh_candidate(om: "OntologyManager", bundle: Path, source: str) -> MeshCandidate:
     """Build a :class:`MeshCandidate` from a ModelGen bundle directory."""
     kfile = next(bundle.glob("*_Model_*.k"), None)
     has_sets = False
@@ -595,10 +650,7 @@ def _mesh_candidate(bundle: Path, source: str) -> MeshCandidate:
             has_sets = _BOUNDARY_SET_MARKER in kfile.read_text(errors="ignore")
         except OSError as exc:
             logger.warning("Could not read mesh k-file %s: %s", kfile, exc)
-    model_uri = None
-    bundle_ttl = next(bundle.glob("*_ModelGen_*.ttl"), None)
-    if bundle_ttl is not None:
-        model_uri = _subject_of_type(bundle_ttl, DYN.ModelInstance)
+    model_uri, _ = _mesh_nodes(om, next(bundle.glob("*_ModelGen_*.ttl"), None), kfile)
     label = kfile.stem if kfile is not None else bundle.name
     return MeshCandidate(
         bundle=bundle, model_uri=model_uri, source=source,
@@ -640,7 +692,7 @@ def list_batch_mesh_candidates(
     if not batch_dir.exists():
         return []
     return [
-        _mesh_candidate(b, "batch")
+        _mesh_candidate(om, b, "batch")
         for b in sorted(batch_dir.glob("*_ModelGen_*")) if b.is_dir()
     ]
 
@@ -676,12 +728,12 @@ def list_specimen_mesh_candidates(
     batch_dir = _specimen_batch_dir(om, specimen_dir)
     if batch_dir is not None:
         candidates += [
-            _mesh_candidate(b, "batch")
+            _mesh_candidate(om, b, "batch")
             for b in sorted(batch_dir.glob("*_ModelGen_*")) if b.is_dir()
         ]
     if specimen_dir.exists():
         candidates += [
-            _mesh_candidate(b, "specimen")
+            _mesh_candidate(om, b, "specimen")
             for b in sorted(specimen_dir.glob("*_ModelGen_*")) if b.is_dir()
         ]
     return candidates
@@ -751,6 +803,7 @@ def resolve_specimen_sim_inputs(
     mesh_kfile: Path | None = None
     mesh_npz: Path | None = None
     mesh_model_uri: str | None = None
+    mesh_file_uri: str | None = None
     mesh_source: str | None = None
     has_sets = False
     bundle: Path | None = None
@@ -783,9 +836,9 @@ def resolve_specimen_sim_inputs(
     else:
         mesh_kfile = next(bundle.glob("*_Model_*.k"), None)
         mesh_npz = next(bundle.glob("*.npz"), None)
-        bundle_ttl = next(bundle.glob("*_ModelGen_*.ttl"), None)
-        if bundle_ttl is not None:
-            mesh_model_uri = _subject_of_type(bundle_ttl, DYN.ModelInstance)
+        mesh_model_uri, mesh_file_uri = _mesh_nodes(
+            om, next(bundle.glob("*_ModelGen_*.ttl"), None), mesh_kfile,
+        )
         if mesh_kfile is None:
             issues.append(f"Mesh bundle {bundle.name} has no *_Model_*.k file")
         else:
@@ -843,7 +896,9 @@ def resolve_specimen_sim_inputs(
         mesh_npz=mesh_npz,
         mesh_source=mesh_source,
         mesh_model_uri=mesh_model_uri,
+        mesh_file_uri=mesh_file_uri,
         jc_card_uri=card_provenance.get("card_uri"),
+        jc_card_digest=card_provenance.get("card_digest"),
         card_run_name=card_provenance.get("run_name"),
         source_test_uri=source_test_uri,
         mesh_has_boundary_sets=has_sets,

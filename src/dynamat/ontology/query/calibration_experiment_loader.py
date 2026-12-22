@@ -104,6 +104,7 @@ from rdflib import Graph, URIRef
 from rdflib.namespace import PROV
 
 from dynamat.config import config
+from ..card_digest import card_value_digest
 from .binding_helpers import bind_uri, finalize
 from .quantity_helpers import extract_numeric_value
 from dynamat.ontology.payload_checksum import (
@@ -2575,7 +2576,11 @@ class CalibrationExperimentLoader:
                 return None
             param_bounds[param_name] = (lower, upper)
 
-        return ParameterBounds(bounds=param_bounds, source_uri=bounds_uri)
+        return ParameterBounds(
+            bounds=param_bounds, source_uri=bounds_uri,
+            # The same graph the corridor was just read from.
+            value_digest=card_value_digest(self.sparql.graph, bounds_uri) or "",
+        )
 
     def _material_slugs(
         self, material_uri: str, material_name: str | None,
@@ -2627,6 +2632,7 @@ class CalibrationExperimentLoader:
         self._folder_cards[card.card_uri] = card
         return ParameterBounds(
             bounds=corridor, source_uri=card.card_uri, level=2,
+            value_digest=card.value_digest,
         )
 
     def _resolve_folder_card(

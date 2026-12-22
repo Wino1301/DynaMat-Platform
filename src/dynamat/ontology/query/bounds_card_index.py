@@ -60,6 +60,8 @@ from pathlib import Path
 
 from rdflib import RDF, Graph, URIRef
 
+from ..card_digest import card_value_digest
+
 logger = logging.getLogger(__name__)
 
 _DYN = "https://dynamat.utep.edu/ontology#"
@@ -113,6 +115,9 @@ class BoundsCardSummary:
         ``param -> source`` (e.g. ``{"m": "carried_over"}``).
     generated_by : str or None
         The producing ``dyn:BoundsDerivationActivity`` URI.
+    value_digest : str
+        The checksum of the card's values as parsed here
+        (:func:`~dynamat.ontology.card_digest.card_value_digest`).
     """
 
     card_uri: str
@@ -127,6 +132,7 @@ class BoundsCardSummary:
     is_deprecated: bool = False
     provenance_flags: dict = field(default_factory=dict)
     generated_by: str | None = None
+    value_digest: str = ""
 
     @property
     def is_live(self) -> bool:
@@ -259,6 +265,7 @@ def _parse_card_file(ttl_path: Path) -> BoundsCardSummary | None:
         ),
         provenance_flags=flags,
         generated_by=str(generated_by) if generated_by is not None else None,
+        value_digest=card_value_digest(g, card_uri) or "",
     )
 
 

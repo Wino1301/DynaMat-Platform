@@ -710,6 +710,18 @@ class TestBuildActivityData:
             method_label="PINN", timestamp="ts", output_dir=tmp_path,
         )
         assert data["bounds_uri"] == "dyn:Level2Bounds"
+        # A corridor without a checksum (a stand-in, or a card read before
+        # they were recorded) records the link alone.
+        assert data["bounds_digests"] == {}
+
+    def test_bounds_checksum_as_read(self, tmp_path):
+        state = self._state()
+        state.dataset.jc_bounds.value_digest = "c3" * 32
+        data = cw._build_activity_data(
+            created_by=_CREATOR, state=state, activity_id="A", card_id="C",
+            method_label="PINN", timestamp="ts", output_dir=tmp_path,
+        )
+        assert data["bounds_digests"] == {"dyn:Level2Bounds": "c3" * 32}
 
     def test_no_dataset_zero_bounds_and_tests(self, tmp_path):
         s = CalibrationState(
@@ -724,6 +736,7 @@ class TestBuildActivityData:
         )
         assert data["test_uris"] == []
         assert data["bounds_uri"] == ""
+        assert data["bounds_digests"] == {}
 
 
 # ============================================================================
@@ -780,6 +793,22 @@ class TestBuildJsonDataTestsBlock:
 # ============================================================================
 
 class TestBuildCardData:
+
+    @pytest.mark.parametrize("mode, parent", [
+        ("fork", {"parent_card_uri": "dyn:P_Card", "parent_card_digest": "d4" * 32}),
+        ("continue", {"parent_card_uri": "dyn:P_Card", "parent_card_digest": "d4" * 32}),
+        ("new", {}),
+    ])
+    def test_parent_card_and_its_checksum(self, mode, parent):
+        s = CalibrationState(
+            material_uri=DYN_NS + "SS316", method_uri=METHOD_PINN,
+            training_result=SimpleNamespace(jc_params={"A": 350.0}),
+            workflow_mode=mode, parent_card_uri="dyn:P_Card", parent_card_digest="d4" * 32,
+        )
+        data = cw._build_card_data(
+            created_by=_CREATOR, state=s, activity_id="Act_X", card_id="Card_X",
+        )
+        assert {k: data[k] for k in ("parent_card_uri", "parent_card_digest") if k in data} == parent
 
     def test_documented_keys_present(self):
         s = CalibrationState(
@@ -1818,6 +1847,31 @@ class TestBuildJsonDataUncertaintyAudit:
 # ============================================================================
 # A stored ensemble that is written again without computing
 # ============================================================================
+
+class TestRunFactsKeepTheParent:
+    """A run written again in place keeps its parent card as it was read then."""
+
+    def test_derivation_and_its_checksum_come_back(self, tmp_path, ontology_manager):
+        from rdflib import Graph, URIRef
+
+        from dynamat.models.calibration.io.ttl_writer import CalibrationTTLWriter
+        from dynamat.ontology.payload_checksum import read_derivations
+
+        writer = CalibrationTTLWriter(ontology_manager)
+        card = {"created_by": _CREATOR, "card_id": "R_CalibCard", "material_uri": "dyn:SS316",
+                "jc_params": {"A": 300.0, "B": 900.0, "n": 0.5, "C": 0.02, "m": 1.0}}
+        path = tmp_path / "R_parameter_card.ttl"
+        writer.write_parameter_card(
+            {**card, "parent_card_uri": "dyn:P_CalibCard", "parent_card_digest": "e1" * 32}, path)
+        with cw._run_facts_kept(tmp_path, "R_"):
+            # The rewrite knows of no parent, or of the parent as it is today.
+            writer.write_parameter_card(
+                {**card, "parent_card_uri": "dyn:P_CalibCard", "parent_card_digest": "e2" * 32},
+                path)
+        g = Graph().parse(path, format="turtle")
+        assert read_derivations(g, URIRef(DYN_NS + "R_CalibCard")) == {
+            DYN_NS + "P_CalibCard": "e1" * 32}
+
 
 class TestEnsembleRebuildKeepsTheRun:
     """A rebuild trains nothing: only the modification stamps change.

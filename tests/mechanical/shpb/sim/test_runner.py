@@ -283,7 +283,8 @@ class TestRunOperatorAndVersion:
             specimen_dir=tmp_path / "DYNML-X-0001",
             specimen_uri="dyn:DYNML_X_0001",
             mesh_model_uri="dyn:DYNML_X_0001_Model_001",
-            jc_card_uri=None, source_test_uri=None, processed_csv=None,
+            mesh_kfile=None, mesh_file_uri=None,
+            jc_card_uri=None, jc_card_digest=None, source_test_uri=None, processed_csv=None,
         )
         resolved.specimen_dir.mkdir()
         monkeypatch.setattr(

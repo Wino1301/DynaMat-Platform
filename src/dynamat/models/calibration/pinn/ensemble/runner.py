@@ -121,7 +121,7 @@ import logging
 import secrets
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -709,6 +709,10 @@ class EnsembleRunner:
         dataset's card, which the runner's own seeds are trained on; a
         merge passes the cards its members recorded, since they may
         differ from the dataset's.
+    bounds_digests : mapping of str to str or None, default None
+        With ``bounds_uris``: the checksum of each card's values that its
+        members recorded (a card missing here is named without one).
+        Ignored without ``bounds_uris``: the dataset's card carries its own.
 
     Raises
     ------
@@ -731,6 +735,7 @@ class EnsembleRunner:
         created_by: str | None = None,
         run_name: str | None = None,
         bounds_uris: Sequence[str] | None = None,
+        bounds_digests: Mapping[str, str] | None = None,
     ) -> None:
         # Required, and checked before anything else (the output folder
         # is created below) so a run fails before any training or
@@ -790,6 +795,7 @@ class EnsembleRunner:
         # __init__.
         self.created_by = created_by
         self.bounds_uris = None if bounds_uris is None else list(bounds_uris)
+        self.bounds_digests = dict(bounds_digests or {})
 
         # Material name for IDs
         self._mat_name = dataset.material_name.replace(" ", "").replace("-", "")
@@ -1014,6 +1020,7 @@ class EnsembleRunner:
             "analyses": self.dataset.used_analyses() if hasattr(self.dataset, "used_analyses") else {},
             "card_uri": f"dyn:{card_id}",
             "bounds_uri": self._dataset_bounds_uri(),
+            "bounds_digests": self._dataset_bounds_digests(),
             # CalibrationConfig + HyperparameterConfig BNodes —
             # required by JCCalibrationActivityShape (minCount 1 each).
             # Mirrors the single-seed path in calibration_writer.py.
@@ -1376,6 +1383,8 @@ class EnsembleRunner:
             "model": getattr(self.dataset, "model", None),
             "bounds_uris": (self.bounds_uris if self.bounds_uris is not None
                             else [self._dataset_bounds_uri()]),
+            "bounds_digests": (self.bounds_digests if self.bounds_uris is not None
+                               else self._dataset_bounds_digests()),
             "material_uri": self.dataset.material_uri,
             "test_uris": [t.test_uri for t in self.dataset.tests],
             "used_files": self.dataset.used_files() if hasattr(self.dataset, "used_files") else {},
@@ -1460,6 +1469,12 @@ class EnsembleRunner:
     def _dataset_bounds_uri(self) -> str:
         """URI of the bounds card the dataset's corridor was read from; ``""`` when it names none."""
         return getattr(getattr(self.dataset, "jc_bounds", None), "source_uri", "") or ""
+
+    def _dataset_bounds_digests(self) -> dict[str, str]:
+        """That card -> the checksum of its values as the dataset read them; empty when unknown."""
+        bounds = getattr(self.dataset, "jc_bounds", None)
+        uri, digest = self._dataset_bounds_uri(), getattr(bounds, "value_digest", "")
+        return {uri: digest} if uri and digest else {}
 
     def _attach_entity_metadata(
         self,

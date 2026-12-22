@@ -629,7 +629,9 @@ def _read_stored_card(ttl_path: Path) -> dict[str, Any]:
     - ``is_active`` -- ``dyn:isActive``: a merged ensemble's members are
       exported single-seed runs, one of which may be its material's
       active card;
-    - ``parent_card_uri`` -- ``prov:wasDerivedFrom``, a Fork's lineage.
+    - ``parent_card_uri`` -- ``prov:wasDerivedFrom``, a Fork's lineage,
+      and ``parent_card_digest`` -- the checksum of the parent's values
+      then (``prov:qualifiedDerivation``), when the card recorded it.
 
     Also ``mat224_tables``: the local names of the card's
     ``dyn:hasMAT224Table`` links, which the rewrite reports and does not
@@ -652,6 +654,8 @@ def _read_stored_card(ttl_path: Path) -> dict[str, Any]:
     """
     from rdflib import Graph, URIRef
     from rdflib.namespace import PROV
+
+    from dynamat.ontology.payload_checksum import read_derivations
 
     dyn = "https://dynamat.utep.edu/ontology#"
 
@@ -682,6 +686,9 @@ def _read_stored_card(ttl_path: Path) -> dict[str, Any]:
     parent = g.value(subject, PROV.wasDerivedFrom)
     if parent is not None:
         out["parent_card_uri"] = short(parent)
+        digest = read_derivations(g, subject).get(str(parent))
+        if digest is not None:
+            out["parent_card_digest"] = digest
     tables = sorted(short(t) for t in g.objects(subject, URIRef(dyn + "hasMAT224Table")))
     if tables:
         out["mat224_tables"] = tables
@@ -836,6 +843,7 @@ def rewrite_seed_cards(
                     # (Notes); a fresh seed card is inactive.
                     "is_active": stored.get("is_active", False),
                     "parent_card_uri": stored.get("parent_card_uri"),
+                    "parent_card_digest": stored.get("parent_card_digest"),
                     "model": model,
                     "jc_params": snapshot.jc_params,
                     "standard_errors": uncertainty.get("standard_errors") or {},

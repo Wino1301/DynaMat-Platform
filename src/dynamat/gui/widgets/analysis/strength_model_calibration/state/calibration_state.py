@@ -291,7 +291,9 @@ class CalibrationState:
     # ``parent_card_uri`` and ``parent_activity_uri`` are the URIs of
     # the parent run's parameter card and calibration activity,
     # populated from the selected ``CalibrationRunSummary`` at
-    # action-click time.  Both stay ``None`` for the ``"new"`` mode.
+    # action-click time, and ``parent_card_digest`` the checksum of
+    # that card's values as read then (``prov:qualifiedDerivation`` on
+    # the new card).  All stay ``None`` for the ``"new"`` mode.
     #
     # Allowed ``workflow_mode`` values:
     # - ``"new"`` — fresh calibration (default, also the New action's
@@ -304,6 +306,7 @@ class CalibrationState:
     #   on the new activity.
     workflow_mode: str = "new"
     parent_card_uri: str | None = None
+    parent_card_digest: str | None = None
     parent_activity_uri: str | None = None
     # Absolute path to the parent run's final checkpoint
     # (``checkpoint_final.pt``).  Populated by the Continue Training

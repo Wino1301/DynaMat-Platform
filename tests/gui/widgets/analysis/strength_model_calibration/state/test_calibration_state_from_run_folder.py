@@ -438,6 +438,74 @@ class TestSingleSeedHappyPath:
         assert state.training_result is not None
         assert "1 of 2 input files changed since the saved run: DYNML_A356_0002" in caplog.text
 
+    def test_cards_compared_with_the_recorded(
+        self, single_seed_run_folder, fake_ontology_manager, caplog,
+    ):
+        """The bounds cards it searched in and the card it started from, as they are now.
+
+        A derivation folder's card is found beside the run's material folder,
+        a catalog card in the ontology graph, the parent in its run folder.
+        """
+        from dynamat.ontology.card_digest import card_value_digest
+        from dynamat.ontology.payload_checksum import write_derivation, write_used_values
+
+        run_dir = single_seed_run_folder
+        material_root = run_dir.parent.parent
+        folder_card, catalog_card = f"{DYN_NS}A356_JCBounds_001", f"{DYN_NS}MetalJCBounds"
+        parent = f"{DYN_NS}PINN_A356_000_CalibCard"
+
+        def bounds_card(upper):
+            path = material_root / "bounds" / "JCBOUNDS_A356_001" / "A356_JCBounds_001_bounds_card.ttl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+                "@prefix qudt: <http://qudt.org/schema/qudt/> .\n"
+                "dyn:A356_JCBounds_001 a dyn:JCParameterBounds ;\n"
+                "    dyn:hasJCYieldStrength [ a dyn:BoundsQuantityValue ;\n"
+                f"        qudt:lowerBound 1e+02 ; qudt:upperBound {upper} ] ;\n"
+                "    dyn:hasTargetMaterial dyn:A356 .\n", encoding="utf-8")
+            return Graph().parse(path, format="turtle")
+
+        catalog = fake_ontology_manager.graph
+        qv = BNode()
+        catalog.add((URIRef(catalog_card), URIRef(DYN_NS + "hasJCYieldStrength"), qv))
+        catalog.add((qv, URIRef(QUDT + "lowerBound"), Literal(50.0)))
+        catalog.add((qv, URIRef(QUDT + "upperBound"), Literal(900.0)))
+        parent_dir = material_root / "single_seed" / "PINN_A356_000"
+        parent_dir.mkdir()
+        parent_path = parent_dir / "PINN_A356_000_parameter_card.ttl"
+        _build_single_seed_card_ttl(parent_path, run_name="PINN_A356_000",
+                                    material_uri=f"{DYN_NS}A356")
+
+        read = {
+            folder_card: card_value_digest(bounds_card(5e+02), folder_card),
+            catalog_card: card_value_digest(catalog, catalog_card),
+            parent: card_value_digest(Graph().parse(parent_path, format="turtle"), parent),
+        }
+        activity = run_dir / "PINN_A356_001_calibration_activity.ttl"
+        graph = Graph().parse(activity, format="turtle")
+        write_used_values(graph, URIRef(f"{DYN_NS}PINN_A356_001_CalibActivity"),
+                          {uri: read[uri] for uri in (folder_card, catalog_card)})
+        graph.serialize(destination=str(activity), format="turtle")
+        card = run_dir / "PINN_A356_001_parameter_card.ttl"
+        graph = Graph().parse(card, format="turtle")
+        write_derivation(graph, URIRef(f"{DYN_NS}PINN_A356_001_CalibCard"), parent, read[parent])
+        graph.serialize(destination=str(card), format="turtle")
+
+        check = CalibrationState.from_run_folder(run_dir, fake_ontology_manager).input_check
+        assert (check.cards, check.cards_changed, check.cards_missing) == (3, (), ())
+        assert check.summary().endswith("its 3 cards hold the values it read")
+        assert "cards" not in caplog.text
+
+        bounds_card(6e+02)        # a corridor edited since the run
+        parent_path.unlink()      # the parent run deleted
+        check = CalibrationState.from_run_folder(run_dir, fake_ontology_manager).input_check
+        assert check.cards_changed == (folder_card,)
+        assert check.cards_missing == (parent,)
+        assert not check.ok
+        assert ("1 of 3 cards hold other values than the saved run read: A356_JCBounds_001; "
+                "1 of 3 cards not found now: PINN_A356_000_CalibCard") in caplog.text
+
     def test_not_ensemble(self, single_seed_run_folder, fake_ontology_manager):
         state = CalibrationState.from_run_folder(
             single_seed_run_folder, fake_ontology_manager,

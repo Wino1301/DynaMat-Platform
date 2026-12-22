@@ -321,6 +321,45 @@ class TestInputFileVersions:
         assert any("1 of 1 input files changed" in w for w in verdict.warnings) is warned
 
 
+class TestRecordedBoundsChecksum:
+    """``read_run_identity`` reads the bounds card checksum a run recorded."""
+
+    def _run(self, tmp_path, ontology_manager, digests):
+        from dynamat.models.calibration.io.ttl_writer import CalibrationTTLWriter
+
+        dyn = "https://dynamat.utep.edu/ontology#"
+        run = tmp_path / "JCPINN_SS316_001"
+        run.mkdir()
+        writer = CalibrationTTLWriter(ontology_manager)
+        writer.write_activity(
+            {"created_by": "dyn:User_A", "activity_id": "JCPINN_SS316_001_CalibActivity",
+             "method": "PINN", "material_uri": "dyn:SS316",
+             "card_uri": "dyn:JCPINN_SS316_001_CalibCard",
+             "bounds_uri": f"{dyn}SS316_Bounds_001", "bounds_digests": digests},
+            run / "JCPINN_SS316_001_calibration_activity.ttl")
+        writer.write_parameter_card(
+            {"created_by": "dyn:User_A", "card_id": "JCPINN_SS316_001_CalibCard",
+             "material_uri": "dyn:SS316", "activity_uri": "dyn:JCPINN_SS316_001_CalibActivity",
+             "jc_params": {"A": 300.0, "B": 900.0, "n": 0.5, "C": 0.02, "m": 1.0}},
+            run / "JCPINN_SS316_001_parameter_card.ttl")
+        return run
+
+    @pytest.mark.parametrize("digests", [
+        {"https://dynamat.utep.edu/ontology#SS316_Bounds_001": "b7" * 32},
+        {},     # a run written before card checksums were recorded
+    ])
+    def test_identity_holds_what_the_run_recorded(self, tmp_path, ontology_manager, digests):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state._run_folder_loader import (
+            read_run_identity,
+        )
+
+        ident = read_run_identity(self._run(tmp_path, ontology_manager, digests))
+        assert ident.bounds_uri == "https://dynamat.utep.edu/ontology#SS316_Bounds_001"
+        assert dict(ident.bounds_digests) == digests
+        # A card is no test file.
+        assert ident.used_files == ()
+
+
 class TestUnreadableRuns:
 
     def test_unreadable_run_blocks_and_names_itself(self, patched_reader):
@@ -413,6 +452,21 @@ class TestMergedSelection:
         runs = [_identity(f"JCPINN_SS316_00{i}", seed=i, bounds_uri=card and f"dyn:{card}")
                 for i, card in enumerate(recorded, 1)]
         assert merge(runs)["bounds_uris"] == [f"dyn:{card}" for card in linked]
+
+    @pytest.mark.parametrize("recorded, digests", [
+        ((("A", "a"), ("A", "a"), ("A", "a")), {"A": "a"}),
+        # The card changed between two members' runs: no one checksum.
+        ((("A", "a"), ("A", "b"), ("A", "a")), {}),
+        # One member read it before checksums were recorded.
+        ((("A", "a"), ("A", None), ("A", "a")), {}),
+        ((("A", "a"), ("B", "b"), ("A", "a")), {"A": "a", "B": "b"}),
+        ((("A", "a"), ("B", None), ("A", "a")), {"A": "a"}),
+    ])
+    def test_bounds_checksums_are_the_ones_the_members_agree_on(self, merge, recorded, digests):
+        runs = [_identity(f"JCPINN_SS316_00{i}", seed=i, bounds_uri=f"dyn:{card}",
+                          bounds_digests=((f"dyn:{card}", digest),) if digest else ())
+                for i, (card, digest) in enumerate(recorded, 1)]
+        assert merge(runs)["bounds_digests"] == {f"dyn:{c}": d for c, d in digests.items()}
 
     def test_gates_batches_and_exclusions_reach_the_writer(self, merge):
         assert merge(_trio())["calibration_config"] == {

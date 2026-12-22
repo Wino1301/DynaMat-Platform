@@ -588,6 +588,28 @@ class TestReadStoredCard:
             "mat224_tables": ["dyn:X_MAT224_1000s", "dyn:X_MAT224_Table1"],
         }
 
+    def test_reads_the_parents_checksum(self, tmp_path):
+        from dynamat.models.calibration.pinn.ensemble.snapshot import (
+            _read_stored_card,
+        )
+
+        path = tmp_path / "parameter_card.ttl"
+        path.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+            "dyn:X_CalibCard a dyn:JCParameterCard ;\n"
+            "    prov:wasDerivedFrom dyn:P_CalibCard ;\n"
+            "    prov:qualifiedDerivation [ a prov:Derivation ;\n"
+            "        prov:entity dyn:P_CalibCard ;\n"
+            '        dyn:hasChecksum "' + "7e" * 32 + '" ;\n'
+            "        dyn:hasChecksumAlgorithm dyn:SHA256_ValueDigest ] ;\n"
+            "    dyn:hasCreatedBy dyn:User_Test .\n",
+            encoding="utf-8",
+        )
+        stored = _read_stored_card(path)
+        assert stored["parent_card_uri"] == "dyn:P_CalibCard"
+        assert stored["parent_card_digest"] == "7e" * 32
+
     def test_unstamped_or_unreadable_card_yields_empty(self, tmp_path):
         from dynamat.models.calibration.pinn.ensemble.snapshot import (
             _read_stored_card,
@@ -626,6 +648,7 @@ class TestRewriteSeedCardsKeepsStanding:
             "seed": 7,
             "is_active": True,
             "parent_card_uri": "dyn:SS316_003_CalibCard",
+            "parent_card_digest": "9f" * 32,
             "jc_params": {"A": 300.0, "B": 900.0, "n": 0.5, "C": 0.02, "m": 1.0},
             "uncertainty_source": "hessian",
             "surface_profile_uri": "dyn:JCSurfaceProfile_2026_08_14",
@@ -643,6 +666,10 @@ class TestRewriteSeedCardsKeepsStanding:
 
         from dynamat.models.calibration.io.ttl_writer import CalibrationTTLWriter
         from dynamat.models.calibration.pinn.ensemble.snapshot import rewrite_seed_cards
+        from dynamat.ontology.card_digest import card_value_digest
+        from dynamat.ontology.payload_checksum import (
+            VALUE_DIGEST, read_checksums, read_derivations,
+        )
 
         dyn = "https://dynamat.utep.edu/ontology#"
         seed_dir = self._member(tmp_path, CalibrationTTLWriter(ontology_manager))
@@ -672,6 +699,10 @@ class TestRewriteSeedCardsKeepsStanding:
         card = URIRef(dyn + "SS316_007_CalibCard")
         assert g.value(card, URIRef(dyn + "isActive")) == Literal(True)
         assert (card, PROV.wasDerivedFrom, URIRef(dyn + "SS316_003_CalibCard")) in g
+        # The parent as it was read, not as it is now; the card's own checksum
+        # is of its new values.
+        assert read_derivations(g, card) == {dyn + "SS316_003_CalibCard": "9f" * 32}
+        assert read_checksums(g, card, VALUE_DIGEST) == {card_value_digest(g, card)}
         assert (card, URIRef(dyn + "hasCreatedBy"), URIRef(dyn + "User_Test")) in g
         assert (card, URIRef(dyn + "hasModifiedBy"), URIRef(dyn + "User_Retrofit")) in g
         assert str(g.value(card, URIRef(dyn + "hasUncertaintySource"))) == "cluster_robust"

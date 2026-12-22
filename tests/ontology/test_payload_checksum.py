@@ -203,6 +203,29 @@ class TestRunInputs:
             "1 of 2 input files changed since the saved run: DYNML_SS316_0040; "
             "1 of 2 input files not loaded now: DYNML_SS316_0041")
 
+    CARDS = {f"{DYN}SS316_JCBounds_001": "c" * 64, f"{DYN}JCPINN_SS316_003_CalibCard": "d" * 64}
+
+    def test_cards_unchanged(self):
+        check = PC.compare_run_inputs(self.USED, self.USED, cards=self.CARDS, cards_now=self.CARDS)
+        assert check.ok and not check.differences and check.cards == 2
+        assert check.summary() == ("All 2 input files are the ones the saved run read; "
+                                   "its 2 cards hold the values it read")
+
+    def test_cards_changed_and_missing(self):
+        now = {f"{DYN}SS316_JCBounds_001": "e" * 64, f"{DYN}JCPINN_SS316_003_CalibCard": None}
+        check = PC.compare_run_inputs(self.USED, self.USED, cards=self.CARDS, cards_now=now)
+        assert check.cards_changed == (f"{DYN}SS316_JCBounds_001",)
+        assert check.cards_missing == (f"{DYN}JCPINN_SS316_003_CalibCard",)
+        assert not check.ok and check.differences
+        assert check.summary() == (
+            "All 2 input files are the ones the saved run read; "
+            "1 of 2 cards hold other values than the saved run read: SS316_JCBounds_001; "
+            "1 of 2 cards not found now: JCPINN_SS316_003_CalibCard")
+
+    def test_a_run_without_card_checksums_says_nothing_of_them(self):
+        check = PC.compare_run_inputs(self.USED, self.USED, cards_now=self.CARDS)
+        assert check.cards == 0 and "card" not in check.summary()
+
     def test_a_long_list_is_counted(self):
         assert PC.shorten_names([f"T{i}" for i in range(7)]) == "T0, T1, T2, T3, T4 and 2 more"
 
@@ -236,8 +259,70 @@ class TestVersions:
         assert list(graph.objects(ACTIVITY, PROV.used)) == [CSV_NODE]
 
 
+MESH_NODE = DYN.BATCH_SS316_2025_02_Model_001_KFile
+CARD = DYN.JCPINN_SS316_Ensemble_001_CalibCard
+
+
+class TestOtherInputs:
+    """A mesh file and a card beside the test files (2026-12-22)."""
+
+    def _run(self):
+        graph = Graph()
+        PC.write_used_files(graph, ACTIVITY, {str(CSV_NODE): "a" * 64, str(MESH_NODE): "b" * 64})
+        graph.add((ACTIVITY, PROV.used, CARD))
+        PC.write_used_values(graph, ACTIVITY, {str(CARD): "c" * 64})
+        return Graph().parse(data=graph.serialize(format="turtle"), format="turtle")
+
+    def test_test_files_alone_are_test_files(self):
+        assert PC.read_used_files(self._run(), ACTIVITY) == {str(CSV_NODE): "a" * 64}
+
+    def test_every_file_is_an_input(self):
+        assert PC.read_used_inputs(self._run(), ACTIVITY) == {
+            str(CSV_NODE): "a" * 64, str(MESH_NODE): "b" * 64}
+
+    def test_a_card_is_read_by_its_values(self):
+        graph = self._run()
+        assert PC.read_used_values(graph, ACTIVITY) == {str(CARD): "c" * 64}
+        assert sorted(map(str, graph.objects(ACTIVITY, PROV.used))) == sorted(
+            map(str, (CSV_NODE, MESH_NODE, CARD)))
+
+    def test_a_card_usage_adds_no_link(self):
+        graph = Graph()
+        PC.write_used_values(graph, ACTIVITY, {str(CARD): "c" * 64})
+        assert list(graph.objects(ACTIVITY, PROV.used)) == []
+
+    @pytest.mark.parametrize("name, is_test", [
+        (f"{NAME}_csv", True),
+        ("DYNML_SS316_0040_SHPBTest_processed_csv_1f0c9a3e", True),
+        ("DYNML_SS316_0040_SHPBTest_raw_csv", True),
+        ("BATCH_SS316_2025_02_Model_001_KFile", False),
+        ("JCPINN_SS316_Ensemble_001_CalibCard", False),
+    ])
+    def test_is_test_file(self, name, is_test):
+        assert PC.is_test_file(str(DYN[name])) is is_test
+
+
+class TestDerivation:
+    PARENT = DYN.JCPINN_SS316_001_CalibCard
+
+    def test_round_trip(self):
+        graph = Graph()
+        PC.write_derivation(graph, CARD, str(self.PARENT), "d" * 64)
+        again = Graph().parse(data=graph.serialize(format="turtle"), format="turtle")
+        assert PC.read_derivations(again, CARD) == {str(self.PARENT): "d" * 64}
+        assert list(again.objects(CARD, PROV.wasDerivedFrom)) == [self.PARENT]
+        assert len(list(again.subjects(RDF.type, PROV.Derivation))) == 1
+
+    def test_without_a_checksum_the_link_alone(self):
+        graph = Graph()
+        PC.write_derivation(graph, CARD, str(self.PARENT), None)
+        assert list(graph.objects(CARD, PROV.wasDerivedFrom)) == [self.PARENT]
+        assert PC.read_derivations(graph, CARD) == {}
+        assert list(graph.objects(CARD, PROV.qualifiedDerivation)) == []
+
+
 class TestGate:
-    """``dyn:ChecksumShape`` and ``dyn:FileUsageShape``, through the save gate."""
+    """``dyn:ChecksumShape``, ``dyn:UsageShape`` and ``dyn:DerivationShape``, through the save gate."""
 
     @staticmethod
     def _messages(graph, ontology_manager):
@@ -281,3 +366,22 @@ class TestGate:
         graph = Graph()
         graph.add((self._usage(graph), PROV.entity, URIRef(CSV_NODE)))
         assert ["as it was read" in m for m in self._messages(graph, ontology_manager)] == [True]
+
+    def test_cards_and_derivations_complete(self, ontology_manager):
+        graph = Graph()
+        PC.write_checksum(graph, CARD, "a" * 64, PC.VALUE_DIGEST)
+        PC.write_used_values(graph, ACTIVITY, {str(CARD): "b" * 64})
+        PC.write_derivation(graph, CARD, str(TestDerivation.PARENT), "c" * 64)
+        assert self._messages(graph, ontology_manager) == []
+
+    def test_derivation_needs_its_card_and_checksum(self, ontology_manager):
+        graph = Graph()
+        derivation = BNode()
+        graph.add((CARD, PROV.qualifiedDerivation, derivation))
+        PC.write_checksum(graph, derivation, "a" * 64, PC.VALUE_DIGEST)
+        assert ["prov:entity" in m for m in self._messages(graph, ontology_manager)] == [True]
+        graph = Graph()
+        derivation = BNode()
+        graph.add((CARD, PROV.qualifiedDerivation, derivation))
+        graph.add((derivation, PROV.entity, TestDerivation.PARENT))
+        assert ["as it was then" in m for m in self._messages(graph, ontology_manager)] == [True]
