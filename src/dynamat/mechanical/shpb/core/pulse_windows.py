@@ -339,6 +339,13 @@ class PulseDetector:
         windows is scored by ``metric``.  When *lower_bound* /
         *upper_bound* exclude every candidate, the bounds are
         relaxed once and a warning is logged before raising.
+
+        The window locates the pulse and need not hold all of it:
+        candidates sit on threshold crossings spaced
+        ``min_separation`` apart, not on correlation maxima, and are
+        ``pulse_points`` long, shorter than a real pulse.
+        :meth:`segment` widens the window and centres it on the
+        energy centroid, which recovers the whole pulse.
         """
         windows_by_k: dict[float, list[tuple[int, int]]] = {}
 
