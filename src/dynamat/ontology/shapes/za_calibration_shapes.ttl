@@ -277,7 +277,8 @@ dyn:ZACalibrationActivityShape a sh:NodeShape ;
 # Structural validation only (member linkage + seed count), parallel to the
 # bounds-only validation ZA cards otherwise receive: there is no
 # ZAParameterCardShape, so per-parameter QV constraints are intentionally not
-# enforced here (kept consistent with single-seed ZA cards).  hadMember is
+# enforced here (kept consistent with single-seed ZA cards); the applicability
+# ranges are, by dyn:ApplicabilityRangesShape (jc_calibration_shapes.ttl).  hadMember is
 # typed to dyn:ZAParameterCard so a ZA ensemble can't aggregate JC seed cards.
 # =============================================================================
 

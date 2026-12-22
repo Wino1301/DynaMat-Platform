@@ -204,11 +204,50 @@ dyn:hasIdentifiabilityFlag rdf:type owl:DatatypeProperty ;
     gui:isReadOnly true ;
     rdfs:comment "Per-parameter identifiability flag carried on a fitted parameter's QuantityValue (any model: JC A/B/n/C/m, ZA C1...). Values: 'identified', 'prior_dominated' (sigmoid pinned to a bound), 'poorly_identified' (large relative SE, SimplifiedFit), 'unidentifiable' (Hessian correlation with another parameter >= 0.95). Generalises dyn:hasIdentifiabilityFlag_M to every parameter; for ZA it surfaces the C3/C4 collinearity, not just m. Derived from Gauss-Newton (PINN) or Jacobian (SimplifiedFit) covariance — not physical data coverage."@en .
 
+# Applicability ranges: the span of the data a card was calibrated on.  One
+# property per axis, as on the bounds cards (dyn:hasDerivationStrainRange and
+# its siblings): strain and T* are both dimensionless, so the node alone does
+# not say which of the two it is.  Validated by dyn:ApplicabilityRangesShape.
+
 dyn:hasApplicabilityCondition rdf:type owl:ObjectProperty ;
-    rdfs:domain dyn:JCParameterCard ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:JCParameterCard dyn:ZAParameterCard ) ] ;
     rdfs:range dyn:BoundsQuantityValue ;
     rdfs:label "Applicability Condition"@en ;
-    rdfs:comment "Applicability range for these parameters (e.g., strain rate or temperature bounds). A dyn:BoundsQuantityValue corridor carrying qudt:lowerBound/qudt:upperBound."@en ;
+    rdfs:comment "Parent of the ranges a parameter card applies over: dyn:hasApplicableStrainRange, dyn:hasApplicableStrainRateRange, dyn:hasApplicableTstarRange. Writers state the sub-property, which names the quantity; cards written before 2026-12-20 stated this one, where the strain and T* ranges cannot be told apart by the record alone."@en ;
+    dyn:hasValueRole dyn:DeterminedValue .
+
+dyn:hasApplicableStrainRange rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:subPropertyOf dyn:hasApplicabilityCondition ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:JCParameterCard dyn:ZAParameterCard ) ] ;
+    rdfs:range dyn:BoundsQuantityValue ;
+    qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+    dyn:hasUnit "unit:UNITLESS" ;
+    rdfs:label "Applicable Strain Range"@en ;
+    rdfs:comment "In-window true-strain envelope (qudt:lowerBound / qudt:upperBound, dimensionless) of the tests this card was calibrated on."@en ;
+    dyn:hasValueRole dyn:DeterminedValue .
+
+dyn:hasApplicableStrainRateRange rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:subPropertyOf dyn:hasApplicabilityCondition ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:JCParameterCard dyn:ZAParameterCard ) ] ;
+    rdfs:range dyn:BoundsQuantityValue ;
+    qudt:hasQuantityKind qkdv:StrainRate ;
+    dyn:hasUnit "unit:PER-SEC" ;
+    rdfs:label "Applicable Strain-Rate Range"@en ;
+    rdfs:comment "Strain-rate envelope (/s; qudt:lowerBound / qudt:upperBound) of the tests this card was calibrated on."@en ;
+    dyn:hasValueRole dyn:DeterminedValue .
+
+dyn:hasApplicableTstarRange rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:subPropertyOf dyn:hasApplicabilityCondition ;
+    rdfs:domain [ rdf:type owl:Class ;
+                  owl:unionOf ( dyn:JCParameterCard dyn:ZAParameterCard ) ] ;
+    rdfs:range dyn:BoundsQuantityValue ;
+    qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+    dyn:hasUnit "unit:UNITLESS" ;
+    rdfs:label "Applicable T* Range"@en ;
+    rdfs:comment "In-window homologous-temperature envelope (qudt:lowerBound / qudt:upperBound, dimensionless) of the tests this card was calibrated on. On a room-temperature campaign the upper bound is the self-heating reach."@en ;
     dyn:hasValueRole dyn:DeterminedValue .
 
 dyn:supersedes rdf:type owl:ObjectProperty ;
