@@ -732,7 +732,9 @@ class CalibrationState:
             metrics.
         - ``assessment`` — loaded from ``assessment/per_test_metrics.csv``
           + ``assessment/material_summary.csv`` into the
-          :class:`AssessmentResult` dict shape.  Empty
+          :class:`AssessmentResult` dict shape, with the quality values
+          and surface profile the parameter card states put over the
+          summary's (a re-save writes back what the card says).  Empty
           ``per_test_arrays`` (Page 6 falls back to disk-side residual
           CSVs if needed; the in-memory array cache only persists
           across a live wizard session).

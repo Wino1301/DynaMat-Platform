@@ -19,6 +19,9 @@ Validates that:
   takes its consensus over) holds the network, parameters and sigmoid
   values of the checkpoint its card was exported from, and the training
   record of ``checkpoint_final.pt``.
+- A reloaded run's summary states the card's quality values and surface
+  profile, not the assessment CSV's: a data pass can re-score the card
+  without rewriting the CSV, and a re-save writes the summary back.
 """
 
 from __future__ import annotations
@@ -1449,3 +1452,137 @@ class TestExportSnapshotNetwork:
         for member in members:
             assert member.training_result.jc_params == _SNAPSHOT_PARAMS
             assert member.snapshot_stage == "best_clean"
+
+
+# ===========================================================================
+# Quality values and the surface profile come from the card
+# ===========================================================================
+
+from dynamat.gui.widgets.analysis.strength_model_calibration.state._run_folder_loader import (  # noqa: E402
+    _quality_from_card,
+)
+
+
+def _card_with_quality(values, profile=None):
+    """A card graph stating *values* (metric local name -> value)."""
+    g = Graph()
+    card = URIRef(DYN_NS + "PINN_A356_001_CalibCard")
+    g.add((card, RDF.type, URIRef(DYN_NS + "JCParameterCard")))
+    for local, value in values.items():
+        meas = BNode()
+        g.add((card, URIRef(DQV + "hasQualityMeasurement"), meas))
+        g.add((meas, URIRef(DQV + "isMeasurementOf"), URIRef(DYN_NS + local)))
+        g.add((meas, URIRef(DQV + "value"), Literal(value, datatype=XSD.double)))
+    if profile is not None:
+        g.add((card, URIRef(DYN_NS + "usedSurfaceProfile"), URIRef(DYN_NS + profile)))
+    return g, card
+
+
+def _stale_assessment():
+    """What a CSV written before the card was re-scored reads as."""
+    return {
+        "per_test": [{"test_id": "T001", "RMSE": 5.5}],
+        "summary": {
+            "RMSE_median": 5.8, "RMSE_iqr": 0.6, "n_tests": 2,
+            "surface_gate_passed": 1.0, "surface_f_temp_ratio": 0.9,
+            "surface_profile": "JC", "surface_profile_version": "2026-08-11",
+        },
+        "per_test_arrays": {},
+    }
+
+
+class TestQualityFromCard:
+
+    def test_card_values_win(self):
+        g, card = _card_with_quality(
+            {"RMSEMetric": 6.1, "SurfaceGateMetric": 0.0, "SurfaceFRateMonotoneMetric": 1.0},
+            profile="JCSurfaceProfile_2026_08_14",
+        )
+        out = _quality_from_card(_stale_assessment(), g, card, "run")
+        assert out["summary"] == {
+            "RMSE_median": 6.1, "RMSE_iqr": 0.6, "n_tests": 2,
+            "surface_gate_passed": 0.0, "surface_f_rate_fall": 1.0,
+            "surface_profile": "JC", "surface_profile_version": "2026-08-14",
+        }
+        assert out["per_test"] == [{"test_id": "T001", "RMSE": 5.5}]
+
+    def test_a_value_the_card_does_not_state_is_dropped(self):
+        # surface_f_temp_ratio is in the CSV only: a re-save must not add it.
+        g, card = _card_with_quality({"RMSEMetric": 5.8})
+        summary = _quality_from_card(_stale_assessment(), g, card, "run")["summary"]
+        assert "surface_f_temp_ratio" not in summary
+        assert "surface_gate_passed" not in summary
+
+    def test_no_profile_link_no_profile(self):
+        g, card = _card_with_quality({"RMSEMetric": 5.8})
+        summary = _quality_from_card(_stale_assessment(), g, card, "run")["summary"]
+        assert "surface_profile" not in summary
+        assert "surface_profile_version" not in summary
+
+    def test_a_card_without_quality_values_keeps_the_csv(self):
+        g, card = _card_with_quality({})
+        stale = _stale_assessment()
+        assert _quality_from_card(stale, g, card, "run") is stale
+
+    def test_a_run_without_csvs_takes_the_card(self):
+        g, card = _card_with_quality({"CCCMetric": 0.97})
+        out = _quality_from_card(None, g, card, "run")
+        assert out["summary"] == {"CCC_median": 0.97}
+        assert out["per_test"] == []
+
+    def test_a_metric_no_writer_knows_is_logged(self, caplog):
+        g, card = _card_with_quality({"RMSEMetric": 5.8, "FutureMetric": 1.0})
+        with caplog.at_level("WARNING"):
+            summary = _quality_from_card(_stale_assessment(), g, card, "PINN_X_001")["summary"]
+        assert "FutureMetric" in caplog.text and "PINN_X_001" in caplog.text
+        assert "FutureMetric" not in summary
+
+
+def _add_card_quality(card_path, values, profile):
+    """Add quality values and a profile link to a hand-written card TTL."""
+    g = Graph().parse(str(card_path), format="turtle")
+    extra, _ = _card_with_quality(values, profile)
+    card = next(g.subjects(RDF.type, URIRef(DYN_NS + "JCParameterCard")))
+    for _s, p, o in extra.triples((URIRef(DYN_NS + "PINN_A356_001_CalibCard"), None, None)):
+        if p != RDF.type:
+            g.add((card, p, o))
+    for triple in extra.triples((None, None, None)):
+        if isinstance(triple[0], BNode):
+            g.add(triple)
+    g.serialize(destination=str(card_path), format="turtle")
+
+
+_CARD_VALUES = {"RMSEMetric": 7.25, "SurfaceGateMetric": 0.0}
+
+
+@pytest.mark.skipif(not _HAS_TORCH, reason="torch required for run-folder reconstruction")
+class TestReloadedRunStatesTheCard:
+
+    def test_single_seed(self, single_seed_run_folder, fake_ontology_manager):
+        _add_card_quality(
+            single_seed_run_folder / "PINN_A356_001_parameter_card.ttl",
+            _CARD_VALUES, "JCSurfaceProfile_2026_08_14",
+        )
+        state = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager,
+        )
+        summary = state.assessment["summary"]
+        assert summary["RMSE_median"] == 7.25
+        assert summary["surface_gate_passed"] == 0.0
+        assert "CCC_median" not in summary  # the CSV's, not the card's
+        assert summary["RMSE_iqr"] == 0.6 and summary["n_tests"] == 2
+        assert (summary["surface_profile"], summary["surface_profile_version"]) == (
+            "JC", "2026-08-14")
+
+    def test_ensemble_seeds(self, ensemble_run_folder, fake_ontology_manager):
+        seeds = ensemble_run_folder.parents[1] / "single_seed"
+        for card_path in seeds.glob("*/*_parameter_card.ttl"):
+            _add_card_quality(card_path, _CARD_VALUES, None)
+        state = CalibrationState.from_run_folder(
+            ensemble_run_folder, fake_ontology_manager,
+        )
+        for seed in state.training_result.seed_results:
+            summary = seed.assessment["summary"]
+            assert summary["RMSE_median"] == 7.25
+            assert summary["surface_gate_passed"] == 0.0
+            assert "CCC_median" not in summary

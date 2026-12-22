@@ -86,6 +86,7 @@ from dynamat.ontology.payload_checksum import (
     RunInputCheck, compare_run_inputs, read_derivations, read_used_files, read_used_values,
     shorten_names,
 )
+from dynamat.models.calibration.io.quality_metrics import QUALITY_METRICS, quality_summary
 from dynamat.ontology.run_inputs import run_tests
 
 from ..constants import DYN_NS, METHOD_PINN, METHOD_SIMPLIFIED_FIT
@@ -558,7 +559,9 @@ def _load_single_seed(
     training_result = _reconstruct_training_result(
         run_dir, training_config, method_uri, json_data, model, ctx,
     )
-    assessment = _reconstruct_assessment(run_dir)
+    assessment = _quality_from_card(
+        _reconstruct_assessment(run_dir), card_graph, card_uri, run_dir.name,
+    )
     uncertainty = _reconstruct_uncertainty(json_data)
     # Per-parameter identifiability is canonical on the parameter card TTL
     # (dyn:hasIdentifiabilityFlag on each QV); use it to fill in when the
@@ -807,6 +810,9 @@ def _reconstruct_seed_results(seed_run_dirs, training_config, method_uri, model,
                 seed_dir, training_config, method_uri, json_data, model, ctx,
             )
             assessment = _reconstruct_assessment(seed_dir)
+            card = _read_run_card(seed_dir)
+            if card is not None:
+                assessment = _quality_from_card(assessment, *card, seed_dir.name)
             uncertainty = _reconstruct_uncertainty(json_data)
             out.append(SeedResult(
                 seed=int(json_data.get("seed", 0)),
@@ -1831,6 +1837,83 @@ def _reconstruct_training_result(
         best_phys_loss=float(final.get("best_phys_loss", float("nan"))),
         output_dir=run_dir,
     )
+
+
+#: Summary keys the card states: its quality values and the profile that
+#: judged them.  On a reopened run they come from the card, not the CSV.
+_CARD_SUMMARY_KEYS = frozenset(
+    [key for key, _uri in QUALITY_METRICS]
+    + ["surface_profile", "surface_profile_version"]
+)
+_CARD_METRICS = frozenset(uri.split(":", 1)[1] for _key, uri in QUALITY_METRICS)
+
+
+def _read_run_card(run_dir):
+    """A single-seed run's parameter card as ``(graph, card URI)``; ``None`` if it has none."""
+    try:
+        card_path = _locate_parameter_card(run_dir, is_ensemble=False)
+        card_graph = Graph().parse(str(card_path), format="turtle")
+        return card_graph, _find_parameter_card_subject(
+            card_graph, ttl_path=card_path, is_ensemble=False,
+        )
+    except (FileNotFoundError, ValueError):
+        logger.debug("%s: no parameter card to read quality values from", run_dir.name)
+        return None
+
+
+def _quality_from_card(assessment, card_graph, card_uri, run_name):
+    """Put the card's quality values and surface profile over the assessment CSV's.
+
+    The card is the run's record.  A data pass can change it without
+    rewriting ``assessment/*.csv`` beside it: the per-model re-score of
+    2026-08-14 (data ``ae08db537``) changed the surface values and verdicts
+    of the SS316 PINN cards only.  An in-place re-save writes the summary
+    back to the card, so the summary's quality keys become exactly what the
+    card states (a key it does not state is dropped) and its profile the
+    one the card links (none if it links none).  The CSV keeps everything
+    else: the per-test rows, the IQRs, the test count.  A card metric
+    outside :data:`QUALITY_METRICS` cannot be written back and is logged.
+    A card without quality values leaves the assessment as it is.
+
+    Parameters
+    ----------
+    assessment : dict or None
+        :func:`_reconstruct_assessment`'s result.
+    card_graph : rdflib.Graph
+        The run's parameter card.
+    card_uri : rdflib.URIRef
+        The card's subject.
+    run_name : str
+        For the log.
+
+    Returns
+    -------
+    dict or None
+        The assessment with the card's summary keys.
+    """
+    from dynamat.models.calibration.pinn.assessment.surface_gate import (
+        profile_from_individual_uri,
+    )
+
+    values = _read_dqv_metrics(card_graph, card_uri)
+    if not values:
+        return assessment
+    unknown = sorted(set(values) - _CARD_METRICS)
+    if unknown:
+        logger.warning(
+            "%s: the card states quality values no writer knows; a re-save "
+            "will not keep them: %s", run_name, ", ".join(unknown),
+        )
+    out = dict(assessment or {"per_test": [], "per_test_arrays": {}})
+    summary = {key: value for key, value in (out.get("summary") or {}).items()
+               if key not in _CARD_SUMMARY_KEYS}
+    summary.update(quality_summary(values))
+    profile = card_graph.value(card_uri, URIRef(f"{_DYN}usedSurfaceProfile"))
+    named = profile_from_individual_uri(str(profile)) if profile is not None else None
+    if named is not None:
+        summary["surface_profile"], summary["surface_profile_version"] = named
+    out["summary"] = summary
+    return out
 
 
 def _reconstruct_assessment(run_dir):
