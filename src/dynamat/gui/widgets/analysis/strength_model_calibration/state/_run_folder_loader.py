@@ -57,15 +57,17 @@ Related Modules
   reloads the underlying dataset given the parsed material URI +
   config criteria.
 - :mod:`dynamat.models.calibration.pinn.forward.checkpoint` --
-  :func:`load_constitutive_model` rebuilds the trained
-  network + JC layer from ``checkpoint_final.pt``.
+  :func:`load_constitutive_model` rebuilds the network + JC layer the
+  card describes (:func:`network_checkpoint`: the export snapshot's
+  checkpoint); ``checkpoint_final.pt`` gives the training record.
 
 Public API
 ----------
 - :func:`load_run_folder`
 - :func:`resolve_run_artefact`
 - :func:`ensemble_member_dirs`, :func:`network_checkpoint` — the network
-  behind a run's card, without loading the run (the Shot Predictor's)
+  behind a run's card, without loading the run (the Shot Predictor's;
+  the loader reads a run's network through it too)
 """
 
 from __future__ import annotations
@@ -1711,42 +1713,53 @@ def _reconstruct_training_result(
     context: the checkpoint loader reconstructs the parameter layer with
     the model's parameter count (so a ZA checkpoint loads cleanly) and
     the SimplifiedFit branch orders its parameter array by the model.
+
+    A PINN run's network, parameters and sigmoid values are those of the
+    checkpoint its card was exported from (:func:`network_checkpoint`:
+    the training card's ``export_snapshot``, ``final`` for a run older
+    than the snapshot choice), as a snapshot Rebuild leaves them on the
+    state; the training record (epochs, convergence, best losses) is
+    ``checkpoint_final.pt``'s.  Until 2026-12-22 everything came from
+    ``checkpoint_final.pt``: a re-save without a Rebuild wrote the last
+    epoch's parameters onto a card labelled ``best_clean``, and an
+    ensemble merge took its members' consensus over their last epochs.
     """
     if method_uri == METHOD_SIMPLIFIED_FIT:
         return _reconstruct_fit_result(json_data, model)
-    checkpoint_path = resolve_run_artefact(run_dir, "checkpoint_final.pt")
-    if checkpoint_path is None:
+    final_path = resolve_run_artefact(run_dir, "checkpoint_final.pt")
+    if final_path is None:
         raise FileNotFoundError(
             f"PINN run {run_dir} missing checkpoint_final.pt -- cannot "
             "reconstruct TrainingResult."
         )
+    card_path = network_checkpoint(run_dir, is_ensemble=False)
     from dynamat.models.calibration.pinn.core.training import TrainingResult
     from dynamat.models.calibration.pinn.forward.checkpoint import (
         load_constitutive_model,
     )
 
     network, parameter_layer = load_constitutive_model(
-        checkpoint_path, config=training_config, device="cpu",
+        card_path, config=training_config, device="cpu",
         model=model, ctx=ctx,
     )
 
     import torch
-    checkpoint = torch.load(
-        checkpoint_path, map_location="cpu", weights_only=False,
-    )
+    snapshot = torch.load(card_path, map_location="cpu", weights_only=False)
+    final = (snapshot if card_path == final_path
+             else torch.load(final_path, map_location="cpu", weights_only=False))
 
     return TrainingResult(
         network=network,
         parameter_layer=parameter_layer,
         jc_params=dict(
-            checkpoint.get("jc_params") or json_data.get("jc_params") or {}
+            snapshot.get("jc_params") or json_data.get("jc_params") or {}
         ),
-        sigmoid_values=dict(checkpoint.get("sigmoid_values") or {}),
-        final_epoch=int(checkpoint.get("epoch", 0)),
-        converged=bool(checkpoint.get("converged", False)),
-        convergence_epoch=checkpoint.get("convergence_epoch"),
-        best_data_loss=float(checkpoint.get("best_data_loss", float("nan"))),
-        best_phys_loss=float(checkpoint.get("best_phys_loss", float("nan"))),
+        sigmoid_values=dict(snapshot.get("sigmoid_values") or {}),
+        final_epoch=int(final.get("epoch", 0)),
+        converged=bool(final.get("converged", False)),
+        convergence_epoch=final.get("convergence_epoch"),
+        best_data_loss=float(final.get("best_data_loss", float("nan"))),
+        best_phys_loss=float(final.get("best_phys_loss", float("nan"))),
         output_dir=run_dir,
     )
 

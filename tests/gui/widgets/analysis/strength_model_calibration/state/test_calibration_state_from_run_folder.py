@@ -15,6 +15,10 @@ Validates that:
   FileNotFoundError.
 - A reloaded run holds the tests it recorded, whatever else passes its
   gates today; an ensemble that recorded no selection reads its members'.
+- A reloaded PINN run (and each ensemble member, which is what a merge
+  takes its consensus over) holds the network, parameters and sigmoid
+  values of the checkpoint its card was exported from, and the training
+  record of ``checkpoint_final.pt``.
 """
 
 from __future__ import annotations
@@ -1281,3 +1285,99 @@ class TestReconstructUncertaintyBasis:
         for key in ("uncertainty_source", "uncertainty_basis", "n_clusters",
                     "standard_errors_curvature"):
             assert key not in out
+
+
+# ===========================================================================
+# The network the card describes: its export snapshot's checkpoint
+# ===========================================================================
+
+_SNAPSHOT_PARAMS = {"A": 410.0, "B": 300.0, "n": 0.4, "C": 0.03, "m": 1.1}
+
+
+def _write_snapshot_checkpoint(path):
+    """A ``best_clean`` checkpoint: other weights and parameters, an earlier epoch."""
+    import torch
+
+    _write_minimal_checkpoint(path)
+    payload = torch.load(path, map_location="cpu", weights_only=False)
+    payload["network_state"] = {
+        k: v + 1.0 if v.is_floating_point() else v
+        for k, v in payload["network_state"].items()
+    }
+    payload.update(
+        jc_params=dict(_SNAPSHOT_PARAMS),
+        sigmoid_values={k: 0.25 for k in _SNAPSHOT_PARAMS},
+        epoch=900, converged=False, convergence_epoch=None, tag="best_clean",
+    )
+    torch.save(payload, path)
+    return payload
+
+
+def _name_export_snapshot(run_dir, stage):
+    """Record *stage* as the run's export snapshot on its training card."""
+    path = run_dir / "training_card.json"
+    data = json.loads(path.read_text())
+    data["export_snapshot"] = stage
+    path.write_text(json.dumps(data))
+
+
+@pytest.mark.skipif(not _HAS_TORCH, reason="torch required for run-folder reconstruction")
+class TestExportSnapshotNetwork:
+
+    def test_parameters_are_the_snapshots(self, single_seed_run_folder, fake_ontology_manager):
+        _write_snapshot_checkpoint(single_seed_run_folder / "checkpoint_best_clean.pt")
+        _name_export_snapshot(single_seed_run_folder, "best_clean")
+        tr = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager).training_result
+        assert tr.jc_params == _SNAPSHOT_PARAMS
+        assert tr.sigmoid_values["A"] == 0.25
+
+    def test_network_is_the_snapshots(self, single_seed_run_folder, fake_ontology_manager):
+        import torch
+
+        payload = _write_snapshot_checkpoint(
+            single_seed_run_folder / "checkpoint_best_clean.pt")
+        _name_export_snapshot(single_seed_run_folder, "best_clean")
+        tr = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager).training_result
+        loaded = tr.network.state_dict()
+        for key, value in payload["network_state"].items():
+            assert torch.equal(loaded[key], value), key
+
+    def test_training_record_is_the_last_epochs(self, single_seed_run_folder, fake_ontology_manager):
+        _write_snapshot_checkpoint(single_seed_run_folder / "checkpoint_best_clean.pt")
+        _name_export_snapshot(single_seed_run_folder, "best_clean")
+        tr = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager).training_result
+        assert (tr.final_epoch, tr.converged, tr.convergence_epoch) == (1500, True, 1200)
+        assert (tr.best_data_loss, tr.best_phys_loss) == (0.001, 0.005)
+
+    def test_no_snapshot_named_is_the_last_epoch(self, single_seed_run_folder, fake_ontology_manager):
+        # A run older than the snapshot choice was exported from its last checkpoint.
+        _write_snapshot_checkpoint(single_seed_run_folder / "checkpoint_best_clean.pt")
+        tr = CalibrationState.from_run_folder(
+            single_seed_run_folder, fake_ontology_manager).training_result
+        assert tr.jc_params["A"] == 350.0
+
+    def test_missing_snapshot_checkpoint_does_not_load(
+        self, single_seed_run_folder, fake_ontology_manager,
+    ):
+        # Loading the last epoch instead would put its parameters under the
+        # snapshot's label on the next re-save.
+        _name_export_snapshot(single_seed_run_folder, "best_clean")
+        with pytest.raises(ValueError, match="checkpoint_best_clean.pt"):
+            CalibrationState.from_run_folder(single_seed_run_folder, fake_ontology_manager)
+
+    def test_ensemble_members_hold_their_snapshots(self, ensemble_run_folder, fake_ontology_manager):
+        # The members are what "Build Ensemble from selection" takes its
+        # consensus over.
+        seeds = ensemble_run_folder.parents[1] / "single_seed"
+        for seed_dir in sorted(p for p in seeds.iterdir() if p.is_dir()):
+            _write_snapshot_checkpoint(seed_dir / "checkpoint_best_clean.pt")
+            _name_export_snapshot(seed_dir, "best_clean")
+        state = CalibrationState.from_run_folder(ensemble_run_folder, fake_ontology_manager)
+        members = state.training_result.seed_results
+        assert len(members) == 3
+        for member in members:
+            assert member.training_result.jc_params == _SNAPSHOT_PARAMS
+            assert member.snapshot_stage == "best_clean"
