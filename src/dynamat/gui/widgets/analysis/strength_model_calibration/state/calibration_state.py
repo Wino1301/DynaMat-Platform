@@ -717,9 +717,11 @@ class CalibrationState:
           (SimplifiedFit) populated from the parsed hyperparameter
           form data.
         - ``training_result`` —
-          - **Single-seed**: a :class:`TrainingResult` rebuilt from
-            ``checkpoint_final.pt`` (network + JC layer + the saved
-            ``jc_params`` + ``sigmoid_values`` + epoch counters).
+          - **Single-seed**: a :class:`TrainingResult` whose network,
+            JC layer, ``jc_params`` and ``sigmoid_values`` come from the
+            checkpoint the card was exported from (the training card's
+            ``export_snapshot``) and whose epoch counters come from
+            ``checkpoint_final.pt``.
           - **Ensemble**: an :class:`EnsembleResult` rebuilt from
             the per-seed run folders (each reconstructed recursively
             as a single-seed result + assessment + uncertainty) plus
