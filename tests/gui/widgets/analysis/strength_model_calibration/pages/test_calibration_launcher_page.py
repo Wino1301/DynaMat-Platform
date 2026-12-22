@@ -76,6 +76,7 @@ def _make_summary(run_name="run1") -> CalibrationRunSummary:
         timestamp="2026-05-22T10:00:00",
         card_uri=f"dyn:{run_name}_card",
         activity_uri=f"dyn:{run_name}_activity",
+        card_digest="5a" * 32,
     )
 
 
@@ -884,6 +885,8 @@ class TestContinueAction:
         page._on_continue_clicked()
         assert stub.state.workflow_mode == "continue"
         assert stub.state.parent_card_uri == "dyn:cont1_card"
+        # The summary read no card values: no checksum, not an empty one.
+        assert stub.state.parent_card_digest is None
         assert stub.state.parent_activity_uri == "dyn:cont1_activity"
         assert stub.state.parent_checkpoint_path == ckpt
 
@@ -1189,6 +1192,8 @@ class TestForkAction:
         page._on_fork_clicked()
         assert stub.state.parent_card_uri == summary.card_uri
         assert stub.state.parent_activity_uri == summary.activity_uri
+        # The parent's values as read now, for the new card's derivation.
+        assert stub.state.parent_card_digest == summary.card_digest
 
     def test_clears_parent_training_outputs(
         self, page_with_stub_wizard, monkeypatch,

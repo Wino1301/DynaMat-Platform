@@ -122,6 +122,18 @@ class TestDiscovery:
         assert c.generated_by == f"{DYN}JCBOUNDS_SS316_001_Derivation"
         assert c.is_live
 
+    def test_summary_carries_the_checksum_of_the_values_read(self, tree):
+        from rdflib import Graph
+
+        from dynamat.ontology.card_digest import card_value_digest
+
+        path = _write_card(tree / "SS316" / "bounds",
+                           "JCBOUNDS_SS316_001", "SS316_JCBounds_001")
+        [c] = _cards(tree)
+        expected = card_value_digest(Graph().parse(path, format="turtle"), c.card_uri)
+        assert len(expected) == 64
+        assert c.value_digest == expected
+
     def test_family_filter(self, tree):
         _write_card(tree / "SS316" / "bounds",
                     "JCBOUNDS_SS316_001", "SS316_JCBounds_001")
@@ -227,6 +239,9 @@ class TestLoaderResolution:
         assert pb is not None
         assert pb.level == 2
         assert pb.source_uri == f"{DYN}SS316_JCBounds_001"
+        # The checksum of the values as discovered, what the run records.
+        [card] = _cards(tree)
+        assert pb.used() == {pb.source_uri: card.value_digest}
         assert pb["A"] == (450.0, 800.0)
         assert pb["C"] == (0.0, 0.12)
         # The discovery cache now serves the card's edot_ref.

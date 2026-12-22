@@ -176,6 +176,24 @@ def _distinct(identities: Sequence, attr: str) -> list:
     return seen
 
 
+def _bounds_digests(identities: Sequence) -> dict[str, str]:
+    """
+    The checksum of each bounds card that every member naming it recorded alike.
+
+    A card one of its members recorded no checksum for, or two members
+    recorded different ones for (the card changed between their runs), gets
+    none: the ensemble's record cannot say which values it rests on, and the
+    members' own records say what each of them read.
+    """
+    digests: dict[str, str] = {}
+    for uri in _distinct(identities, "bounds_uri"):
+        recorded = {dict(ident.bounds_digests).get(uri)
+                    for ident in identities if ident.bounds_uri == uri}
+        if uri and len(recorded) == 1 and None not in recorded:
+            digests[uri] = recorded.pop()
+    return digests
+
+
 def check_mergeable(
     run_dirs: Sequence[Path | str],
     *,
@@ -531,6 +549,7 @@ def merge_runs_into_ensemble(
         # What the members recorded, not the first one's card: a merge
         # with allow_mismatch accepts members with different cards.
         bounds_uris=[uri for uri in _distinct(verdict.identities, "bounds_uri") if uri],
+        bounds_digests=_bounds_digests(verdict.identities),
     )
 
     ensemble_result, surface_grid_data = runner._aggregate(seed_results)

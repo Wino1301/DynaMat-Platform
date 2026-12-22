@@ -196,6 +196,7 @@ def write_outputs(
         "analyses": dataset.used_analyses() if hasattr(dataset, "used_analyses") else {},
         "card_uri": f"dyn:{card_id}",
         "bounds_uri": dataset.jc_bounds.source_uri or "",
+        "bounds_digests": dataset.jc_bounds.used(),
         "config": config or {},
         "analysis_files": _build_analysis_files(activity_id, output_dir),
         "timestamp": timestamp,

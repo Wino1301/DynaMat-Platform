@@ -45,6 +45,10 @@ Ontology Terms
 - ``dyn:supersededBy`` — predecessor chaining, amended by
   :func:`mark_superseded`
 - ``prov:wasGeneratedBy`` — card → activity
+- ``dyn:hasChecksum`` / ``dyn:SHA256_ValueDigest`` — the checksum of the
+  card's values, stamped on the card
+  (:func:`~dynamat.ontology.card_digest.stamp_card_digest`); a calibration
+  run records it with its link to the card
 - ``prov:wasInformedBy`` / ``prov:used`` — activity → each included test
   and its analysis / each file read and the card it started from
   (:func:`~dynamat.ontology.run_inputs.write_run_inputs`)
@@ -82,6 +86,7 @@ from rdflib import OWL, RDF, XSD, BNode, Graph, Literal, Namespace, URIRef
 
 from dynamat.config import Config
 from dynamat.models.constitutive import ConstitutiveModel
+from dynamat.ontology.card_digest import stamp_card_digest
 from dynamat.ontology.kept_analyses import keep_run_inputs
 from dynamat.ontology.run_inputs import write_run_inputs
 from dynamat.ontology.provenance import add_code_stamps, running_code
@@ -331,6 +336,7 @@ def write_bounds_derivation(
     g.add((card_uri, DYN.hasCreatedBy, creator))
     g.add((card_uri, DYN.hasCreatedDate, created))
     g.add((card_uri, DYN.hasAppVersion, app_version))
+    stamp_card_digest(g, card_uri)
     card_path = folder / f"{card_local}_bounds_card.ttl"
     g.serialize(destination=str(card_path), format="turtle")
 

@@ -264,6 +264,16 @@ class TestParameterBounds:
         pb = ParameterBounds(bounds={"A": (0.0, 1.0)})
         assert pb.source_uri == ""
         assert pb.level == 1
+        assert pb.value_digest == ""
+
+    @pytest.mark.parametrize("source, digest, used", [
+        ("u", "d", {"u": "d"}),
+        ("u", "", {}),      # read before cards had checksums
+        ("", "d", {}),      # no card named: nothing to link
+    ])
+    def test_used_is_what_a_run_records(self, source, digest, used):
+        pb = ParameterBounds(bounds={"A": (0.0, 1.0)}, source_uri=source, value_digest=digest)
+        assert pb.used() == used
 
     def test_contains_and_iter_and_names(self):
         pb = ParameterBounds(bounds={"A": (0.0, 1.0), "n": (0.1, 0.9)})

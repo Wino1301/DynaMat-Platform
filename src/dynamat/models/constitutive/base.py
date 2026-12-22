@@ -183,6 +183,10 @@ class ParameterBounds:
     level : int
         ``2`` if from a target-material-specific card, ``1`` if from a
         class / crystal-structure fallback card.
+    value_digest : str
+        The checksum of the card's values as they were read
+        (:func:`~dynamat.ontology.card_digest.card_value_digest`); ``""``
+        when unknown.  A run records it with its link to the card.
 
     Notes
     -----
@@ -195,6 +199,7 @@ class ParameterBounds:
     bounds: dict[str, tuple[float, float]] = field(default_factory=dict)
     source_uri: str = ""
     level: int = 1  # 1 = class / fallback, 2 = material-specific
+    value_digest: str = ""
 
     def __getitem__(self, name: str) -> tuple[float, float]:
         return self.bounds[name]
@@ -208,6 +213,10 @@ class ParameterBounds:
     def names(self) -> tuple[str, ...]:
         """Return the parameter names carried, in insertion order."""
         return tuple(self.bounds)
+
+    def used(self) -> dict[str, str]:
+        """``{source_uri: value_digest}``, what a run records of the card; empty when either is unknown."""
+        return {self.source_uri: self.value_digest} if self.source_uri and self.value_digest else {}
 
 
 @dataclass(frozen=True)

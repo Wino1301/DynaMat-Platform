@@ -104,6 +104,22 @@ class TestWriteEnsembleActivity:
             DYN["EnsembleAct_Bounds"], DYN.usedJCBounds))
         assert linked == {DYN[c] for c in cards if c}
 
+    def test_bounds_checksums(self, writer, tmp_path):
+        # A merge names each members' card; only those with one agreed
+        # checksum carry it.
+        from dynamat.ontology.payload_checksum import read_used_values
+
+        DYN = writer._ns.DYN
+        out = tmp_path / "act.ttl"
+        writer.write_ensemble_activity(
+            {"created_by": _CREATOR, "activity_id": "EnsembleAct_Sums", "ensemble_size": 3,
+             "bounds_uris": ["dyn:Card_1", "dyn:Card_2"],
+             "bounds_digests": {str(DYN["Card_1"]): "ef" * 32}}, out)
+        g = Graph().parse(out, format="turtle")
+        act = DYN["EnsembleAct_Sums"]
+        assert set(g.objects(act, DYN.usedJCBounds)) == {DYN["Card_1"], DYN["Card_2"]}
+        assert read_used_values(g, act) == {str(DYN["Card_1"]): "ef" * 32}
+
     def test_bounds_link_is_the_models(self, writer, tmp_path):
         from dynamat.models.constitutive import get_model
 
@@ -261,6 +277,31 @@ class TestWriteEnsembleActivity:
 # ============================================================================
 
 class TestWriteEnsembleParameterCard:
+
+    def test_card_carries_the_checksum_of_its_values(self, writer, tmp_path):
+        from dynamat.ontology.card_digest import card_value_digest
+        from dynamat.ontology.payload_checksum import VALUE_DIGEST, read_checksums
+
+        out = tmp_path / "card.ttl"
+        writer.write_ensemble_parameter_card(
+            {"created_by": _CREATOR, "card_id": "EnsembleCard_Sum", "ensemble_size": 3,
+             "material_uri": "dyn:A356",
+             "jc_params": {"A": 250.0, "B": 100.0, "n": 0.3, "C": 0.014, "m": 1.0}}, out)
+        g = Graph().parse(out, format="turtle")
+        card = writer._ns.DYN["EnsembleCard_Sum"]
+        assert read_checksums(g, card, VALUE_DIGEST) == {card_value_digest(g, card)}
+
+    def test_parent_checksum_qualifies_the_derivation(self, writer, tmp_path):
+        from dynamat.ontology.payload_checksum import read_derivations
+
+        out = tmp_path / "card.ttl"
+        writer.write_ensemble_parameter_card(
+            {"created_by": _CREATOR, "card_id": "EnsembleCard_Fork", "ensemble_size": 3,
+             "material_uri": "dyn:A356", "parent_card_uri": "dyn:Parent_Card",
+             "parent_card_digest": "12" * 32}, out)
+        g = Graph().parse(out, format="turtle")
+        DYN = writer._ns.DYN
+        assert read_derivations(g, DYN["EnsembleCard_Fork"]) == {str(DYN["Parent_Card"]): "12" * 32}
 
     def test_returns_same_path(self, writer, tmp_path):
         out = tmp_path / "ensemble_card.ttl"

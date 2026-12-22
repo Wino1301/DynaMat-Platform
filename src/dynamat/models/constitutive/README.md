@@ -103,9 +103,11 @@ needs, so the loader never hard-codes a model's predicates:
   Zerilli-Armstrong entry: the loader raises a `ValueError` naming the
   available variants.
 
-`ParameterBounds` is keyed by `param_names` (item access — `bounds["A"]`).
-A transition shim (`__getattr__`) bridges legacy attribute access
-(`bounds.A`) for the writer/GUI consumers until they migrate (P5/P6).
+`ParameterBounds` is keyed by `param_names` (item access — `bounds["A"]`;
+the attribute bridge `bounds.A` is gone).  It also carries the card it was
+read from (`source_uri`, `level`) and the checksum of that card's values
+as read (`value_digest`, 2026-12-22); `used()` gives `{source_uri:
+value_digest}`, what a calibration run records with its link to the card.
 
 ## Stress-backend contract
 
@@ -168,7 +170,7 @@ sigma = jc_stress_np(theta, eps, edot, Tstar, edot_ref=2000.0)
 - `tests/models/constitutive/test_johnson_cook.py` — JC reference-state
   sanity, numpy↔torch parity, torch differentiability, registry
   resolution, the JC/ZA bounds-metadata contracts, `models_for_family`,
-  and the `ParameterBounds` container + attribute-bridge.
+  and the `ParameterBounds` container (item access only, `used()`).
 - `tests/models/constitutive/test_zerilli_armstrong.py` — MAT_065 FCC/BCC
   hand-computed reference point, numpy↔torch parity, differentiability,
   and the documented branch asymmetry (mu scales the FCC thermal+strain

@@ -303,26 +303,49 @@ class TestRoundTrip:
         assert g.value(cfg, dyn.hasMinStressThreshold) is None
         assert g.value(cfg, dyn.hasEquilibriumGatedStart).toPython() is True
 
-    def test_included_files_are_recorded(self, tmp_path):
+    def test_included_files_are_recorded(self, tmp_path, monkeypatch):
         from rdflib import Graph, URIRef
         from rdflib.namespace import PROV
 
+        from dynamat.config import config
         from dynamat.ontology.payload_checksum import read_used_files
 
+        # A test file node (``_processed_csv``): read_used_files reads test files only.
+        file_uri = f"{DYN}DYNML_SS316_0001_SHPBTest_processed_csv"
+        # Its specimen out of sight, not the lab's: the copy step keeps the
+        # links of a version it cannot judge (test_kept_analyses.py).
+        monkeypatch.setattr(config, "resolve_specimen_dir",
+                            lambda specimen_id: tmp_path / "specimens" / specimen_id)
         folder = self._write(tmp_path, test_manifest=[
-            {"test_uri": "http://x/T0", "included": True, "file_uri": "http://x/F0",
+            {"test_uri": "http://x/T0", "included": True, "file_uri": file_uri,
              "file_checksum": "a" * 64, "analysis_uri": "http://x/A0"},
             {"test_uri": "http://x/T1", "included": False, "file_uri": "", "file_checksum": "",
              "analysis_uri": ""},
         ], predecessor_uri=f"{DYN}SS316_JCBounds")
         graph = Graph().parse(folder / "JCBOUNDS_SS316_001_derivation_activity.ttl", format="turtle")
         activity = next(graph.subjects(PROV.used, None))
-        assert read_used_files(graph, activity) == {"http://x/F0": "a" * 64}
+        assert read_used_files(graph, activity) == {file_uri: "a" * 64}
         # An input is used, an activity informs: the card it started from is the first.
         assert set(graph.objects(activity, PROV.used)) == {
-            URIRef("http://x/F0"), URIRef(f"{DYN}SS316_JCBounds")}
+            URIRef(file_uri), URIRef(f"{DYN}SS316_JCBounds")}
         assert set(graph.objects(activity, PROV.wasInformedBy)) == {
             URIRef("http://x/T0"), URIRef("http://x/A0")}
+
+    def test_card_carries_the_checksum_of_its_values(self, tmp_path):
+        # Stamped by the writer; what discovery computes on reading it.
+        from rdflib import Graph, URIRef
+
+        from dynamat.ontology.card_digest import card_value_digest
+        from dynamat.ontology.payload_checksum import VALUE_DIGEST, read_checksums
+        from dynamat.ontology.query.bounds_card_index import list_bounds_cards
+
+        folder = self._write(tmp_path)
+        g = Graph().parse(folder / "SS316_JCBounds_001_bounds_card.ttl", format="turtle")
+        card = URIRef(f"{DYN}SS316_JCBounds_001")
+        digest = card_value_digest(g, card)
+        assert read_checksums(g, card, VALUE_DIGEST) == {digest}
+        [summary] = list_bounds_cards([tmp_path], "SS316", SS316)
+        assert summary.value_digest == digest
 
     def test_corridors_are_typed(self, tmp_path):
         from rdflib import Graph, Namespace

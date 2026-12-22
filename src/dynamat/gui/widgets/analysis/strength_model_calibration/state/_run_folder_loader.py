@@ -83,7 +83,7 @@ from rdflib import Graph, URIRef
 from rdflib.namespace import RDF, RDFS, XSD
 
 from dynamat.ontology.payload_checksum import (
-    RunInputCheck, compare_run_inputs, read_used_files, shorten_names,
+    RunInputCheck, compare_run_inputs, read_used_files, read_used_values, shorten_names,
 )
 from dynamat.ontology.run_inputs import run_tests
 
@@ -206,6 +206,9 @@ class RunIdentity:
         blocks ``0.0`` members and warns on ``None``.
     used_files : tuple of (str, str)
         Each input file the run recorded and its checksum when read.
+    bounds_digests : tuple of (str, str)
+        Each bounds card the run recorded with the checksum of its values
+        when read; empty for a run written before they were recorded.
     """
 
     run_dir: Path
@@ -228,6 +231,7 @@ class RunIdentity:
     random_constitutive_init: bool | None = None
     # Empty for a run written before checksums were recorded.
     used_files: tuple[tuple[str, str], ...] = ()
+    bounds_digests: tuple[tuple[str, str], ...] = ()
 
 
 def _as_sorted_pairs(mapping: Any) -> tuple:
@@ -322,6 +326,7 @@ def read_run_identity(run_dir: Path) -> RunIdentity:
             activity_graph, activity_uri,
         ),
         used_files=tuple(sorted(read_used_files(activity_graph, activity_uri).items())),
+        bounds_digests=tuple(sorted(read_used_values(activity_graph, activity_uri).items())),
     )
 
 
