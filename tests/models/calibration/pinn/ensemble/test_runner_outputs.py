@@ -12,13 +12,19 @@ Validates that:
 - No ``surfaces/`` folder → empty list (the inline path's shape).
 - Files are listed with ``surfaces/``-relative paths and activity-
   scoped URIs, in sorted order; sub-directories are skipped.
+- A seed trained inside the ensemble names the dataset's bounds card and
+  its ranges, as a single-seed run does.
 """
 
 from __future__ import annotations
 
 from types import SimpleNamespace
 
-from dynamat.models.calibration.pinn.ensemble.runner import EnsembleRunner
+import pytest
+
+from dynamat.models.calibration.pinn.core.config import TrainingConfig
+from dynamat.models.calibration.pinn.ensemble import runner as R
+from dynamat.models.calibration.pinn.ensemble.runner import EnsembleConfig, EnsembleRunner
 
 
 class TestEnsembleSurfaceFiles:
@@ -48,3 +54,53 @@ class TestEnsembleSurfaceFiles:
             "RUN_CalibActivity_surface_residual_surface"
         )
         assert all(e["label"].startswith("Ensemble surface ") for e in entries)
+
+
+class TestSeedPayloads:
+
+    @pytest.mark.parametrize("source_uri", ["dyn:SS316_JCBounds_001", ""])
+    def test_a_seed_names_its_bounds_card_and_ranges(self, monkeypatch, tmp_path, source_uri):
+        from dynamat.models.calibration.io import ttl_writer
+        from dynamat.models.calibration.pinn.core import training
+
+        seen = {}
+
+        class Stop(Exception):
+            pass
+
+        class Writer:
+            def __init__(self, _om):
+                pass
+
+            def write_activity(self, payload, _path):
+                seen["activity"] = payload
+
+            def write_parameter_card(self, payload, _path):
+                seen["card"] = payload
+                raise Stop
+
+        params = {"A": 280.0, "B": 900.0, "n": 0.6, "C": 0.02, "m": 1.0}
+        trained = SimpleNamespace(jc_params=params, converged=True, convergence_epoch=10)
+        monkeypatch.setattr(training, "PINNTrainer",
+                            lambda *_a, **_k: SimpleNamespace(train=lambda: trained))
+        monkeypatch.setattr(R, "rederive_seed_snapshot", lambda *_a, **_k: SimpleNamespace(
+            jc_params=params, stage="final", fell_back=False,
+            bundle=SimpleNamespace(
+                network=None, parameter_layer=None, sigmoid_values={}, assessment={},
+                uncertainty={"standard_errors": {}}, epoch=10)))
+        monkeypatch.setattr(ttl_writer, "CalibrationTTLWriter", Writer)
+        dataset = SimpleNamespace(
+            material_name="SS316", material_uri="dyn:SS316", model=None, edot_ref=1.0, tests=[],
+            strain_range=(0.0, 0.2), strain_rate_range=(1e3, 4e3), T_star_range=(0.0, 0.1),
+            T_melt_K=1700.0, T_room_K=293.0, density=8000.0, specific_heat=500.0,
+            taylor_quinney=0.9, elastic_modulus=193e3,
+            jc_bounds=SimpleNamespace(source_uri=source_uri))
+        runner = EnsembleRunner(
+            dataset, EnsembleConfig(n_seeds=3, seeds=[1, 2, 3], training_config=TrainingConfig()),
+            tmp_path, created_by="dyn:User_Test")
+        with pytest.raises(Stop):
+            runner._run_single_seed(1, 1)
+        assert seen["activity"]["bounds_uri"] == source_uri
+        assert [c["property"] for c in seen["card"]["applicability"]] == [
+            "dyn:hasApplicableStrainRange", "dyn:hasApplicableStrainRateRange",
+            "dyn:hasApplicableTstarRange"]

@@ -651,8 +651,8 @@ def _load_ensemble(
         )
 
     # Bounds link: the ensemble activity carries it like a single-seed
-    # one; fall back to the first seed's activity for runs where only
-    # the seeds recorded it.
+    # one (since 2026-12-20); fall back to the first seed's activity
+    # where only the seeds recorded it, or where they differ.
     used_bounds_uri = _read_used_bounds(activity_graph, activity_uri)
     if used_bounds_uri is None and seed_activity_graph is not None:
         used_bounds_uri = _read_used_bounds(
@@ -953,19 +953,18 @@ def _read_method_uri(g, activity_uri):
 
 
 def _read_used_bounds(g, activity_uri):
-    """Read the model-typed bounds link off an activity, or ``None``.
+    """The one bounds card an activity names, or ``None``.
 
     Tries ``dyn:usedJCBounds`` then ``dyn:usedZABounds`` — the
     predicate is model-typed, but an activity only ever carries its own
     family's link, so probing both is simpler than threading the model
     in.  ``None`` for runs written before the link existed, which
-    restores as automatic resolution.
+    restores as automatic resolution, and for an ensemble merged over
+    members with different cards, whose dataset is its first member's.
     """
-    for local in ("usedJCBounds", "usedZABounds"):
-        obj = g.value(activity_uri, URIRef(f"{_DYN}{local}"))
-        if obj is not None:
-            return str(obj)
-    return None
+    cards = [str(obj) for local in ("usedJCBounds", "usedZABounds")
+             for obj in g.objects(activity_uri, URIRef(f"{_DYN}{local}"))]
+    return cards[0] if len(cards) == 1 else None
 
 
 def _read_random_constitutive_init(g, activity_uri):

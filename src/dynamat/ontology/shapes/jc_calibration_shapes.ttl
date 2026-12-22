@@ -16,9 +16,10 @@
 
 # =============================================================================
 # DynaMat Platform - JC Calibration SHACL Shapes
-# 5 shapes validating JC-PINN calibration vocabulary
+# Shapes validating the calibration vocabulary
 #
 # 1. JCParameterCardShape — fitted JC parameters with provenance and quality
+# 1b. ApplicabilityRangesShape — the ranges a JC or ZA card applies over
 # 2. JCCalibrationActivityShape — single-seed calibration activity
 # 3. CalibrationConfigShape — threshold/weighting configuration
 # 4. EnsembleParameterCardShape — consensus parameters from ensemble
@@ -215,6 +216,40 @@ dyn:JCParameterCardShape a sh:NodeShape ;
         sh:class dyn:MAT224Table ;
         sh:name "MAT_224 Tables" ;
         sh:description "Typed link to LS-DYNA MAT_224 load-curve files produced by this calibration run" ;
+    ] .
+
+
+#################################################################
+#    1b. ApplicabilityRangesShape
+#################################################################
+
+# Both card families, ensembles included (subclasses).  No minCount: a card
+# written without a dataset states no range.  The unit and the quantity kind
+# are not checked: the shapes generated from dyn:hasUnit and
+# qudt:hasQuantityKind accept any corridor node, here as on the bounds cards.
+dyn:ApplicabilityRangesShape a sh:NodeShape ;
+    sh:targetClass dyn:JCParameterCard, dyn:ZAParameterCard ;
+    rdfs:comment "Validates the ranges a Johnson-Cook or Zerilli-Armstrong parameter card applies over" ;
+
+    sh:property [
+        sh:path dyn:hasApplicableStrainRange ;
+        sh:node dyn:BoundsQuantityValueShape ;
+        sh:maxCount 1 ;
+        sh:name "Applicable Strain Range" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasApplicableStrainRateRange ;
+        sh:node dyn:BoundsQuantityValueShape ;
+        sh:maxCount 1 ;
+        sh:name "Applicable Strain-Rate Range" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasApplicableTstarRange ;
+        sh:node dyn:BoundsQuantityValueShape ;
+        sh:maxCount 1 ;
+        sh:name "Applicable T* Range" ;
     ] .
 
 

@@ -47,6 +47,7 @@ _EXPECTED_ALL = {
     "EnsembleTTLWriter",
     "TrainingCardWriter",
     "JC_PARAM_MAP",
+    "applicability_conditions",
     # Run-name identity helpers — the token these writers embed in every
     # card / activity URI, parsed back out by downstream display code.
     "RUN_NAME_RE",

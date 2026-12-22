@@ -5,8 +5,7 @@ shared-writer input dicts from the per-method FitResult /
 UncertaintyResult / DiagnosticsResult / CalibrationDataset and
 delegates the actual RDF + JSON emission to
 :mod:`dynamat.models.calibration.io`.  Tests exercise both the
-driver-level assembly + the two private helpers (``_build_applicability``,
-``_build_analysis_files``) directly.
+driver-level assembly and the private ``_build_analysis_files`` directly.
 
 Validates that:
 - ``write_outputs`` returns a dict with the documented keys
@@ -24,9 +23,6 @@ Validates that:
   ``dyn:hasHyperparameterConfig`` triple on the activity).
 - ``fit_config`` supplied → ``dyn:SimplifiedFitHyperparameterConfig``
   BNode appears on the activity.
-- ``_build_applicability``: emits 0, 1, 2, or 3 conditions based on
-  which dataset attributes are present; each carries the documented
-  quantity-kind + unit URI.
 - ``_build_analysis_files``: 3 reference dicts with documented keys
   (uri, label, path, vis_type).
 """
@@ -43,7 +39,6 @@ from rdflib import RDF, Graph, URIRef
 
 from dynamat.models.calibration.fit.io.writer import (
     _build_analysis_files,
-    _build_applicability,
     write_outputs,
 )
 
@@ -493,56 +488,6 @@ class TestFitConfigDispatch:
         activity = DYN["JCFit_A356"]
         hp = list(g.objects(activity, DYN.hasHyperparameterConfig))
         assert len(hp) == 1
-
-
-# ============================================================================
-# _build_applicability
-# ============================================================================
-
-class TestBuildApplicability:
-
-    def test_all_three_ranges_present_yields_three_conditions(self):
-        ds = _make_dataset()  # has all three ranges by default
-        result = _build_applicability(ds)
-        assert len(result) == 3
-
-    def test_each_condition_has_documented_keys(self):
-        ds = _make_dataset()
-        result = _build_applicability(ds)
-        for cond in result:
-            assert set(cond.keys()) == {"quantity_kind", "lower", "upper", "unit"}
-
-    def test_strain_condition_uses_dimensionless_unitless(self):
-        ds = _make_dataset()
-        result = _build_applicability(ds)
-        # First condition (strain) has the documented quantity_kind + unit.
-        assert result[0]["quantity_kind"] == "qkdv:DimensionlessRatio"
-        assert result[0]["unit"] == "unit:UNITLESS"
-
-    def test_strain_rate_condition_uses_strain_rate_per_sec(self):
-        ds = _make_dataset()
-        result = _build_applicability(ds)
-        # Second condition (strain_rate).
-        assert result[1]["quantity_kind"] == "qkdv:StrainRate"
-        assert result[1]["unit"] == "unit:PER-SEC"
-
-    def test_t_star_condition_uses_dimensionless_unitless(self):
-        ds = _make_dataset()
-        result = _build_applicability(ds)
-        # Third condition (T_star).
-        assert result[2]["quantity_kind"] == "qkdv:DimensionlessRatio"
-        assert result[2]["unit"] == "unit:UNITLESS"
-
-    def test_missing_range_attributes_omit_conditions(self):
-        # Only strain_range present.
-        ds = SimpleNamespace(strain_range=(0.0, 0.3))
-        result = _build_applicability(ds)
-        assert len(result) == 1
-
-    def test_no_range_attributes_returns_empty_list(self):
-        ds = SimpleNamespace()
-        result = _build_applicability(ds)
-        assert result == []
 
 
 # ============================================================================

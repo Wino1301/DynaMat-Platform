@@ -28,6 +28,9 @@ for the calibration RDF schema (Decision 6 of the doc pass).
   (``_jc_param_qv``), calibration-config + applicability-condition +
   DQV-measurement + analysis-files writers — so the only ensemble-
   specific code is the two ``write_ensemble_*`` driver methods.
+- :mod:`dynamat.models.calibration.io.applicability` —
+  :func:`applicability_conditions` reads the strain / strain-rate / T*
+  ranges a card applies over off its dataset, for every card producer.
 - :mod:`dynamat.models.calibration.io.json_writer` — :class:`TrainingCardWriter` produces the
   ``training_card.json`` reproducibility record.  Pure-JSON output
   with numpy-type sanitisation (recursive ``_sanitize`` over dicts
@@ -98,6 +101,8 @@ Public API
 - :class:`TrainingCardWriter`
 - :data:`JC_PARAM_MAP` — shared JC-parameter → ontology mapping
   (consumed by both TTL writers).
+- :func:`applicability_conditions` — a card's ``applicability`` payload
+  (see :mod:`.applicability`).
 - :class:`RunName`, :func:`parse_run_name`, :func:`renumbered_run_name`,
   :func:`run_display_label`, :func:`card_local_name`,
   :func:`run_name_from_card_uri`, :data:`RUN_NAME_RE` — the run-name
@@ -106,6 +111,7 @@ Public API
   from the card URI it names (see :mod:`.run_names`).
 """
 
+from .applicability import applicability_conditions
 from .ensemble_writer import EnsembleTTLWriter
 from .json_writer import TrainingCardWriter
 from .run_names import (
@@ -124,6 +130,7 @@ __all__ = [
     "EnsembleTTLWriter",
     "TrainingCardWriter",
     "JC_PARAM_MAP",
+    "applicability_conditions",
     "RUN_NAME_RE",
     "RunName",
     "card_local_name",

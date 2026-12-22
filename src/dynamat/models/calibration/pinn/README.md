@@ -48,7 +48,7 @@ The package is the source of truth for the PINN ontology coupling.  Direct write
 - `dyn:PINNHyperparameterConfig` — BNode carrying 33 training hyperparameter properties.
 - `dyn:CalibrationConfig` — BNode carrying DQV gating + loader data-window knobs.
 - `dyn:AnalysisFile` — referenced CSV outputs with `dyn:hasFilePath`.
-- `qudt:QuantityValue` — every measurement (parameter values, applicability bounds, uncertainty).
+- `qudt:QuantityValue` — every measurement (parameter values, uncertainty); `dyn:BoundsQuantityValue` — the applicability ranges.
 - `dyn:ActivationFunction` / `dyn:OutputActivation` / `dyn:Optimizer` — enumerated choice classes whose individuals back the dropdowns on the wizard's Training Configuration page.  Each individual carries `dyn:hasTorchName` (e.g. `"silu"`, `"softplus"`, `"sgd"`) — the literal the trainer/`network._ACT_MAP` dispatches on.  Activity TTL records the URI (e.g. `dyn:hasActivation dyn:Activation_SiLU`) so the chosen function is queryable, not an opaque string.
 
 **Properties** (training/curriculum/optimiser):
@@ -56,7 +56,7 @@ The package is the source of truth for the PINN ontology coupling.  Direct write
 
 **Properties** (parameter cards):
 - `dyn:hasJCYieldStrength`, `dyn:hasHardeningConstant`, `dyn:hasJCHardeningExponent`, `dyn:hasStrainRateCoefficient`, `dyn:hasThermalSofteningCoefficient` — the 5 JC parameters (A/n are gray-zone subproperties of the shared material parents).
-- `dyn:forMaterial`, `dyn:isActive`, `dyn:hasIdentifiabilityFlag_M`, `dyn:hasApplicabilityCondition`, `dyn:hasEnsembleIQR`.
+- `dyn:forMaterial`, `dyn:isActive`, `dyn:hasIdentifiabilityFlag_M`, `dyn:hasApplicableStrainRange` / `dyn:hasApplicableStrainRateRange` / `dyn:hasApplicableTstarRange`, `dyn:hasEnsembleIQR`.
 
 **DQV metrics** (ensemble cards):
 - `dyn:ParamSpreadMetric` — max CV across the 5 JC parameters.

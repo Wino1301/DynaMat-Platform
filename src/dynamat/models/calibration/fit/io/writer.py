@@ -16,7 +16,8 @@ calibration artefact trio:
   :class:`dyn:JCParameterCard` with five ``qudt:QuantityValue``
   BNodes for the fitted JC parameters (each carrying
   ``qudt:standardUncertainty`` from the uncertainty result), the
-  ``dyn:hasApplicability`` bounds, the six DQV
+  applicability ranges (``dyn:hasApplicableStrainRange`` and its
+  siblings, from the shared :func:`applicability_conditions`), the six DQV
   ``dqv:QualityMeasurement`` BNodes, and
   ``dyn:hasIdentifiabilityFlag_M``.
 - ``<output_dir>/training_card.json`` — pure-JSON reproducibility
@@ -42,9 +43,6 @@ provides:
   method-aware dispatch (the ontology's ``gui:hasFieldName``
   annotations on the 5 SimplifiedFit properties drive the
   serialisation).
-- :class:`qkdv:DimensionlessRatio` / :class:`qkdv:StrainRate` /
-  :class:`unit:UNITLESS` / :class:`unit:PER-SEC` — quantity-kind +
-  unit URIs (prefixed forms) attached to applicability conditions.
 - ``created_by`` in both payloads, which the shared writer emits as
   ``dyn:hasCreatedBy`` (activity + card) and ``dyn:hasUser`` (activity)
   alongside the date / version stamps.
@@ -164,6 +162,7 @@ def write_outputs(
     ValueError
         If ``created_by`` is empty (checked before anything is written).
     """
+    from dynamat.models.calibration.io.applicability import applicability_conditions
     from dynamat.models.calibration.io.ttl_writer import CalibrationTTLWriter
     from dynamat.models.calibration.io.json_writer import TrainingCardWriter
 
@@ -236,7 +235,7 @@ def write_outputs(
         # Reference strain rate the fitted C is expressed against —
         # emitted as dyn:hasReferenceStrainRate on the card TTL.
         "edot_ref": getattr(dataset, "edot_ref", 1.0),
-        "applicability": _build_applicability(dataset),
+        "applicability": applicability_conditions(dataset),
         "dqv_metrics": diagnostics_result.dqv_metrics,
         # Per-parameter flags (dyn:hasIdentifiabilityFlag on each
         # parameter's QV BNode) — the model-agnostic carrier, and the
@@ -340,52 +339,6 @@ def write_outputs(
 
     logger.info("Fit outputs written to %s", output_dir)
     return paths
-
-
-def _build_applicability(dataset: "CalibrationDataset") -> list[dict[str, str | float]]:
-    """Assemble the three :class:`dyn:hasApplicability` bound conditions.
-
-    Each condition pairs a ``qudt:hasQuantityKind`` URI with the
-    observed ``[lower, upper]`` range and a unit URI; the writer
-    serialises them as ``qudt:QuantityValue`` BNodes carrying
-    ``qudt:lowerBound`` and ``qudt:upperBound`` literals.
-
-    Returns
-    -------
-    list[dict]
-        One dict per condition with keys ``quantity_kind`` /
-        ``lower`` / ``upper`` / ``unit``.  Prefixed URIs throughout
-        (``qkdv:`` / ``unit:``); resolved by
-        :meth:`NamespaceManager.resolve_prefixed_uri` at write time.
-    """
-    conditions: list[dict[str, str | float]] = []
-
-    if hasattr(dataset, "strain_range"):
-        conditions.append({
-            "quantity_kind": "qkdv:DimensionlessRatio",
-            "lower": dataset.strain_range[0],
-            "upper": dataset.strain_range[1],
-            "unit": "unit:UNITLESS",
-        })
-
-    if hasattr(dataset, "strain_rate_range"):
-        conditions.append({
-            "quantity_kind": "qkdv:StrainRate",
-            "lower": dataset.strain_rate_range[0],
-            "upper": dataset.strain_rate_range[1],
-            "unit": "unit:PER-SEC",
-        })
-
-    if hasattr(dataset, "T_star_range"):
-        conditions.append({
-            "quantity_kind": "qkdv:DimensionlessRatio",
-            "lower": dataset.T_star_range[0],
-            "upper": dataset.T_star_range[1],
-            "unit": "unit:UNITLESS",
-        })
-
-    return conditions
-
 
 
 def _build_ensemble_block(ensemble_result: Any) -> dict[str, Any]:

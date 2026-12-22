@@ -732,7 +732,9 @@ def rewrite_seed_cards(
     ontology_manager : OntologyManager
         Namespace resolution for :class:`CalibrationTTLWriter`.
     applicability : list[dict]
-        Applicability-condition payload, identical for every seed
+        Applicability payload
+        (:func:`~dynamat.models.calibration.io.applicability.applicability_conditions`),
+        identical for every seed
         (they share the dataset).
     dqv_metrics_fn : callable
         ``summary -> list[dict]`` reshaper — the runner's

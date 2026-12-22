@@ -9,7 +9,7 @@ Single-function driver that assembles the calibration artefact trio and delegate
 Three files land in `output_dir/`:
 
 - **`calibration_activity.ttl`** — `dyn:JCCalibrationActivity` with `dyn:hasMethod "SimplifiedFit"`, PROV-O timestamps + `used` test links + `generated` card link, `dyn:hasCalibrationConfig` BNode (DQV gates + loader data-window knobs), three `dyn:AnalysisFile` references for the trio.
-- **`parameter_card.ttl`** — `dyn:JCParameterCard` with five JC parameter `qudt:QuantityValue` BNodes (each carrying `qudt:standardUncertainty`), `dyn:hasApplicability` bounds, six `dqv:QualityMeasurement` BNodes, `dyn:hasIdentifiabilityFlag_M`.
+- **`parameter_card.ttl`** — `dyn:JCParameterCard` with five JC parameter `qudt:QuantityValue` BNodes (each carrying `qudt:standardUncertainty`), the applicability ranges (`dyn:hasApplicableStrainRange` and its siblings, from `calibration.io.applicability_conditions`), six `dqv:QualityMeasurement` BNodes, `dyn:hasIdentifiabilityFlag_M`.
 - **`training_card.json`** — pure-JSON reproducibility record carrying everything the TTL captures plus the full covariance + correlation matrices and the scipy optimiser diagnostics.
 
 This package owns no RDF emission itself — every triple goes through `calibration.io.ttl_writer.CalibrationTTLWriter` or `calibration.io.json_writer.TrainingCardWriter`.  Adding a new applicability condition or DQV metric means updating the writer in `calibration.io` once; both the PINN and Fit methods pick it up automatically.
@@ -19,7 +19,6 @@ This package owns no RDF emission itself — every triple goes through `calibrat
 None directly added at the writer-driver level — every URI emission goes through `calibration.io`.  This module provides:
 
 - `dyn:hasMethod "SimplifiedFit"` on the activity.
-- `qkdv:DimensionlessRatio` / `qkdv:StrainRate` / `unit:UNITLESS` / `unit:PER-SEC` — quantity-kind + unit URIs (prefixed forms) attached to applicability conditions.
 
 ## Public API
 

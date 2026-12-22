@@ -54,6 +54,8 @@ Ontology Terms section) plus the ensemble-only:
 - ``dyn:hasEnsembleIQR`` (double literal on each JC param QV BNode).
 - ``prov:wasInformedBy`` (ensemble activity → seed activities, the tests
   and the analyses whose files were read).
+- ``dyn:usedJCBounds`` / ``dyn:usedZABounds`` (ensemble activity → the
+  bounds cards its members were trained on).
 - ``prov:hadMember`` (ensemble card → seed cards).
 - ``prov:used`` / ``prov:qualifiedUsage`` / ``dyn:hasChecksum`` (each processed CSV read).
 
@@ -130,6 +132,9 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
             - ``test_uris`` : list[str].
             - ``used_files`` / ``analyses`` : dict[str, str], optional —
               as in :meth:`CalibrationTTLWriter.write_activity`.
+            - ``bounds_uris`` : list[str], optional — the bounds cards
+              the members were trained on: one, or several when a merge
+              accepted members with different cards.
             - ``config`` : dict — calibration config form data.
               Threaded from the wizard's
               ``state.calibration_config_form_data``; required by
@@ -205,6 +210,9 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
             files=data.get("used_files"),
             analyses=(data.get("analyses") or {}).values(),
         )
+
+        # Bounds — model-typed link, as on the members' own activities
+        self._write_bounds_links(g, activity_uri, model, data.get("bounds_uris") or ())
 
         # CalibrationConfig BNode (same structure as single-run)
         cfg = data.get("config", {})

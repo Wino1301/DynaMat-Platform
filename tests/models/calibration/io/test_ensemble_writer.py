@@ -92,6 +92,30 @@ class TestWriteEnsembleActivity:
                                         "ensemble_size": 3, "used_files": files}, out)
         assert read_used_files(Graph().parse(out, format="turtle"), writer._ns.DYN["EnsembleAct_Files"]) == files
 
+    @pytest.mark.parametrize("cards", [[], [""], ["Card_1"], ["Card_1", "Card_2"]])
+    def test_bounds_links(self, writer, tmp_path, cards):
+        # One card per distinct member card; a run without one states none.
+        out = tmp_path / "act.ttl"
+        writer.write_ensemble_activity(
+            {"created_by": _CREATOR, "activity_id": "EnsembleAct_Bounds", "ensemble_size": 3,
+             "bounds_uris": [c and f"dyn:{c}" for c in cards]}, out)
+        DYN = writer._ns.DYN
+        linked = set(Graph().parse(out, format="turtle").objects(
+            DYN["EnsembleAct_Bounds"], DYN.usedJCBounds))
+        assert linked == {DYN[c] for c in cards if c}
+
+    def test_bounds_link_is_the_models(self, writer, tmp_path):
+        from dynamat.models.constitutive import get_model
+
+        out = tmp_path / "act.ttl"
+        writer.write_ensemble_activity(
+            {"created_by": _CREATOR, "activity_id": "EnsembleAct_ZA", "ensemble_size": 3,
+             "model": get_model("zerilli_armstrong_fcc"), "bounds_uris": ["dyn:Card_1"]}, out)
+        DYN = writer._ns.DYN
+        graph = Graph().parse(out, format="turtle")
+        assert (DYN["EnsembleAct_ZA"], DYN.usedZABounds, DYN["Card_1"]) in graph
+        assert not list(graph.subject_objects(DYN.usedJCBounds))
+
     def test_returns_same_path(self, writer, tmp_path):
         out = tmp_path / "ensemble_activity.ttl"
         data = {"created_by": _CREATOR,

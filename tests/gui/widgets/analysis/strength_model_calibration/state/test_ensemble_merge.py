@@ -355,11 +355,11 @@ class TestMergeBlockedException:
 
 
 class TestMergedSelection:
-    """The ensemble records how its tests were chosen, as its members do."""
+    """The ensemble records what its members do: how the tests were chosen, the bounds card."""
 
-    def test_gates_batches_and_exclusions_reach_the_writer(
-        self, patched_reader, monkeypatch, tmp_path,
-    ):
+    @pytest.fixture
+    def merge(self, patched_reader, monkeypatch, tmp_path):
+        """``merge(runs)`` merges up to the runner and returns its keywords."""
         from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
             _run_folder_loader as L,
         )
@@ -368,9 +368,6 @@ class TestMergedSelection:
         )
         from dynamat.models.calibration.pinn.ensemble import runner as R
 
-        runs = _trio()
-        for ident in runs:
-            patched_reader[ident.run_name] = ident
         member = CalibrationState(
             calibration_config_form_data={"dyn:hasStressDropFraction": 0.9},
             quality_measurement_criteria={"dyn:CCCMetric": (">=", 0.9)},
@@ -386,17 +383,39 @@ class TestMergedSelection:
         class Stop(Exception):
             pass
 
-        def runner(*_args, calibration_config, **_kwargs):
-            seen.update(calibration_config)
+        def runner(*_args, **kwargs):
+            seen.update(kwargs)
             raise Stop
 
         monkeypatch.setattr(R, "EnsembleRunner", runner)
-        with pytest.raises(Stop):
-            EM.merge_runs_into_ensemble(
-                [i.run_dir for i in runs], ontology_manager=None,
-                created_by="dyn:User_A", destination=tmp_path / "ensemble",
-            )
-        assert seen == {
+
+        def merge(runs):
+            for ident in runs:
+                patched_reader[ident.run_name] = ident
+            with pytest.raises(Stop):
+                EM.merge_runs_into_ensemble(
+                    [i.run_dir for i in runs], ontology_manager=None, allow_mismatch=True,
+                    created_by="dyn:User_A", destination=tmp_path / "ensemble",
+                )
+            return seen
+
+        return merge
+
+    @pytest.mark.parametrize("recorded, linked", [
+        (("A", "A", "A"), ["A"]),
+        (("A", "B", "A"), ["A", "B"]),
+        ((None, None, None), []),
+        ((None, "B", "B"), ["B"]),
+    ])
+    def test_bounds_cards_are_the_members_own(self, merge, recorded, linked):
+        # Not the dataset's card, which is the first member's or, where that
+        # member recorded none, whatever resolves today.
+        runs = [_identity(f"JCPINN_SS316_00{i}", seed=i, bounds_uri=card and f"dyn:{card}")
+                for i, card in enumerate(recorded, 1)]
+        assert merge(runs)["bounds_uris"] == [f"dyn:{card}" for card in linked]
+
+    def test_gates_batches_and_exclusions_reach_the_writer(self, merge):
+        assert merge(_trio())["calibration_config"] == {
             "dyn:hasStressDropFraction": 0.9,
             "quality_measurement_criteria": {"dyn:CCCMetric": (">=", 0.9)},
             "quality_assessment_criteria": {"dyn:Usable": True},
