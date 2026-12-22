@@ -83,7 +83,8 @@ from rdflib import Graph, URIRef
 from rdflib.namespace import RDF, RDFS, XSD
 
 from dynamat.ontology.payload_checksum import (
-    RunInputCheck, compare_run_inputs, read_used_files, read_used_values, shorten_names,
+    RunInputCheck, compare_run_inputs, read_derivations, read_used_files, read_used_values,
+    shorten_names,
 )
 from dynamat.ontology.run_inputs import run_tests
 
@@ -542,7 +543,9 @@ def _load_single_seed(
         dataset, run_tests(activity_graph, activity_uri), excluded_test_uris,
         run_dir.name,
     )
-    input_check = _check_inputs(activity_graph, activity_uri, dataset, run_dir.name)
+    input_check = _check_inputs(
+        activity_graph, activity_uri, card_graph, card_uri, dataset, run_dir, ontology_manager,
+    )
     # dataset.model is the crystal-structure-resolved variant — the canonical
     # model for the activity; fall back to the card-detected model when the
     # dataset doesn't carry one (e.g. a pre-model dataset).
@@ -676,7 +679,9 @@ def _load_ensemble(
         dataset, run_tests(activity_graph, activity_uri), excluded_test_uris,
         run_dir.name,
     )
-    input_check = _check_inputs(activity_graph, activity_uri, dataset, run_dir.name)
+    input_check = _check_inputs(
+        activity_graph, activity_uri, card_graph, card_uri, dataset, run_dir, ontology_manager,
+    )
     model = getattr(dataset, "model", None) or run_model
     ctx = _ctx_from_dataset(dataset)
 
@@ -1413,18 +1418,77 @@ def _keep_run_tests(dataset, tests, excluded_test_uris, run_name):
     return dataset.with_exclusions(extra), sorted(extra.union(excluded_test_uris or ()))
 
 
-def _check_inputs(activity_graph, activity_uri, dataset, run_name) -> RunInputCheck:
-    """Compare the files the run recorded with the files just reloaded.
+def _check_inputs(
+    activity_graph, activity_uri, card_graph, card_uri, dataset, run_dir, ontology_manager,
+) -> RunInputCheck:
+    """Compare the files and cards the run recorded with what they hold now.
 
-    Logs one line when some changed.  A run written before checksums were
-    recorded has nothing to compare, and is not reported here.
+    The files with the ones just reloaded; the bounds cards the run searched
+    in and the card it was derived from with those cards as they are now
+    (:func:`_card_values_now`).  Logs one line when something changed.  A run
+    written before checksums were recorded has nothing to compare, and is
+    not reported here.
     """
     recorded = read_used_files(activity_graph, activity_uri)
     current = dataset.used_files() if hasattr(dataset, "used_files") else {}
-    check = compare_run_inputs(recorded, current, run_tests(activity_graph, activity_uri))
-    if check.recorded and not check.ok:
-        logger.warning("%s: %s", run_name, check.summary())
+    cards = {**read_used_values(activity_graph, activity_uri),
+             **read_derivations(card_graph, card_uri)}
+    check = compare_run_inputs(
+        recorded, current, run_tests(activity_graph, activity_uri),
+        cards=cards, cards_now=_card_values_now(cards, run_dir, card_graph, card_uri,
+                                                ontology_manager),
+    )
+    if check.differences:
+        logger.warning("%s: %s", run_dir.name, check.summary())
     return check
+
+
+def _card_values_now(cards, run_dir, card_graph, card_uri, ontology_manager) -> dict[str, str | None]:
+    """The checksum of each of *cards*' values as it is now; ``None`` for one not found.
+
+    A bounds card is found as a calibration run finds it: a derivation
+    folder of the run's material in the run's calibration root
+    (:func:`~dynamat.ontology.query.bounds_card_index.list_bounds_cards`),
+    else the ontology graph (the catalog's cards).  A parameter card is
+    found in its run's folder, which is named after it
+    (``<run>_CalibCard`` in ``single_seed/<run>/`` or ``ensemble/<run>/``),
+    beside this run's.
+    """
+    from dynamat.ontology.card_digest import card_value_digest
+    from dynamat.ontology.query.bounds_card_index import list_bounds_cards
+
+    material_root = run_dir.parent.parent
+    folder_cards = {
+        c.card_uri: c.value_digest for c in list_bounds_cards(
+            [material_root.parent], material_root.name,
+            _read_material_uri(card_graph, card_uri) or "",
+        )
+    }
+    graph = getattr(ontology_manager, "graph", None)
+    now: dict[str, str | None] = {}
+    for uri in cards:
+        if uri in folder_cards:
+            now[uri] = folder_cards[uri] or None
+        elif uri.endswith("_CalibCard"):
+            run_name = uri.rsplit("#", 1)[-1].removesuffix("_CalibCard")
+            now[uri] = _parameter_card_digest(material_root, run_name, uri)
+        else:
+            now[uri] = card_value_digest(graph, uri) if graph is not None else None
+    return now
+
+
+def _parameter_card_digest(material_root: Path, run_name: str, card_uri: str) -> str | None:
+    """The checksum of a parameter card's values, from its run folder; ``None`` when not there."""
+    from dynamat.ontology.card_digest import card_value_digest
+
+    for shape in ("single_seed", "ensemble"):
+        path = material_root / shape / run_name / f"{run_name}_parameter_card.ttl"
+        if path.is_file():
+            try:
+                return card_value_digest(Graph().parse(path, format="turtle"), card_uri)
+            except Exception:  # an unreadable card is one not found
+                logger.debug("Could not read %s", path, exc_info=True)
+    return None
 
 
 def _reconstruct_training_config(

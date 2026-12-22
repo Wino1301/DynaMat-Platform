@@ -518,6 +518,11 @@ def read_derivations(graph: Graph, card: URIRef) -> dict[str, str]:
     return derived
 
 
+def _local(uri: str) -> str:
+    """The local name of *uri* (``SS316_JCBounds_001``)."""
+    return uri.rsplit("#", 1)[-1]
+
+
 def _test_name(file_uri: str) -> str:
     """Name a file node after its test, for a message: ``DYNML_SS316_0040``."""
     return name_of_test(file_uri).removesuffix("_SHPBTest")
@@ -533,7 +538,7 @@ def shorten_names(names: Collection[str]) -> str:
 @dataclass(frozen=True)
 class RunInputCheck:
     """
-    A saved run's input files against the files on disk now.
+    A saved run's input files and cards against what they hold now.
 
     Attributes
     ----------
@@ -547,23 +552,56 @@ class RunInputCheck:
         Tests the run lists without a file, beside others that have one:
         their file was replaced before the run was saved
         (:func:`~dynamat.ontology.kept_analyses.keep_run_inputs`).
+    cards : int
+        Cards the run recorded the values of (its bounds cards, the card it
+        was derived from); 0 for a run written before that.
+    cards_changed : tuple of str
+        Those cards whose values differ now.
+    cards_missing : tuple of str
+        Those cards that could not be read now.
     """
 
     recorded: int = 0
     changed: tuple[str, ...] = ()
     missing: tuple[str, ...] = ()
     unlinked: tuple[str, ...] = ()
+    cards: int = 0
+    cards_changed: tuple[str, ...] = ()
+    cards_missing: tuple[str, ...] = ()
 
     @property
     def ok(self) -> bool:
-        """True when every file the run recorded is still the one on disk."""
-        return self.recorded > 0 and not (self.changed or self.missing or self.unlinked)
+        """True when every file the run recorded is still the one on disk, and every card holds its values."""
+        return self.recorded > 0 and not self.differences
+
+    @property
+    def differences(self) -> bool:
+        """True when something the run recorded is not what it read: a file or a card."""
+        return bool(self.changed or self.missing or self.unlinked
+                    or self.cards_changed or self.cards_missing)
 
     def summary(self) -> str:
         """Say in one line what changed since the run."""
+        return "; ".join(filter(None, (self._files_summary(), self._cards_summary())))
+
+    def _cards_summary(self) -> str:
+        """What the cards part of :meth:`summary` says; ``""`` for a run that recorded none."""
+        if not self.cards:
+            return ""
+        parts = []
+        if self.cards_changed:
+            parts.append(f"{len(self.cards_changed)} of {self.cards} cards hold other values than "
+                         f"the saved run read: {shorten_names([_local(c) for c in self.cards_changed])}")
+        if self.cards_missing:
+            parts.append(f"{len(self.cards_missing)} of {self.cards} cards not found now: "
+                         f"{shorten_names([_local(c) for c in self.cards_missing])}")
+        return "; ".join(parts) or f"its {self.cards} cards hold the values it read"
+
+    def _files_summary(self) -> str:
+        """What the files part of :meth:`summary` says."""
         if not self.recorded:
             return "The saved run did not record its input files, so changes to them cannot be detected"
-        if self.ok:
+        if not (self.changed or self.missing or self.unlinked):
             return f"All {self.recorded} input files are the ones the saved run read"
         parts = []
         if self.changed:
@@ -580,9 +618,10 @@ class RunInputCheck:
 
 def compare_run_inputs(
     recorded: Mapping[str, str], current: Mapping[str, str], tests: Collection[str] = (),
+    *, cards: Mapping[str, str] | None = None, cards_now: Mapping[str, str | None] | None = None,
 ) -> RunInputCheck:
     """
-    Compare the files a run recorded with the files loaded now.
+    Compare the files and cards a run recorded with what they hold now.
 
     Parameters
     ----------
@@ -593,6 +632,12 @@ def compare_run_inputs(
         did not record is ignored.
     tests : collection of str, optional
         The tests the run rests on (:func:`~dynamat.ontology.run_inputs.run_tests`).
+    cards : mapping of str to str, optional
+        Card URI -> the checksum of its values the run recorded
+        (:func:`read_used_values`, :func:`read_derivations`).
+    cards_now : mapping of str to str or None, optional
+        Card URI -> :func:`~dynamat.ontology.card_digest.card_value_digest`
+        of the card as it is now; ``None`` or absent when it cannot be read.
 
     Returns
     -------
@@ -600,10 +645,15 @@ def compare_run_inputs(
     """
     linked = {name_of_test(uri) for uri in recorded}
     now = {without_version(uri): digest for uri, digest in current.items()}
+    cards, cards_now = cards or {}, cards_now or {}
     return RunInputCheck(
         recorded=len(recorded),
         changed=tuple(sorted(uri for uri, digest in recorded.items()
                              if now.get(without_version(uri), digest) != digest)),
         missing=tuple(sorted(uri for uri in recorded if without_version(uri) not in now)),
         unlinked=tuple(sorted(uri for uri in tests if recorded and name_of_test(uri) not in linked)),
+        cards=len(cards),
+        cards_changed=tuple(sorted(uri for uri, digest in cards.items()
+                                   if cards_now.get(uri) not in (None, digest))),
+        cards_missing=tuple(sorted(uri for uri in cards if cards_now.get(uri) is None)),
     )

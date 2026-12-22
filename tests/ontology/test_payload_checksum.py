@@ -203,6 +203,29 @@ class TestRunInputs:
             "1 of 2 input files changed since the saved run: DYNML_SS316_0040; "
             "1 of 2 input files not loaded now: DYNML_SS316_0041")
 
+    CARDS = {f"{DYN}SS316_JCBounds_001": "c" * 64, f"{DYN}JCPINN_SS316_003_CalibCard": "d" * 64}
+
+    def test_cards_unchanged(self):
+        check = PC.compare_run_inputs(self.USED, self.USED, cards=self.CARDS, cards_now=self.CARDS)
+        assert check.ok and not check.differences and check.cards == 2
+        assert check.summary() == ("All 2 input files are the ones the saved run read; "
+                                   "its 2 cards hold the values it read")
+
+    def test_cards_changed_and_missing(self):
+        now = {f"{DYN}SS316_JCBounds_001": "e" * 64, f"{DYN}JCPINN_SS316_003_CalibCard": None}
+        check = PC.compare_run_inputs(self.USED, self.USED, cards=self.CARDS, cards_now=now)
+        assert check.cards_changed == (f"{DYN}SS316_JCBounds_001",)
+        assert check.cards_missing == (f"{DYN}JCPINN_SS316_003_CalibCard",)
+        assert not check.ok and check.differences
+        assert check.summary() == (
+            "All 2 input files are the ones the saved run read; "
+            "1 of 2 cards hold other values than the saved run read: SS316_JCBounds_001; "
+            "1 of 2 cards not found now: JCPINN_SS316_003_CalibCard")
+
+    def test_a_run_without_card_checksums_says_nothing_of_them(self):
+        check = PC.compare_run_inputs(self.USED, self.USED, cards_now=self.CARDS)
+        assert check.cards == 0 and "card" not in check.summary()
+
     def test_a_long_list_is_counted(self):
         assert PC.shorten_names([f"T{i}" for i in range(7)]) == "T0, T1, T2, T3, T4 and 2 more"
 
