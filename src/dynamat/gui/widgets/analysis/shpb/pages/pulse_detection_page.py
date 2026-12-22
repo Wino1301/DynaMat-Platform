@@ -25,7 +25,8 @@ Ontology Terms
   loaded record's operator window (``state.user_windows``, ``"User"``),
   kept in effect until the operator re-detects that pulse
 - ``dyn:hasDetectionPolarity`` / ``dyn:hasKTrials`` /
-  ``dyn:hasMinSeparation`` — user-tuned detection parameters
+  ``dyn:hasMinSeparation`` — user-tuned detection parameters, the
+  k-trials and the separation operator value pairs like the bounds
 - ``dyn:hasSelectionMetric`` — drives metric selection (median /
   peak)
 - ``dyn:hasReflectedDetectionParams`` — its ``gui:hasDefaultValue``
@@ -87,6 +88,7 @@ from dynamat.mechanical.shpb.io.record_writer import detection_graph
 from dynamat.mechanical.shpb.io import operator_values as OV
 from dynamat.mechanical.shpb.pipeline import (
     check_windows,
+    as_int,
     computed_settings,
     derived_pulse_points,
     detect_windows,
@@ -529,8 +531,9 @@ class PulseDetectionPage(BaseSHPBPage):
         computed one (the striker's 2L/C,
         :func:`~dynamat.mechanical.shpb.pipeline.computed_settings`) it is
         the operator's (``state.operator_settings``), else it is computed
-        (typing 2L/C back drops the operator's); ``dyn:hasKTrials`` alike
-        against the ontology default.  The windows stay out of
+        (typing 2L/C back drops the operator's); the other settings
+        (``OV.PULSE_SETTINGS``) alike against their ontology defaults.
+        The windows stay out of
         the form data: the writer records ``state.computed_windows`` and
         ``state.pulse_windows`` (the operator's where kept); a kept
         operator window whose computed window is missing gets one detected
@@ -541,7 +544,7 @@ class PulseDetectionPage(BaseSHPBPage):
         pulses = self._active_pulse_types
         computed = computed_settings(self.state, self.ontology_manager, pulses)
         for pulse_type in pulses:
-            for prop in OV.PULSE_SETTINGS:      # pulse points, k-trials
+            for prop in OV.PULSE_SETTINGS:
                 note_operator_setting(self.state, prop, self.state.detection_form_data[pulse_type].get(prop),
                                       computed, pulse_type)
         missing = [p for p in self.state.user_windows if p in pulses and p not in self.state.computed_windows]
@@ -553,9 +556,9 @@ class PulseDetectionPage(BaseSHPBPage):
         """Read every pulse's form into ``state.detection_form_data`` (with its applied series)."""
         for pulse_type in self._active_pulse_types:
             form_widget = self._pulse_forms[pulse_type]
-            form_data = self.form_builder.get_form_data(
+            form_data = OV.zeros_kept(self.form_builder.get_form_data(
                 form_widget, ignore_visibility=True
-            )
+            ), OV.PULSE_SETTINGS)
 
             # Inject appliedToSeries link using the URI stored by raw_data_page
             # Reflected detection is applied to the incident bar signal
@@ -584,9 +587,9 @@ class PulseDetectionPage(BaseSHPBPage):
             Parameters dictionary
         """
         form_widget = self._pulse_forms[pulse_type]
-        form_data = self.form_builder.get_form_data(
+        form_data = OV.zeros_kept(self.form_builder.get_form_data(
             form_widget, ignore_visibility=True
-        )
+        ), OV.PULSE_SETTINGS)
 
         # Map ontology properties to PulseDetector kwargs
         points = form_number(form_data, "hasPulsePoints")
@@ -598,12 +601,12 @@ class PulseDetectionPage(BaseSHPBPage):
             'polarity': self._get_polarity_value(
                 form_data.get(f"{DYN_NS}hasDetectionPolarity")
             ),
-            'min_separation': form_data.get(f"{DYN_NS}hasMinSeparation"),
+            'min_separation': as_int(form_number(form_data, "hasMinSeparation")),
         }
 
         # Detection parameters (passed to find_window)
-        params['lower_bound'] = form_data.get(f"{DYN_NS}hasDetectionLowerBound")
-        params['upper_bound'] = form_data.get(f"{DYN_NS}hasDetectionUpperBound")
+        params['lower_bound'] = as_int(form_number(form_data, "hasDetectionLowerBound"))
+        params['upper_bound'] = as_int(form_number(form_data, "hasDetectionUpperBound"))
         params['metric'] = self._get_metric_value(
             form_data.get(f"{DYN_NS}hasSelectionMetric")
         )

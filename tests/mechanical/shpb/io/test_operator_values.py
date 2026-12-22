@@ -20,6 +20,10 @@ Validates that:
   ``"Computed"`` -> the computed one;
 - ``dyn:hasKTrials``: a ``dyn:KTrialsValue`` per source, lists equal
   by their numbers, a legacy string read as the operator's;
+- the settings added 2026-12-22 (separation, bounds, segment
+  threshold, sign tolerance) round-trip alike: an operator value
+  kept, the default stored once as computed, an old plain value read as
+  the operator's; :func:`zeros_kept` puts back a 0 the form left out;
 - the save gate: a written pair conforms; two computed values, an
   operator value derived from another operator value, a window with
   start >= end are violations; an operator value with no computed
@@ -31,6 +35,9 @@ Ontology Terms
 - ``dyn:hasPulsePoints`` / ``dyn:hasFrontThreshold`` /
   ``dyn:hasSegmentPoints`` / ``dyn:hasPulseWindow`` / ``dyn:PulseWindow``
   / ``dyn:hasStartIndex`` / ``dyn:hasEndIndex`` / ``dyn:hasWindowSource``
+- ``dyn:hasMinSeparation`` /
+  ``dyn:hasDetectionLowerBound`` / ``dyn:hasDetectionUpperBound`` /
+  ``dyn:hasSegmentThreshold`` / ``dyn:hasSegmentSignTolerance``
 
 Fixtures used:
   - ``ontology_manager`` (conftest).
@@ -133,6 +140,79 @@ class TestKTrialsPair:
         graph.add((DET, URIRef(OV.K_TRIALS), Literal("750.0", datatype=XSD.string)))
         assert OV.read_setting(graph, DET, OV.K_TRIALS) == OV.StoredPair(user="750.0", legacy=True)
         assert OV.operator_value("6000.0,4000.0,2000.0", "6000,4000,2000") is None
+
+
+#: (setting, ontology default, an operator's value, the plain value of an old record)
+_SETTINGS_2026_12_22 = [
+    (OV.MIN_SEPARATION, 12000, 7876, Literal(7876, datatype=XSD.integer)),
+    (OV.LOWER_BOUND, 10000, 0, Literal(0, datatype=XSD.integer)),
+    (OV.UPPER_BOUND, 115000, 50000, Literal(50000, datatype=XSD.integer)),
+    (OV.SEGMENT_THRESHOLD, 0.01, 0.001, Literal(0.001, datatype=XSD.double)),
+    (OV.SIGN_TOLERANCE, 0.0, 0.02, Literal(0.02, datatype=XSD.double)),
+]
+
+
+@pytest.mark.parametrize(("prop", "default", "chosen", "plain"), _SETTINGS_2026_12_22,
+                         ids=[p[0].rsplit("#", 1)[-1] for p in _SETTINGS_2026_12_22])
+class TestDetectionAndSegmentationSettings:
+    """The five numeric settings stored without a source until 2026-12-22."""
+
+    def test_an_operator_value_is_kept(self, prop, default, chosen, plain):
+        graph = Graph()
+        OV.add_setting(graph, DET, prop, computed=default, effective=chosen, generated_by=TEST)
+        values = _values(graph, DET, prop)
+        assert set(values) == {"Computed", "User"}
+        assert graph.value(values["User"], PROV_DER) == values["Computed"]
+        assert OV.read_setting(graph, DET, prop) == OV.StoredPair(computed=default, user=chosen)
+
+    def test_the_default_is_stored_once_as_computed(self, prop, default, chosen, plain):
+        graph = Graph()
+        OV.add_setting(graph, DET, prop, computed=default, effective=default, generated_by=TEST)
+        assert set(_values(graph, DET, prop)) == {"Computed"}
+        assert OV.read_setting(graph, DET, prop) == OV.StoredPair(computed=default)
+
+    def test_an_old_plain_value_is_the_operators_until_it_equals_the_default(self, prop, default, chosen, plain):
+        graph = Graph()
+        graph.add((DET, URIRef(prop), plain))
+        pair = OV.read_setting(graph, DET, prop)
+        assert pair == OV.StoredPair(user=chosen, legacy=True)
+        assert OV.operator_value(pair.user, default) == chosen      # re-saved: beside the default
+        assert OV.operator_value(pair.user, chosen) is None         # equal to it: computed
+
+    def test_conforms_in_both_schemas_and_not_with_two_operator_values(
+            self, ontology_manager, prop, default, chosen, plain):
+        owner = "SegmentationParams" if prop in OV.SEGMENTATION_SETTINGS else "PulseDetectionParams"
+        name = prop.rsplit("#", 1)[-1]
+
+        def issues(graph):
+            graph.add((DET, RDF.type, URIRef(DYN + owner)))
+            report = TestGate._report(ontology_manager, graph)
+            return [i for i in (*report.violations, *report.warnings)
+                    if name in str(getattr(i, "result_path", "")) or "of the same property" in str(i.message)]
+
+        pair, old, twice = Graph(), Graph(), Graph()
+        OV.add_setting(pair, DET, prop, computed=default, effective=chosen, generated_by=TEST)
+        old.add((DET, URIRef(prop), plain))
+        for graph in (pair, old):
+            assert not issues(graph)
+        for _ in range(2):
+            OV.add_setting(twice, DET, prop, computed=None, effective=chosen, generated_by=TEST)
+        assert any("At most one operator" in str(i.message) for i in issues(twice))
+
+
+def test_zeros_kept_only_where_a_zero_is_a_value():
+    form = {OV.UPPER_BOUND: 50000}
+    kept = OV.zeros_kept(form, OV.PULSE_SETTINGS)
+    assert kept[OV.LOWER_BOUND] == 0.0 and kept[OV.UPPER_BOUND] == 50000
+    assert OV.PULSE_POINTS not in kept
+    assert form == {OV.UPPER_BOUND: 50000}
+
+
+def test_the_service_names_every_setting():
+    from dynamat.services import shpb_tests
+
+    assert shpb_tests._PAIR_SETTINGS == set(OV.SETTINGS)
+    assert set(OV.SETTINGS) == {*OV.PULSE_SETTINGS, *OV.SEGMENTATION_SETTINGS, OV.FRONT_THRESHOLD}
 
 
 class TestWindowPair:

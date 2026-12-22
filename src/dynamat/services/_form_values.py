@@ -176,12 +176,16 @@ class FormValues:
         alignment): a stored or given ``dyn:hasFBCWeight`` 0 is a
         choice, as on the wizard's form, where a zero something set is
         saved (``data_handler.is_value_set``).
+    zero_measurements : frozenset of str, optional
+        Under *keep_zeros*, the measurement fields whose 0 is a value too
+        (the SHPB detection bounds, the sign tolerance); on any other
+        measurement a 0 stays "not filled".
     """
 
     def __init__(
         self, om: OntologyManager, evaluator: RuleEvaluator, class_uri: str, *,
         label: str, errors: list[str], warnings: list[str], catalog: bool = False,
-        keep_zeros: bool = False,
+        keep_zeros: bool = False, zero_measurements: frozenset[str] = frozenset(),
     ) -> None:
         self.om = om
         self.evaluator = evaluator
@@ -191,6 +195,7 @@ class FormValues:
         self.warnings = warnings
         self.catalog = catalog
         self.keep_zeros = keep_zeros
+        self.zero_measurements = zero_measurements
         self.fields: dict[str, PropertyMetadata] = evaluator.form_fields(class_uri)
 
     # -- normalisation ---------------------------------------------------
@@ -271,7 +276,7 @@ class FormValues:
         else:
             data = {"value": float(raw), "unit": unit, "uncertainty": None}
         data["pattern"] = QUANTITY_VALUE_PATTERN
-        if data["value"] == 0:
+        if data["value"] == 0 and not (self.keep_zeros and prop in self.zero_measurements):
             self.warnings.append(f"{curie(prop)} = 0 is read as not filled (as on the form)")
             return None
         if not data["unit"]:

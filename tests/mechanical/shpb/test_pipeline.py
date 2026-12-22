@@ -568,6 +568,10 @@ class TestHandSetWindows:
         assert computed[OV.slot(OV.PULSE_POINTS, "reflected")] == 14768
         assert computed[OV.FRONT_THRESHOLD] == pytest.approx(0.08)
         assert computed[OV.SEGMENT_POINTS] == 25000
+        assert computed[OV.SEGMENT_THRESHOLD] == pytest.approx(0.01) and computed[OV.SIGN_TOLERANCE] == 0.0
+        assert computed[OV.slot(OV.MIN_SEPARATION, "transmitted")] == 12000
+        # no ontology at hand: the pipeline's fallbacks are the same values
+        assert P.computed_settings(state) == computed
         # without the pulse characteristics: the ontology default
         assert P.computed_settings(P.AnalysisState(), ontology_manager)[OV.slot(OV.PULSE_POINTS, "incident")] == 15000
 

@@ -249,9 +249,11 @@ class TestAnalyze:
         assert code == 0, text
         choices = json.loads(out.read_text(encoding="utf-8"))
         assert choices["windows"]["incident"] == [31868, 47250] and choices["shifts"] == [1000, -3066]
-        assert choices["incident"] == {"hasPulsePoints": 15383, "hasKTrials": "5000.0,2000.0,1000.0"}
+        assert choices["incident"] == {
+            "hasPulsePoints": 15383, "hasKTrials": "5000.0,2000.0,1000.0",
+            "hasMinSeparation": 11814, "hasDetectionLowerBound": 10000, "hasDetectionUpperBound": 50000}
         assert choices["alignment"] == {"hasFrontThreshold": 0.08}
-        assert choices["segmentation"] == {"hasSegmentPoints": 25000}
+        assert choices["segmentation"] == {"hasSegmentPoints": 25000, "hasSegmentThreshold": 0.001}
         code, text = _run("choices", str(tmp_path / "missing.ttl"))
         assert code == 2
 

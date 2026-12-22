@@ -91,7 +91,7 @@ class TestSegmentPulsesCentringShift:
     """``state.centering_shifts`` holds the detector's real centring move.
 
     The page recomputed the shift from the *centred* segment, where the
-    energy median already sits at the middle, so it always reported ~0.
+    energy centroid already sits at the middle, so it always reported ~0.
     """
 
     def test_reports_the_applied_shift(self, page, fresh_state, monkeypatch):
@@ -106,7 +106,7 @@ class TestSegmentPulsesCentringShift:
                                      "reflected": (2000, 2400)}
         page._setup_ui()
         form = {f"{DYN_NS}hasSegmentPoints": 2000, f"{DYN_NS}hasSegmentThreshold": 0.01}
-        monkeypatch.setattr(page.form_builder, "get_form_data", lambda _w: dict(form))
+        monkeypatch.setattr(page.form_builder, "get_form_data", lambda _w, **_k: dict(form))
         monkeypatch.setattr(page, "_resolve_polarity", lambda _u: "compressive")
         monkeypatch.setattr(page, "show_error", lambda *a, **k: None)
         page._segment_pulses()
@@ -138,7 +138,7 @@ class TestSegmentPulsesCentringShift:
                                            for p in ("incident", "transmitted", "reflected")}
         page._setup_ui()
         form = {f"{DYN_NS}hasSegmentPoints": 2000, f"{DYN_NS}hasSegmentThreshold": 0.01}
-        monkeypatch.setattr(page.form_builder, "get_form_data", lambda _w: dict(form))
+        monkeypatch.setattr(page.form_builder, "get_form_data", lambda _w, **_k: dict(form))
         monkeypatch.setattr(page, "_resolve_polarity", lambda _u: "compressive")
         monkeypatch.setattr(page, "show_error", lambda *a, **k: pytest.fail(f"{a}"))
         monkeypatch.setattr(seg_mod, "PulseDetector", detector)
@@ -404,21 +404,21 @@ class TestGetSignTolerance:
 
     def test_absent_falls_back_to_strict_floor(self, page, monkeypatch):
         monkeypatch.setattr(
-            page.form_builder, "get_form_data", lambda _w: {}
+            page.form_builder, "get_form_data", lambda _w, **_k: {}
         )
         assert page._get_sign_tolerance() == 0.0
 
     def test_explicit_none_falls_back_to_strict_floor(self, page, monkeypatch):
         monkeypatch.setattr(
             page.form_builder, "get_form_data",
-            lambda _w: {f"{DYN_NS}hasSegmentSignTolerance": None},
+            lambda _w, **_k: {f"{DYN_NS}hasSegmentSignTolerance": None},
         )
         assert page._get_sign_tolerance() == 0.0
 
     def test_reads_value_from_form(self, page, monkeypatch):
         monkeypatch.setattr(
             page.form_builder, "get_form_data",
-            lambda _w: {f"{DYN_NS}hasSegmentSignTolerance": 0.05},
+            lambda _w, **_k: {f"{DYN_NS}hasSegmentSignTolerance": 0.05},
         )
         assert page._get_sign_tolerance() == pytest.approx(0.05)
 
@@ -427,7 +427,7 @@ class TestGetSignTolerance:
         # against a numpy float downstream, which raises on Decimal.
         monkeypatch.setattr(
             page.form_builder, "get_form_data",
-            lambda _w: {f"{DYN_NS}hasSegmentSignTolerance": Decimal("0.02")},
+            lambda _w, **_k: {f"{DYN_NS}hasSegmentSignTolerance": Decimal("0.02")},
         )
         value = page._get_sign_tolerance()
         assert isinstance(value, float)

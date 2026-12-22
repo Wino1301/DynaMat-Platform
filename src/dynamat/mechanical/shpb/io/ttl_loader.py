@@ -47,8 +47,8 @@ Ontology Terms
   ``dyn:hasTransmittedShiftValue`` / ``dyn:hasTransmittedSearchMin`` /
   ``dyn:hasAlignmentSeed`` / ``dyn:hasShiftSource`` of a record written
   before 2026-10-16 included)
-- ``dyn:hasPulseWindow`` / ``dyn:hasPulsePoints`` / ``dyn:hasKTrials`` / ``dyn:hasFrontThreshold``
-  / ``dyn:hasSegmentPoints`` — operator value pairs, read by
+- ``dyn:hasPulseWindow`` / the detection and segmentation settings /
+  ``dyn:hasFrontThreshold`` — operator value pairs, read by
   :mod:`dynamat.mechanical.shpb.io.operator_values` (the legacy flat
   window fields and plain literals included): the form data gets the
   value the record applied, ``state.operator_settings`` the operator's,
@@ -531,8 +531,8 @@ class TestTTLLoader:
 
         The operator value pairs
         (:mod:`~dynamat.mechanical.shpb.io.operator_values`): the form
-        data's ``dyn:hasPulsePoints`` and ``dyn:hasKTrials`` are the ones
-        the record detected with (the operator's, else the computed one),
+        data's settings (``PULSE_SETTINGS``) are the ones the record
+        detected with (the operator's, else the computed one),
         an operator value also lands in ``state.operator_settings``; the windows never
         reach the form data: the computed one goes to
         ``state.computed_windows``, the operator's to
@@ -621,16 +621,17 @@ class TestTTLLoader:
     def _load_segmentation_form_data(self, state: SHPBStateLike) -> None:
         """Extract SegmentationParams into state.segmentation_form_data.
 
-        ``dyn:hasSegmentPoints`` is the length the record applied (the
-        operator's, else the computed one); an operator length also
-        lands in ``state.operator_settings``.
+        Its settings (``SEGMENTATION_SETTINGS``) are the values the record
+        applied (the operator's, else the computed one); an operator value
+        also lands in ``state.operator_settings``.
         """
         from . import operator_values as OV
 
         for seg_uri in self._graph.subjects(RDF.type, DYN.SegmentationParams):
             props = self._extract_properties(seg_uri)
-            props.pop(OV.SEGMENT_POINTS, None)
-            self._apply_setting(state, props, seg_uri, OV.SEGMENT_POINTS)
+            for prop in OV.SEGMENTATION_SETTINGS:
+                props.pop(prop, None)
+                self._apply_setting(state, props, seg_uri, prop)
             state.segmentation_form_data = props
             break  # Only one expected
 

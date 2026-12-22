@@ -35,8 +35,8 @@ The command-line face of :func:`dynamat.services.shpb_tests.save_shpb_test`:
   analyze ID --raw ... --choices old.json``.
 
 **Operator values** (2026-10-19).  ``--windows`` / ``--shifts`` and the
-choices file's ``hasPulsePoints`` / ``hasFrontThreshold`` /
-``hasSegmentPoints`` are the operator's values: the method still runs
+choices file's detection and segmentation settings and
+``hasFrontThreshold`` are the operator's values: the method still runs
 (detection, search, today's rules), its computed values are recorded, and
 each operator value that differs is recorded beside its computed value
 (``dc:source "User"``, ``prov:wasDerivedFrom`` it) and is the one the
@@ -78,9 +78,9 @@ Ontology Terms
 - ``dyn:SHPBCompression`` -- the record class every row is saved as
 - ``dyn:User`` -- ``--user`` must name one
 - ``dyn:StrainGauge`` -- ``--gauges``
-- ``dc:source`` on each ``dyn:PulseWindow`` and result shift, and on
-  ``dyn:hasPulsePoints`` / ``dyn:hasFrontThreshold`` /
-  ``dyn:hasSegmentPoints`` -- ``"Computed"`` (always) and ``"User"``
+- ``dc:source`` on each ``dyn:PulseWindow`` and result shift, on each
+  detection and segmentation setting and on ``dyn:hasFrontThreshold``
+  -- ``"Computed"`` (always) and ``"User"``
   (the operator's value, when it differs)
 - ``dyn:hasResponseEndIndex`` -- ``--response-end`` (the operator's end
   of the response, a plain integer: no computed sibling)

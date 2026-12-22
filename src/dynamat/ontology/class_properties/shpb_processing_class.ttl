@@ -211,7 +211,7 @@ dyn:hasDetectionPolarity rdf:type owl:ObjectProperty ,
                                   owl:FunctionalProperty ;
                          rdfs:domain dyn:PulseDetectionParams ;
                          rdfs:range dyn:PolarityType ;
-                         rdfs:comment "Sign convention for pulse detection (reference to PolarityType individual)"@en ;
+                         rdfs:comment "Sign convention for pulse detection (reference to PolarityType individual). Kept as the plain individual, with no dc:source: one that differs from the ontology default (gui:hasDefaultValue; dyn:TensilePolarity for the reflected pulse, a per-link default) is the operator's"@en ;
                          rdfs:label "Detection Polarity"@en ;
                          gui:hasDisplayName "Polarity" ;
                          gui:hasFormGroup "DetectionConfig" ;
@@ -221,45 +221,54 @@ dyn:hasDetectionPolarity rdf:type owl:ObjectProperty ,
 
 
 ###  https://dynamat.utep.edu/ontology#hasMinSeparation
-dyn:hasMinSeparation rdf:type owl:DatatypeProperty ,
-                              owl:FunctionalProperty ;
+dyn:hasMinSeparation rdf:type owl:ObjectProperty ;
                      rdfs:domain dyn:PulseDetectionParams ;
-                     rdfs:range xsd:integer ;
-                     rdfs:comment "Minimum allowed distance between detected peaks in samples"@en ;
+                     rdfs:range qudt:QuantityValue ;
+                     qudt:hasQuantityKind qkdv:Dimensionless ;
+                     dyn:hasUnit "unit:UNITLESS" ;
+                     rdfs:comment "Minimum allowed distance between detected peaks in samples. A unitless qudt:QuantityValue (an integer sample count held in xsd:double). An operator value pair since 2026-12-22: one dc:source \"Computed\" value, the ontology default (gui:hasDefaultValue) (prov:wasGeneratedBy the test), and, when the operator set another, one dc:source \"User\" value (prov:wasDerivedFrom the computed one), the value the analysis used. Not functional: at most one value per source (dyn:PulseDetectionParamsShape). Records written before then store one plain xsd:integer, read as the operator's value (computed when it equals the default)."@en ;
                      rdfs:label "Min Separation"@en ;
                      gui:hasDisplayName "Min Separation (samples)" ;
                      gui:hasFormGroup "DetectionConfig" ;
                      gui:hasGroupOrder 1 ;
                      gui:hasDisplayOrder 4 ;
-                     gui:hasDefaultValue 12000 .
+                     gui:hasDefaultValue 12000 ;
+                     dyn:hasValueRole dyn:SpecifiedValue ;
+                     dyn:hasValueRoleOrder ( dyn:SpecifiedValue dyn:DeterminedValue ) .
 
 
 ###  https://dynamat.utep.edu/ontology#hasDetectionLowerBound
-dyn:hasDetectionLowerBound rdf:type owl:DatatypeProperty ,
-                                    owl:FunctionalProperty ;
+dyn:hasDetectionLowerBound rdf:type owl:ObjectProperty ;
                            rdfs:domain dyn:PulseDetectionParams ;
-                           rdfs:range xsd:integer ;
-                           rdfs:comment "Lower bound sample index for pulse search (to skip initial noise)"@en ;
+                           rdfs:range qudt:QuantityValue ;
+                           qudt:hasQuantityKind qkdv:Dimensionless ;
+                           dyn:hasUnit "unit:UNITLESS" ;
+                           rdfs:comment "Lower bound sample index for pulse search (to skip initial noise). A unitless qudt:QuantityValue (an integer sample count held in xsd:double). An operator value pair since 2026-12-22: one dc:source \"Computed\" value, the ontology default (gui:hasDefaultValue) (prov:wasGeneratedBy the test), and, when the operator set another, one dc:source \"User\" value (prov:wasDerivedFrom the computed one), the value the analysis used. Not functional: at most one value per source (dyn:PulseDetectionParamsShape). Records written before then store one plain xsd:integer, read as the operator's value (computed when it equals the default)."@en ;
                            rdfs:label "Detection Lower Bound"@en ;
                            gui:hasDisplayName "Lower Bound (samples)" ;
                            gui:hasFormGroup "SearchBounds" ;
                            gui:hasGroupOrder 2 ;
                            gui:hasDisplayOrder 1 ;
-                           gui:hasDefaultValue 10000 .
+                           gui:hasDefaultValue 10000 ;
+                           dyn:hasValueRole dyn:SpecifiedValue ;
+                           dyn:hasValueRoleOrder ( dyn:SpecifiedValue dyn:DeterminedValue ) .
 
 
 ###  https://dynamat.utep.edu/ontology#hasDetectionUpperBound
-dyn:hasDetectionUpperBound rdf:type owl:DatatypeProperty ,
-                                    owl:FunctionalProperty ;
+dyn:hasDetectionUpperBound rdf:type owl:ObjectProperty ;
                            rdfs:domain dyn:PulseDetectionParams ;
-                           rdfs:range xsd:integer ;
-                           rdfs:comment "Upper bound sample index for pulse search (to skip final noise)"@en ;
+                           rdfs:range qudt:QuantityValue ;
+                           qudt:hasQuantityKind qkdv:Dimensionless ;
+                           dyn:hasUnit "unit:UNITLESS" ;
+                           rdfs:comment "Upper bound sample index for pulse search (to skip final noise). A unitless qudt:QuantityValue (an integer sample count held in xsd:double). An operator value pair since 2026-12-22: one dc:source \"Computed\" value, the ontology default (gui:hasDefaultValue) (prov:wasGeneratedBy the test), and, when the operator set another, one dc:source \"User\" value (prov:wasDerivedFrom the computed one), the value the analysis used. Not functional: at most one value per source (dyn:PulseDetectionParamsShape). Records written before then store one plain xsd:integer, read as the operator's value (computed when it equals the default)."@en ;
                            rdfs:label "Detection Upper Bound"@en ;
                            gui:hasDisplayName "Upper Bound (samples)" ;
                            gui:hasFormGroup "SearchBounds" ;
                            gui:hasGroupOrder 2 ;
                            gui:hasDisplayOrder 2 ;
-                           gui:hasDefaultValue 115000 .
+                           gui:hasDefaultValue 115000 ;
+                           dyn:hasValueRole dyn:SpecifiedValue ;
+                           dyn:hasValueRoleOrder ( dyn:SpecifiedValue dyn:DeterminedValue ) .
 
 
 ###  https://dynamat.utep.edu/ontology#hasSelectionMetric
@@ -267,7 +276,7 @@ dyn:hasSelectionMetric rdf:type owl:ObjectProperty ,
                                 owl:FunctionalProperty ;
                        rdfs:domain dyn:PulseDetectionParams ;
                        rdfs:range dyn:DetectionMetric ;
-                       rdfs:comment "Amplitude measure used to select best window from candidates (reference to DetectionMetric individual)"@en ;
+                       rdfs:comment "Amplitude measure used to select best window from candidates (reference to DetectionMetric individual). Kept as the plain individual, with no dc:source: one that differs from the ontology default (gui:hasDefaultValue) is the operator's"@en ;
                        rdfs:label "Selection Metric"@en ;
                        gui:hasDisplayName "Selection Metric" ;
                        gui:hasFormGroup "SearchBounds" ;
@@ -821,31 +830,37 @@ dyn:hasSegmentPoints rdf:type owl:ObjectProperty ;
 
 
 ###  https://dynamat.utep.edu/ontology#hasSegmentThreshold
-dyn:hasSegmentThreshold rdf:type owl:DatatypeProperty ,
-                                 owl:FunctionalProperty ;
+dyn:hasSegmentThreshold rdf:type owl:ObjectProperty ;
                         rdfs:domain dyn:SegmentationParams ;
-                        rdfs:range xsd:double ;
-                        rdfs:comment "Threshold ratio for noise suppression during segmentation (samples with |signal| < ratio * max(|signal|) are zeroed). Typical range: 0.005-0.05"@en ;
+                        rdfs:range qudt:QuantityValue ;
+                        qudt:hasQuantityKind qkdv:Dimensionless ;
+                        dyn:hasUnit "unit:UNITLESS" ;
+                        rdfs:comment "Threshold ratio for noise suppression during segmentation (samples with |signal| < ratio * max(|signal|) are zeroed). Typical range: 0.005-0.05. A unitless qudt:QuantityValue. An operator value pair since 2026-12-22: one dc:source \"Computed\" value, the ontology default (gui:hasDefaultValue) (prov:wasGeneratedBy the test), and, when the operator set another, one dc:source \"User\" value (prov:wasDerivedFrom the computed one), the value the analysis used. Not functional: at most one value per source (dyn:SegmentationParamsShape). Records written before then store one plain xsd:double, read as the operator's value (computed when it equals the default)."@en ;
                         rdfs:label "Segment Threshold"@en ;
                         gui:hasDisplayName "Threshold Ratio" ;
                         gui:hasFormGroup "SegmentationConfig" ;
                         gui:hasGroupOrder 1 ;
                         gui:hasDisplayOrder 2 ;
-                        gui:hasDefaultValue 0.01 .
+                        gui:hasDefaultValue 0.01 ;
+                        dyn:hasValueRole dyn:SpecifiedValue ;
+                        dyn:hasValueRoleOrder ( dyn:SpecifiedValue dyn:DeterminedValue ) .
 
 
 ###  https://dynamat.utep.edu/ontology#hasSegmentSignTolerance
-dyn:hasSegmentSignTolerance rdf:type owl:DatatypeProperty ,
-                                     owl:FunctionalProperty ;
+dyn:hasSegmentSignTolerance rdf:type owl:ObjectProperty ;
                             rdfs:domain dyn:SegmentationParams ;
-                            rdfs:range xsd:double ;
-                            rdfs:comment "Fraction of peak magnitude by which samples may stray into the polarity-opposite sign and still be retained during segmentation. 0.0 zeroes every opposite-sign sample (strict sign floor); 1.0 disables the sign mask so only the threshold ratio applies. Raise it to preserve small opposite-sign excursions at the pulse toe and baseline. Typical range: 0.0-0.05"@en ;
+                            rdfs:range qudt:QuantityValue ;
+                            qudt:hasQuantityKind qkdv:Dimensionless ;
+                            dyn:hasUnit "unit:UNITLESS" ;
+                            rdfs:comment "Fraction of peak magnitude by which samples may stray into the polarity-opposite sign and still be retained during segmentation. 0.0 zeroes every opposite-sign sample (strict sign floor); 1.0 disables the sign mask so only the threshold ratio applies. Raise it to preserve small opposite-sign excursions at the pulse toe and baseline. Typical range: 0.0-0.05. A unitless qudt:QuantityValue. An operator value pair since 2026-12-22: one dc:source \"Computed\" value, the ontology default (gui:hasDefaultValue) (prov:wasGeneratedBy the test), and, when the operator set another, one dc:source \"User\" value (prov:wasDerivedFrom the computed one), the value the analysis used. Not functional: at most one value per source (dyn:SegmentationParamsShape). Records written before then store one plain xsd:double, read as the operator's value (computed when it equals the default). Records written before the property existed carry none, read as 0.0."@en ;
                             rdfs:label "Segment Sign Tolerance"@en ;
                             gui:hasDisplayName "Sign Tolerance" ;
                             gui:hasFormGroup "SegmentationConfig" ;
                             gui:hasGroupOrder 1 ;
                             gui:hasDisplayOrder 3 ;
-                            gui:hasDefaultValue 0.0 .
+                            gui:hasDefaultValue 0.0 ;
+                            dyn:hasValueRole dyn:SpecifiedValue ;
+                            dyn:hasValueRoleOrder ( dyn:SpecifiedValue dyn:DeterminedValue ) .
 
 
 ###  Generated by the OWL API (version 4.5.29.2024-05-13T12:11:03Z) https://github.com/owlcs/owlapi

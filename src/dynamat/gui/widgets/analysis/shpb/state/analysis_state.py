@@ -169,8 +169,8 @@ class SHPBAnalysisState(AnalysisStateBase):
     computed_windows: Dict[str, Tuple[int, int]] = field(default_factory=dict)
     user_windows: Dict[str, Tuple[int, int]] = field(default_factory=dict)
     # The settings an operator set over the computed ones (io.operator_values.slot
-    # keys: each pulse's dyn:hasPulsePoints, dyn:hasFrontThreshold,
-    # dyn:hasSegmentPoints); the others are recomputed (pipeline.computed_settings).
+    # keys: each pulse's detection settings, the segmentation settings,
+    # dyn:hasFrontThreshold); the others are recomputed (pipeline.computed_settings).
     operator_settings: Dict[str, Any] = field(default_factory=dict)
 
     # ==================== SEGMENTATION (dyn:SegmentationParams form) ====================
@@ -479,7 +479,8 @@ class SHPBAnalysisState(AnalysisStateBase):
             self.segmented_pulses = {}
             self.centering_shifts = {}
             self.segment_raw_starts = {}
-            self.operator_settings.pop(f"{DYN_NS}hasSegmentPoints", None)
+            for name in ("hasSegmentPoints", "hasSegmentThreshold", "hasSegmentSignTolerance"):
+                self.operator_settings.pop(f"{DYN_NS}{name}", None)
 
         if stage <= 7:
             self.alignment_form_data = None

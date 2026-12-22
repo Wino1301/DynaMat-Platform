@@ -377,6 +377,25 @@ class TestLoadedRecordKeepsStoredDetection:
         page._save_params()                     # the default's numbers typed back: computed again
         assert fresh_state.operator_settings == {}
 
+    def test_the_other_settings_are_the_operators_when_they_differ(self, page, fresh_state):
+        """Separation and bounds since 2026-12-22, a lower bound of 0 a value; the metric stays a plain individual."""
+        from dynamat.mechanical.shpb.io import operator_values as OV
+
+        page._setup_ui()
+        fresh_state.pulse_characteristics = {"pulse_points": 14768}
+        self._enter(page)
+        page._save_params()
+        assert fresh_state.operator_settings == {}                          # the forms open on the defaults
+        chosen = {OV.MIN_SEPARATION: 7876, OV.LOWER_BOUND: 0}
+        metric = f"{DYN_NS}hasSelectionMetric"
+        page.form_builder.set_form_data(page._pulse_forms["transmitted"], {**chosen, metric: f"{DYN_NS}PeakMetric"})
+        params = page._get_current_params("transmitted")
+        assert (params["min_separation"], params["lower_bound"], params["upper_bound"]) == (7876, 0, 115000)
+        assert params["metric"] == "peak"
+        page._save_params()
+        assert fresh_state.operator_settings == {OV.slot(prop, "transmitted"): value for prop, value in chosen.items()}
+        assert fresh_state.detection_form_data["transmitted"][metric] == f"{DYN_NS}PeakMetric"
+
     def test_stored_reflected_polarity_is_not_replaced_by_the_link_default(self, page, fresh_state):
         """A stored compressive reflected detection stays compressive (the link default is tensile)."""
         page._setup_ui()

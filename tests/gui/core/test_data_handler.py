@@ -623,7 +623,13 @@ class TestZeroAtSpinboxMinimum:
         segmentation = builder.build_form(dyn + "SegmentationParams", parent=None)
         qtbot.addWidget(segmentation)
         segmentation.show()
-        assert builder.get_form_data(segmentation)[dyn + "hasSegmentSignTolerance"] == 0.0
+        # A measurement field (an operator value pair, 2026-12-22) at 0 reads
+        # "not filled"; the page puts the 0 back.
+        from dynamat.mechanical.shpb.io import operator_values as OV
+
+        data = builder.get_form_data(segmentation)
+        assert dyn + "hasSegmentSignTolerance" not in data
+        assert OV.zeros_kept(data, OV.SEGMENTATION_SETTINGS)[dyn + "hasSegmentSignTolerance"] == 0.0
 
 
 # ============================================================================
