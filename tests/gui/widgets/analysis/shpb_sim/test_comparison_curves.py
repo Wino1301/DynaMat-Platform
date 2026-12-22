@@ -30,7 +30,9 @@ def _write_sim(specimen_dir, n, *, strain, stress, model_uri=None, card_uri=None
         # Minimal SimRun bundle so _sim_identities can resolve the mesh
         # model and/or the calibration card, as the real writer records
         # both under prov:used.
-        used = ", ".join(u for u in (model_uri, card_uri) if u)
+        # The writer records the mesh's k-file beside the model (2026-12-22).
+        kfile = f"{model_uri}_KFile" if model_uri else None
+        used = ", ".join(u for u in (kfile, model_uri, card_uri) if u)
         (run_dir / f"DYNML-SS316-0001_SimRun_{n:03d}.ttl").write_text(
             "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
             "@prefix prov: <http://www.w3.org/ns/prov#> .\n"

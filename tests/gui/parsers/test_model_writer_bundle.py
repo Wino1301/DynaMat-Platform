@@ -428,6 +428,48 @@ class TestPerFileMetadata:
         assert len(sizes) == 1
         assert int(sizes[0]) == 128  # matches the fixture's write_bytes
 
+    def test_checksum_of_each_file(
+        self, ontology_manager, staged_files, activity_extra,
+    ):
+        """A file's node carries its SHA-256, so a simulation can name the mesh it read."""
+        import hashlib
+
+        from dynamat.ontology.payload_checksum import read_checksums
+
+        activity_dir, files = staged_files
+        files[1].digest = "e" * 64  # given: the file is not at its path yet
+        g = _build(
+            dict(
+                instance_class_uri="dyn:LatticeManufacturingInstance",
+                instance_form_data={"dyn:usedDesign": "dyn:GyrTest_001"},
+                activity_local="BATCH_X_ModelGen_001",
+                model_local="BATCH_X_Model_001",
+                activity_folder=activity_dir,
+                files=files,
+                design_uri="dyn:GyrTest_001",
+                batch_uri=None,
+                activity_form_data_extra=activity_extra,
+            ),
+            ontology_manager,
+        )
+        assert read_checksums(g, URIRef(f"{DYN}BATCH_X_Model_001_NPZ")) == {
+            hashlib.sha256(b"\x00" * 128).hexdigest()}
+        assert read_checksums(g, URIRef(f"{DYN}BATCH_X_Model_001_STL_Phase1")) == {"e" * 64}
+
+    def test_staged_files_give_size_and_checksum(self, tmp_path):
+        """The bundle is built before the files move: both come from the staged file."""
+        from dynamat.gui.parsers.model_writer import _staged_model_files
+        from dynamat.ontology.payload_checksum import digest_file
+
+        staged = tmp_path / "stage"
+        staged.mkdir()
+        kfile = staged / "model_000.k"
+        kfile.write_text("*KEYWORD\n*END\n", encoding="utf-8")
+        slot = tmp_path / "BATCH_X_ModelGen_002"
+        files, _, moves = _staged_model_files({"kfile": [kfile]}, slot, 2)
+        assert moves == [(kfile, slot / "Model_002.k")]
+        assert (files[0].size_bytes, files[0].digest) == (kfile.stat().st_size, digest_file(kfile))
+
     def test_applies_to_phase_only_when_supplied(
         self, ontology_manager, staged_files, activity_extra,
     ):
