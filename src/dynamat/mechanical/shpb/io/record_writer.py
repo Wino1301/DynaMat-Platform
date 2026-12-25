@@ -85,8 +85,8 @@ Ontology Terms
   ``dyn:isExcludedFromRiseTimeConsensus`` /
   ``dyn:hasConsensusExclusionReason`` -- the export page's consensus
   exclusions (:func:`export_graph`), read by :func:`trigger_consensus`
-- ``dyn:hasPulseWindow`` / ``dyn:hasPulsePoints`` / ``dyn:hasKTrials`` / ``dyn:hasFrontThreshold``
-  / ``dyn:hasSegmentPoints`` / the shifts -- operator value pairs
+- ``dyn:hasPulseWindow`` / the detection and segmentation settings
+  (``operator_values.SETTINGS``) / ``dyn:hasFrontThreshold`` / the shifts -- operator value pairs
   (:mod:`~dynamat.mechanical.shpb.io.operator_values`: the computed value,
   and the operator's beside it when it differs)
 - ``dyn:GaugeCalibrationCertificate`` -- elastic tests
@@ -349,11 +349,14 @@ def detection_graph(state: Any, *, writer: InstanceWriter) -> Graph:
 
     A form without ``dyn:appliedToSeries`` gets the raw series its pulse
     was detected on (the reflected pulse: the incident bar's), as the
-    detection page injects it.  Each pulse's ``dyn:hasPulsePoints``,
-    ``dyn:hasKTrials`` and window are operator value pairs
+    detection page injects it.  Each pulse's numeric settings
+    (:data:`~dynamat.mechanical.shpb.io.operator_values.PULSE_SETTINGS`)
+    and window are operator value pairs
     (:mod:`~dynamat.mechanical.shpb.io.operator_values`): the computed
-    pulse points and k-trials (:func:`~dynamat.mechanical.shpb.pipeline.computed_settings`)
-    and the form's when they differ; the computed window
+    settings (:func:`~dynamat.mechanical.shpb.pipeline.computed_settings`)
+    and the form's when they differ (a setting other than the pulse points
+    and k-trials that the form data lacks is not written: the detection ran
+    without it, and the default would say otherwise); the computed window
     (``state.computed_windows``) and the one used (``state.pulse_windows``)
     when it differs.  Window fields left in the form data (a legacy
     record's) are never written.
@@ -390,6 +393,8 @@ def detection_graph(state: Any, *, writer: InstanceWriter) -> Graph:
         node = writer.create_single_instance(graph, form_data, f"{DYN_NS}PulseDetectionParams",
                                              detection_placeholder(pulse))
         for prop in OV.PULSE_SETTINGS:
+            if effective[prop] is None and prop not in (OV.PULSE_POINTS, OV.K_TRIALS):
+                continue
             OV.add_setting(graph, node, prop, computed=computed[OV.slot(prop, pulse)],
                            effective=effective[prop], generated_by=test_node,
                            ontology_graph=getattr(ontology, "graph", None), ns_manager=writer.ns_manager)
@@ -406,11 +411,14 @@ def segmentation_graph(state: Any, *, writer: InstanceWriter, ontology_manager: 
     """
     The segmentation page's contribution: the ``dyn:SegmentationParams`` instance.
 
-    ``dyn:hasSegmentPoints`` is an operator value pair
+    ``dyn:hasSegmentPoints``, ``dyn:hasSegmentThreshold`` and
+    ``dyn:hasSegmentSignTolerance`` are operator value pairs
     (:mod:`~dynamat.mechanical.shpb.io.operator_values`): the computed
-    length (:func:`~dynamat.mechanical.shpb.pipeline.computed_settings`)
-    and the one used (:func:`~dynamat.mechanical.shpb.pipeline.segment_points`)
-    when it differs.
+    value (:func:`~dynamat.mechanical.shpb.pipeline.computed_settings`)
+    and the one used (the length:
+    :func:`~dynamat.mechanical.shpb.pipeline.segment_points`) when it
+    differs.  A form without a threshold or tolerance was segmented with
+    0.01 / 0.0, the computed values.
     """
     from dynamat.gui.parsers import rdf_core
 
@@ -419,16 +427,19 @@ def segmentation_graph(state: Any, *, writer: InstanceWriter, ontology_manager: 
 
     if not state.segmentation_form_data:
         return None
-    form = {k: v for k, v in state.segmentation_form_data.items() if k != OV.SEGMENT_POINTS}
+    form = {k: v for k, v in state.segmentation_form_data.items() if k not in OV.SEGMENTATION_SETTINGS}
     graph = graph_from_form_data(form, f"{DYN_NS}SegmentationParams",
                                  SEGMENTATION_PLACEHOLDER, writer=writer, ontology_manager=ontology_manager)
     ns = writer.ns_manager
     node = rdf_core.create_instance_uri(SEGMENTATION_PLACEHOLDER, ns)
     graph.add((node, RDF.type, _DYN.SegmentationParams))
-    OV.add_setting(graph, node, OV.SEGMENT_POINTS,
-                   computed=computed_settings(state, ontology_manager, active_pulses(state))[OV.SEGMENT_POINTS],
-                   effective=segment_points(state), generated_by=rdf_core.create_instance_uri(TEST_PLACEHOLDER, ns),
-                   ontology_graph=ontology_manager.graph, ns_manager=ns)
+    computed = computed_settings(state, ontology_manager, active_pulses(state))
+    for prop in OV.SEGMENTATION_SETTINGS:
+        effective = (segment_points(state) if prop == OV.SEGMENT_POINTS
+                     else OV.setting_from_form(state.segmentation_form_data.get(prop)))
+        OV.add_setting(graph, node, prop, computed=computed[prop], effective=effective,
+                       generated_by=rdf_core.create_instance_uri(TEST_PLACEHOLDER, ns),
+                       ontology_graph=ontology_manager.graph, ns_manager=ns)
     return graph
 
 

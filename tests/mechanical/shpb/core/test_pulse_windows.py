@@ -30,7 +30,7 @@ Validates that:
 - Bounds filter excludes out-of-range candidates; bounds-relaxation
   fallback logs a warning and returns the unbounded best.
 - ``segment_and_center`` returns exactly ``n_points`` samples;
-  energy-weighted-median centering moves the pulse peak toward the
+  energy-centroid centering moves the pulse peak toward the
   segment middle.
 - Noise-suppression sign mask zeros opposite-sign noise (compressive
   polarity zeros positive samples).

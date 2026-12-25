@@ -707,12 +707,21 @@ class TestAnalysis:
         assert result.windows == STORED_WINDOWS == result.computed_windows
         graph, test = result.record.graph, URIRef(DYN + TEST_ID)
         segmentation = graph.value(test, URIRef(DYN + "hasSegmentationParams"))
-        assert graph.value(segmentation, URIRef(DYN + "hasSegmentThreshold")).toPython() == pytest.approx(0.001)
+        # every plain setting of the old record: the operator's beside the default, or computed when equal
+        assert _pair(graph, segmentation, "hasSegmentThreshold") == (pytest.approx(0.01), pytest.approx(0.001))
+        assert _pair(graph, segmentation, "hasSegmentSignTolerance") == (0.0, None)
         incident = graph.value(test, URIRef(DYN + "hasIncidentDetectionParams"))
         # the stored 15383 is the operator's; the computed 2L/C is recorded beside it
         assert _pair(graph, incident, "hasPulsePoints") == (14768, 15383)
         # the stored (legacy) list is the operator's, beside the computed default
         assert _pair(graph, incident, "hasKTrials") == ("6000,4000,2000", "5000.0,2000.0,1000.0")
+        assert _pair(graph, incident, "hasMinSeparation") == (12000, 11814)
+        assert _pair(graph, incident, "hasDetectionLowerBound") == (10000, None)
+        assert _pair(graph, incident, "hasDetectionUpperBound") == (115000, 50000)
+        reflected = graph.value(test, URIRef(DYN + "hasReflectedDetectionParams"))
+        for name, individual in (("hasDetectionPolarity", "TensilePolarity"), ("hasSelectionMetric", "MedianMetric")):
+            # the individual itself: no source, so no pair
+            assert list(graph.objects(reflected, URIRef(DYN + name))) == [URIRef(DYN + individual)]
         alignment = graph.value(test, URIRef(DYN + "hasAlignmentParams"))
         # the stored 0.08 equals the computed threshold: stored once, as computed
         assert _pair(graph, alignment, "hasFrontThreshold") == (pytest.approx(0.08), None)
@@ -895,13 +904,14 @@ class TestAnalysis:
         result = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
                        windows=STORED_WINDOWS, shifts=STORED_SHIFTS, run_search_checks=False,
                        analysis={"segmentation": {"hasSegmentThreshold": 0.01},
-                                 "incident": {"hasPulsePoints": 14000}})
+                                 "incident": {"hasPulsePoints": 14000, "hasDetectionLowerBound": 0}})
         assert not result.errors, result.errors
         graph, test = result.record.graph, URIRef(DYN + TEST_ID)
         segmentation = graph.value(test, URIRef(DYN + "hasSegmentationParams"))
-        assert graph.value(segmentation, URIRef(DYN + "hasSegmentThreshold")).toPython() == pytest.approx(0.01)
+        assert _pair(graph, segmentation, "hasSegmentThreshold") == (pytest.approx(0.01), None)   # the default again
         incident = graph.value(test, URIRef(DYN + "hasIncidentDetectionParams"))
         assert _pair(graph, incident, "hasPulsePoints") == (14768, 14000)
+        assert _pair(graph, incident, "hasDetectionLowerBound") == (10000, 0)      # a given 0 is a value
         transmitted = graph.value(test, URIRef(DYN + "hasTransmittedDetectionParams"))
         assert _pair(graph, transmitted, "hasPulsePoints") == (14768, 15383)   # stored operator value
 

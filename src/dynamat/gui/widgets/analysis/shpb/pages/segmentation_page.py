@@ -41,7 +41,7 @@ keyword (forwarded to :func:`rdflib.plugins.sparql.prepareQuery`
 """
 
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 import numpy as np
 
@@ -192,12 +192,13 @@ class SegmentationPage(BaseSHPBPage):
             )
             return False
 
-        # Save parameters (the segment length: the operator's when it
-        # differs from the computed one)
+        # Save parameters (each setting: the operator's when it differs
+        # from the computed one)
         self._save_params()
-        note_operator_setting(
-            self.state, OV.SEGMENT_POINTS, (self.state.segmentation_form_data or {}).get(OV.SEGMENT_POINTS),
-            computed_settings(self.state, self.ontology_manager, active_pulses(self.state)))
+        computed = computed_settings(self.state, self.ontology_manager, active_pulses(self.state))
+        for prop in OV.SEGMENTATION_SETTINGS:
+            note_operator_setting(
+                self.state, prop, (self.state.segmentation_form_data or {}).get(prop), computed)
 
         # Record the page's RDF contribution; SHACL validation runs at
         # write-time on the merged final graph (export page).
@@ -212,7 +213,7 @@ class SegmentationPage(BaseSHPBPage):
 
         :func:`~dynamat.mechanical.shpb.io.record_writer.segmentation_graph`,
         the headless writer's: the ``dyn:SegmentationParams`` instance with
-        the segment length as an operator value pair.
+        its settings as operator value pairs.
 
         Returns:
             RDF graph with SegmentationParams instance, or None on error.
@@ -227,26 +228,35 @@ class SegmentationPage(BaseSHPBPage):
             self.logger.error(f"Failed to build validation graph: {e}")
             return None
 
+    def _settings_form_data(self) -> dict[str, Any]:
+        """The form's settings, a 0 threshold or tolerance included.
+
+        The form reads a measurement at 0 as "not filled" and, on a page
+        off screen, every field as hidden; both would drop a value, so
+        the read ignores visibility and
+        :func:`~dynamat.mechanical.shpb.io.operator_values.zeros_kept`
+        puts back the zeros.
+        """
+        return OV.zeros_kept(self.form_builder.get_form_data(self._form_widget, ignore_visibility=True),
+                             OV.SEGMENTATION_SETTINGS)
+
+    def _save_params(self) -> None:
+        """Save the form's settings to the state."""
+        if hasattr(self, '_form_widget'):
+            self.state.segmentation_form_data = self._settings_form_data()
+
     def _get_n_points(self) -> int:
         """Get segment points from form data."""
-        form_data = self.form_builder.get_form_data(self._form_widget)
-        points = form_number(form_data, "hasSegmentPoints")
+        points = form_number(self._settings_form_data(), "hasSegmentPoints")
         return int(round(float(points))) if points is not None else 25000
 
     def _get_thresh_ratio(self) -> float:
         """Get threshold ratio from form data."""
-        form_data = self.form_builder.get_form_data(self._form_widget)
-        return form_data.get(f"{DYN_NS}hasSegmentThreshold", 0.01)
+        return float(form_number(self._settings_form_data(), "hasSegmentThreshold") or 0.0)
 
     def _get_sign_tolerance(self) -> float:
-        """Get opposite-sign tolerance from form data.
-
-        Absent (older TTLs, or a form built before the property
-        existed) falls back to 0.0 — the strict sign floor.
-        """
-        form_data = self.form_builder.get_form_data(self._form_widget)
-        value = form_data.get(f"{DYN_NS}hasSegmentSignTolerance")
-        return 0.0 if value is None else float(value)
+        """Get opposite-sign tolerance from form data (0.0: the strict sign floor)."""
+        return float(form_number(self._settings_form_data(), "hasSegmentSignTolerance") or 0.0)
 
     def _segment_pulses(self) -> None:
         """Segment all detected pulses."""

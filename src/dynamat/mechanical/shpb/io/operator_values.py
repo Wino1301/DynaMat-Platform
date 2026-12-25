@@ -25,14 +25,24 @@ The choices kept this way, per record:
   unitless ``qudt:QuantityValue`` per source; each pulse's
   ``dyn:hasKTrials``: a ``dyn:KTrialsValue`` per source (``rdf:value``,
   the list; :func:`add_setting`, :func:`read_setting`);
+- since 2026-12-22 the other numeric detection and segmentation settings:
+  each pulse's ``dyn:hasMinSeparation`` / ``dyn:hasDetectionLowerBound`` /
+  ``dyn:hasDetectionUpperBound`` and the segmentation's
+  ``dyn:hasSegmentThreshold`` / ``dyn:hasSegmentSignTolerance`` (unitless
+  QVs);
 - the shifts on the test: written and read by
   :mod:`~dynamat.mechanical.shpb.io.shift_search` (the computed shift is
   the search's, ``prov:wasGeneratedBy`` the ``dyn:ShiftSearchActivity``),
   with :func:`operator_value` deciding whether the operator's is stored.
 
+Each pulse's ``dyn:hasDetectionPolarity`` and ``dyn:hasSelectionMetric``
+are not pairs: the record links the individual itself, which cannot carry
+a source, so one that differs from the ontology default is the operator's
+(user decision, 2026-12-22).
+
 "Computed" is what the method decides today: the striker's 2L/C for the
-pulse points, the ontology default for the k-trials (per pulse), the
-threshold and the segment length (:func:`~dynamat.mechanical.shpb.pipeline.computed_settings`), the
+pulse points, the ontology default for every other setting
+(:func:`~dynamat.mechanical.shpb.pipeline.computed_settings`), the
 detector's window from the effective detection parameters, the shift
 search's choice.  A re-analysis recomputes the computed values and keeps
 a stored operator value in effect (the readers hand back only the
@@ -40,9 +50,9 @@ operator's values as choices: :attr:`StoredPair.user`); a value equal to
 the computed one is stored once, as computed (:func:`operator_value`), so
 accepting the method's value drops the operator's.
 
-Records written before 2026-10-19 keep one value: a plain literal (the
-three settings), the flat ``dyn:hasStartIndex`` / ``dyn:hasEndIndex`` with
-the deprecated ``dyn:hasWindowSource`` on the detection node, a shift with
+Records written before 2026-10-19 (2026-12-22 for the settings added then)
+keep one value: a plain literal (the settings), the flat
+``dyn:hasStartIndex`` / ``dyn:hasEndIndex`` with the deprecated ``dyn:hasWindowSource`` on the detection node, a shift with
 the deprecated ``dyn:hasShiftSource``.  A legacy value with no source, or
 with source ``"User"``, reads as the operator's (no computed sibling until
 the next re-analysis computes one); one marked ``"Computed"`` reads as the
@@ -59,6 +69,9 @@ Ontology Terms
   ``dyn:hasSegmentPoints`` -- unitless QV pairs (plain literals, legacy)
 - ``dyn:hasKTrials`` / ``dyn:KTrialsValue`` / ``rdf:value`` -- the
   k-trials pair (a plain string, legacy)
+- ``dyn:hasMinSeparation`` / ``dyn:hasDetectionLowerBound`` /
+  ``dyn:hasDetectionUpperBound`` / ``dyn:hasSegmentThreshold`` /
+  ``dyn:hasSegmentSignTolerance`` -- unitless QV pairs (plain literals, legacy)
 - ``dc:source`` -- ``"Computed"`` / ``"User"``
 - ``prov:wasGeneratedBy`` -- a computed value's activity (the test)
 - ``prov:wasDerivedFrom`` -- an operator value's computed value
@@ -100,13 +113,26 @@ PULSE_POINTS = f"{DYN_NS}hasPulsePoints"
 K_TRIALS = f"{DYN_NS}hasKTrials"
 FRONT_THRESHOLD = f"{DYN_NS}hasFrontThreshold"
 SEGMENT_POINTS = f"{DYN_NS}hasSegmentPoints"
+MIN_SEPARATION = f"{DYN_NS}hasMinSeparation"
+LOWER_BOUND = f"{DYN_NS}hasDetectionLowerBound"
+UPPER_BOUND = f"{DYN_NS}hasDetectionUpperBound"
+SEGMENT_THRESHOLD = f"{DYN_NS}hasSegmentThreshold"
+SIGN_TOLERANCE = f"{DYN_NS}hasSegmentSignTolerance"
 #: Setting -> the kind of its values: ``"count"`` (an integer sample count in a
 #: unitless QV), ``"real"`` (a unitless QV), ``"list"`` (a comma-separated list of
 #: numbers in a ``dyn:KTrialsValue``, ``rdf:value``).
-SETTINGS: dict[str, str] = {PULSE_POINTS: "count", K_TRIALS: "list", FRONT_THRESHOLD: "real",
-                            SEGMENT_POINTS: "count"}
+SETTINGS: dict[str, str] = {
+    PULSE_POINTS: "count", K_TRIALS: "list", MIN_SEPARATION: "count",
+    LOWER_BOUND: "count", UPPER_BOUND: "count",
+    FRONT_THRESHOLD: "real", SEGMENT_POINTS: "count", SEGMENT_THRESHOLD: "real", SIGN_TOLERANCE: "real",
+}
 #: The per-pulse settings (on each dyn:PulseDetectionParams).
-PULSE_SETTINGS = (PULSE_POINTS, K_TRIALS)
+PULSE_SETTINGS = (PULSE_POINTS, K_TRIALS, MIN_SEPARATION, LOWER_BOUND, UPPER_BOUND)
+#: The settings on the dyn:SegmentationParams.
+SEGMENTATION_SETTINGS = (SEGMENT_POINTS, SEGMENT_THRESHOLD, SIGN_TOLERANCE)
+#: Settings whose 0 is a value (a search from the first sample, a strict sign
+#: floor), although a measurement field reads a 0 as "not filled".
+ZERO_SETTINGS = frozenset({MIN_SEPARATION, LOWER_BOUND, UPPER_BOUND, SEGMENT_THRESHOLD, SIGN_TOLERANCE})
 
 #: A pulse's window: the link and the window node's fields.
 PULSE_WINDOW = f"{DYN_NS}hasPulseWindow"
@@ -124,7 +150,7 @@ DIMENSIONLESS = "qkdv:Dimensionless"
 def slot(prop: str, pulse: str | None = None) -> str:
     """Key of one setting in ``state.operator_settings`` / :func:`~dynamat.mechanical.shpb.pipeline.computed_settings`.
 
-    The property URI; a per-pulse setting (``dyn:hasPulsePoints``) is
+    The property URI; a per-pulse setting (:data:`PULSE_SETTINGS`) is
     ``"<pulse>|<property URI>"``.
     """
     return prop if pulse is None else f"{pulse}|{prop}"
@@ -178,7 +204,7 @@ def k_list(value: Any) -> tuple[float, ...]:
 
 
 def normalise(prop: str, value: Any) -> Any:
-    """*value* as its setting's kind stores it: an ``int`` count, a ``float``, or a list string."""
+    """*value* as its setting's kind stores it: an ``int`` count, a ``float`` or a list string."""
     if value is None:
         return None
     kind = SETTINGS[prop]
@@ -187,6 +213,16 @@ def normalise(prop: str, value: Any) -> Any:
     if kind == "count":
         return int(round(float(value)))
     return float(value)
+
+
+def zeros_kept(form: dict[str, Any], props: tuple[str, ...]) -> dict[str, Any]:
+    """*form* with a 0 for each :data:`ZERO_SETTINGS` of *props* it lacks.
+
+    The form reads a measurement field at 0 as "not filled" and leaves it
+    out (``data_handler``); on these settings the 0 is the operator's
+    value, and dropping it would store the default as the value used.
+    """
+    return {**{prop: 0.0 for prop in props if prop in ZERO_SETTINGS}, **form}
 
 
 def same(a: Any, b: Any) -> bool:
@@ -366,9 +402,9 @@ def read_setting(graph: Graph, node: Any, prop: str) -> StoredPair:
     """
     The stored pair of one setting on *node*, in either schema.
 
-    Unitless QVs (``dyn:KTrialsValue`` nodes for ``dyn:hasKTrials``) by
-    ``dc:source`` (one without, legacy: the operator's); a plain literal
-    (legacy): the operator's.
+    Unitless QVs (``rdf:value`` nodes for the k-trials) by ``dc:source``
+    (one without, legacy: the operator's); a plain literal (legacy): the
+    operator's.
 
     Parameters
     ----------
@@ -382,7 +418,7 @@ def read_setting(graph: Graph, node: Any, prop: str) -> StoredPair:
     Returns
     -------
     StoredPair
-        Integer counts as ``int``, the threshold as ``float``, k-trials
+        Integer counts as ``int``, the thresholds as ``float``, k-trials
         as the stored string.
     """
     def number(value: Any) -> Any:
@@ -447,7 +483,7 @@ def read_window(graph: Graph, node: Any) -> StoredPair:
 
 
 def setting_from_form(value: Any) -> Any | None:
-    """A setting's value from a form-data value: a number (a plain number or a QV dict), or a k-trials string."""
+    """A setting's value from a form-data value: a number (a plain number or a QV dict) or a k-trials string."""
     if isinstance(value, dict):
         value = value.get("value")
     if value is None or (isinstance(value, str) and not value.strip()):

@@ -87,21 +87,20 @@ trust card, and the writer adds the transmission bar's echo speed
 runs the consensus trigger (never on a dry run).
 
 **Operator values** (2026-10-19: an operator-set value outweighs a
-computed one).  For each pulse's window and pulse points, the t = 0
-threshold, the segment length and the shifts the record keeps the
-method's (computed) value and, when the operator's differs, the
-operator's beside it (each pulse's k-trials too) (``dc:source "User"``, ``prov:wasDerivedFrom`` the
+computed one).  For each pulse's window and detection settings, the
+t = 0 threshold, the segmentation settings and the shifts the record
+keeps the method's (computed) value and, when the operator's differs,
+the operator's beside it (``dc:source "User"``, ``prov:wasDerivedFrom`` the
 computed one; :mod:`dynamat.mechanical.shpb.io.operator_values`).  The
 operator's values come from the caller (``windows=``, ``shifts=``,
-``analysis=`` ``hasPulsePoints`` / ``hasFrontThreshold`` /
-``hasSegmentPoints``) or, on an edit, from the stored record; a given
+``analysis=``) or, on an edit, from the stored record; a given
 value equal to the computed one is stored once, as computed.  "Computed"
 is today's method: the detector's windows (with the parameters in
-effect), the striker's 2L/C, the ontology defaults of the k-trials (per
-pulse), the threshold and the segment length, the seeded search's
-shifts.  The session's modal k-trials lent to a new analysis (below) are
-therefore an operator value (user decision 2026-10-19), recorded beside
-the computed default; an analysed record keeps its own detection (the
+effect), the striker's 2L/C, the ontology defaults of the other settings
+(per pulse on the detection), the seeded search's shifts.  The session's
+modal k-trials and separation lent to a new analysis (below) are
+therefore operator values (user decision 2026-10-19), recorded beside
+the computed defaults; an analysed record keeps its own detection (the
 session lends to a new analysis only).
 
 Ontology Terms
@@ -127,8 +126,8 @@ Ontology Terms
   derived by ``gui:shpb_calc_001``-``005``
 - ``dyn:PulseDetectionParams`` / ``dyn:SegmentationParams`` /
   ``dyn:AlignmentParams`` / ``dyn:DAQChannelConfig`` -- analysis choices
-- ``dyn:hasPulseWindow`` (``dyn:PulseWindow``), ``dyn:hasPulsePoints``,
-  ``dyn:hasFrontThreshold``, ``dyn:hasSegmentPoints`` and the shifts --
+- ``dyn:hasPulseWindow`` (``dyn:PulseWindow``), the detection and
+  segmentation settings, ``dyn:hasFrontThreshold`` and the shifts --
   operator value pairs, ``dc:source`` ``"Computed"`` and ``"User"``
   (the deprecated ``dyn:hasWindowSource`` of older records is read)
 - ``dyn:hasTransmittedShift`` / ``dyn:hasReflectedShift`` /
@@ -214,8 +213,8 @@ dropped, so the weights, search region and seed are those of a new
 analysis (the computed shifts are searched anew); the stored detection
 and every stored operator value are kept (pass ``analysis=`` or
 ``windows=`` to change them).  ``drop_overrides=True`` discards the
-stored operator values (windows, pulse points, threshold, segment
-length, shifts): the computed values alone are then in effect and
+stored operator values (windows, detection and segmentation settings,
+threshold, shifts): the computed values alone are then in effect and
 stored.  Computed outputs are never carried (the computed windows and
 shifts are recomputed, the front index too); the stored record's
 operator values are (each stays in effect over the recomputed value; a
@@ -289,8 +288,12 @@ _OUTPUT_FIELDS = frozenset(DYN + p for p in (
     "hasCenteredSegmentPoints",
 ))
 #: The settings kept as operator value pairs: read with io.operator_values, never as plain fields.
-_PAIR_SETTINGS = frozenset(DYN + p for p in ("hasPulsePoints", "hasKTrials", "hasFrontThreshold",
-                                              "hasSegmentPoints"))
+#: (Its SETTINGS, named here because that module is imported lazily; a test pins the two equal.)
+_PAIR_SETTINGS = frozenset(DYN + p for p in (
+    "hasPulsePoints", "hasKTrials", "hasMinSeparation", "hasDetectionLowerBound",
+    "hasDetectionUpperBound", "hasFrontThreshold", "hasSegmentPoints",
+    "hasSegmentThreshold", "hasSegmentSignTolerance",
+))
 #: Deprecated alignment inputs a caller may still name: the error points to the replacement.
 _LEGACY_BOX_KEYS = frozenset(DYN + p for p in (
     "hasTransmittedSearchMin", "hasTransmittedSearchMax", "hasReflectedSearchMin", "hasReflectedSearchMax",
@@ -603,8 +606,8 @@ def save_shpb_test(
         stored operator values stay in effect.
     drop_overrides : bool, optional
         An analysis edit: discard the stored operator values (windows,
-        pulse points, threshold, segment length, shifts), so the computed
-        values alone are in effect and stored.  Given values
+        detection and segmentation settings, threshold, shifts), so the
+        computed values alone are in effect and stored.  Given values
         (``windows=`` / ``shifts=`` / ``analysis=``) still apply.
     ontology_manager : OntologyManager or None, optional
         Loaded ontology; ``None`` loads one (once per process).
@@ -677,8 +680,11 @@ class _SHPBSave:
         self._stored: tuple[Graph, URIRef] | None = None   # an edit's stored record and node
 
     def _form(self, class_uri: str, label: str, *, keep_zeros: bool = False) -> FormValues:
+        from dynamat.mechanical.shpb.io.operator_values import ZERO_SETTINGS
+
         return FormValues(self.om, self.evaluator, class_uri, label=label,
-                          errors=self.errors, warnings=self.warnings, keep_zeros=keep_zeros)
+                          errors=self.errors, warnings=self.warnings, keep_zeros=keep_zeros,
+                          zero_measurements=ZERO_SETTINGS)
 
     # -- entry -----------------------------------------------------------
 
@@ -1040,8 +1046,7 @@ class _SHPBSave:
 
         The operator value pairs
         (:mod:`~dynamat.mechanical.shpb.io.operator_values`): the stored
-        layer carries a setting (pulse points, threshold, segment length)
-        only as the operator's value, never a computed one (recomputed);
+        layer carries a setting (``operator_values.SETTINGS``) only as the operator's value, never a computed one (recomputed);
         ``"stored_windows"`` / ``"stored_shifts"`` are the stored
         operator windows and shifts.  *drop_overrides* leaves all of them
         out; *realign* keeps them.
@@ -1089,7 +1094,7 @@ class _SHPBSave:
         stored_segmentation = self._stored_sub_record(DYN + "hasSegmentationParams", segmentation_form)
         if keep:
             stored_segmentation.update(self._stored_operator_settings(DYN + "hasSegmentationParams",
-                                                                      (OV.SEGMENT_POINTS,)))
+                                                                      OV.SEGMENTATION_SETTINGS))
         out["segmentation"] = {**class_defaults(self.om, _SEGMENTATION_CLASS), **stored_segmentation,
                                **segmentation_form.normalise(analysis.get("segmentation") or {})}
         alignment_form = self._form(_ALIGNMENT_CLASS, "alignment", keep_zeros=True)
@@ -1582,10 +1587,10 @@ def analysis_choices(ttl: Path | str) -> dict[str, Any]:
     set, else the computed one), read in any schema the platform has
     written (:mod:`~dynamat.mechanical.shpb.io.operator_values`,
     :mod:`~dynamat.mechanical.shpb.io.shift_search`; legacy literals and
-    flat window fields included): each pulse's window, ``dyn:hasPulsePoints``
-    and ``dyn:hasKTrials``, the shifts, ``dyn:hasFrontThreshold``,
-    ``dyn:hasResponseEndIndex`` (the operator's alone) and
-    ``dyn:hasSegmentPoints``.  Given back to
+    flat window fields included): each pulse's window and detection
+    settings, the shifts, ``dyn:hasFrontThreshold``,
+    ``dyn:hasResponseEndIndex`` (the operator's alone) and the
+    segmentation settings.  Given back to
     :func:`save_shpb_test` (``dynamat shpb analyze ... --choices``) they
     are the operator's values: each one equal to the method's computed
     value is stored as computed, a different one as the operator's beside
@@ -1602,9 +1607,10 @@ def analysis_choices(ttl: Path | str) -> dict[str, Any]:
     dict
         JSON-ready: ``"windows"`` (pulse -> ``[start, end]``), ``"shifts"``
         (``[T, R]``; ``[T]`` on an elastic test), one object per pulse
-        (``hasPulsePoints``, ``hasKTrials``), ``"alignment"``
+        (its numeric detection settings and ``hasKTrials``), ``"alignment"``
         (``hasFrontThreshold``, ``hasResponseEndIndex``), ``"segmentation"``
-        (``hasSegmentPoints``);
+        (``hasSegmentPoints``, ``hasSegmentThreshold``,
+        ``hasSegmentSignTolerance``);
         a value the record lacks is left out.
 
     Raises
@@ -1623,6 +1629,11 @@ def analysis_choices(ttl: Path | str) -> dict[str, Any]:
     if test is None:
         raise ValueError(f"{ttl} holds no dyn:SHPBCompression")
     is_elastic = SS.is_elastic_test(graph, test)
+
+    def stored_settings(node: Any, props: tuple[str, ...]) -> dict[str, Any]:
+        values = {prop: OV.read_setting(graph, node, prop).effective for prop in props}
+        return {prop[len(DYN):]: value for prop, value in values.items() if value is not None}
+
     out: dict[str, Any] = {"windows": {}}
     for pulse, link in DETECTION_LINKS.items():
         node = graph.value(test, URIRef(link))
@@ -1631,13 +1642,7 @@ def analysis_choices(ttl: Path | str) -> dict[str, Any]:
         window = OV.read_window(graph, node).effective
         if window is not None:
             out["windows"][pulse] = [int(window[0]), int(window[1])]
-        pulse_choices: dict[str, Any] = {}
-        points = OV.read_setting(graph, node, OV.PULSE_POINTS).effective
-        if points is not None:
-            pulse_choices["hasPulsePoints"] = int(points)
-        k_trials = OV.read_setting(graph, node, OV.K_TRIALS).effective
-        if k_trials is not None:
-            pulse_choices["hasKTrials"] = str(k_trials)
+        pulse_choices = stored_settings(node, OV.PULSE_SETTINGS)
         if pulse_choices:
             out[pulse] = pulse_choices
     if not out["windows"]:
@@ -1655,23 +1660,23 @@ def analysis_choices(ttl: Path | str) -> dict[str, Any]:
         if end is not None:
             out.setdefault("alignment", {})["hasResponseEndIndex"] = int(end)
     segmentation = graph.value(test, URIRef(DYN + "hasSegmentationParams"))
-    points = (OV.read_setting(graph, segmentation, OV.SEGMENT_POINTS).effective
-              if segmentation is not None else None)
-    if points is None and align is not None:
+    choices = stored_settings(segmentation, OV.SEGMENTATION_SETTINGS) if segmentation is not None else {}
+    if "hasSegmentPoints" not in choices and align is not None:
         legacy = graph.value(align, URIRef(DYN + "hasCenteredSegmentPoints"))
-        points = None if legacy is None else int(legacy.toPython())
-    if points is not None:
-        out["segmentation"] = {"hasSegmentPoints": int(points)}
+        if legacy is not None:
+            choices["hasSegmentPoints"] = int(legacy.toPython())
+    if choices:
+        out["segmentation"] = choices
     return out
 
 
 def _session_detection(session: list[tuple[Graph, URIRef]], link: str, form: FormValues) -> dict[str, Any]:
     """The modal :data:`_SESSION_DETECTION` values of the session records' sub-record behind *link*.
 
-    A neighbour's k-trials are the list its detection ran with (its
+    A neighbour's values are the ones its detection ran with (its
     operator value, else its computed one; either schema).  Lent to a new
-    analysis they are an operator value: the computed k-trials are the
-    ontology default (2026-10-19).
+    analysis they are operator values: the computed ones are the ontology
+    defaults (2026-10-19).
     """
     from collections import Counter
 
@@ -1682,12 +1687,12 @@ def _session_detection(session: list[tuple[Graph, URIRef]], link: str, form: For
         node = graph.value(test, URIRef(link))
         if node is None:
             continue
-        values = {prop: value for prop, value in record_values(graph, node).items() if prop != OV.K_TRIALS}
-        k_trials = OV.read_setting(graph, node, OV.K_TRIALS).effective
-        if k_trials is not None:
-            values[OV.K_TRIALS] = ",".join(f"{v:g}" for v in OV.k_list(k_trials))
-        for prop, value in values.items():
-            if prop in _SESSION_DETECTION and value is not None:
+        plain = record_values(graph, node)
+        for prop in _SESSION_DETECTION:
+            value = OV.read_setting(graph, node, prop).effective if prop in OV.SETTINGS else plain.get(prop)
+            if value is not None:
+                if prop == OV.K_TRIALS:
+                    value = ",".join(f"{v:g}" for v in OV.k_list(value))
                 votes.setdefault(prop, Counter())[str(value)] += 1
     modal = {prop: counts.most_common(1)[0][0] for prop, counts in votes.items()}
     return form.normalise(modal) if modal else {}

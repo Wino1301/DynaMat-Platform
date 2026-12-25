@@ -467,7 +467,7 @@ dyn:hasSegmentShift rdf:type owl:DatatypeProperty ,
                              owl:FunctionalProperty ;
                     rdfs:domain dyn:DataSeries ;
                     rdfs:range xsd:integer ;
-                    rdfs:comment "Shift applied during segment_and_center operation to center pulse on energy median"@en ;
+                    rdfs:comment "Shift applied during segment_and_center operation to center pulse on energy centroid"@en ;
                     rdfs:label "Segment Shift"@en .
 
 
