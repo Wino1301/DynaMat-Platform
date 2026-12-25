@@ -34,11 +34,12 @@ Submodules
   restricted-root path routing for export-controlled materials.
 - :mod:`.reference_index` — reverse-reference index over TTL trees
   (``prov:used`` / ``prov:wasInformedBy`` / ``prov:hadMember`` /
-  ``dyn:usedDesign``), refreshed by file mtime on every lookup; one
+  ``prov:wasDerivedFrom`` / ``dyn:usedDesign``), refreshed by file mtime on every lookup; one
   shared instance per root set via ``OntologyManager.get_reference_index``.
 - :mod:`.reference_check` — block-on-referrer integrity checks for
   delete flows (a calibration's tests, ensemble
-  ``prov:hadMember`` seed cards, model ``dyn:usedDesign`` designs).
+  ``prov:hadMember`` seed cards, model ``dyn:usedDesign`` designs), and the
+  card names a renumber must not reuse (``runs_naming_cards``).
 """
 
 from __future__ import annotations
@@ -96,6 +97,7 @@ from .reference_check import (
     ensembles_referencing,
     ensembles_referencing_any,
     models_using_design,
+    runs_naming_cards,
 )
 from .reference_index import ReferenceIndex
 from .shpb_domain_queries import SHPBDomainQueries
@@ -159,4 +161,5 @@ __all__ = [
     "ensembles_referencing",
     "ensembles_referencing_any",
     "models_using_design",
+    "runs_naming_cards",
 ]

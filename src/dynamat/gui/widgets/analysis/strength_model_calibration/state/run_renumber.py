@@ -49,12 +49,30 @@ question:
 
 Both are answered in one lookup, over both card URIs at once.
 
+A parent link or a simulation raises the same question, asked of the
+target slot's card name whether or not a run holds the slot:
+
+- **A card name still held** by a fork's ``prov:wasDerivedFrom`` or by
+  a simulation's ``prov:used`` is refused, even when its run is gone (a
+  delete leaves the name behind, which still means the deleted run).
+  Moving a run there would make every such link name the moved run's
+  card.  The case that made this a rule: on 2026-08-28 a fork was
+  renumbered into its own parent's slot, the parent was deleted as the
+  occupant, and the fork's parent link came to name the fork itself.
+- **The run being moved** may be a parent or have been simulated; the
+  referrer sweep retargets those links like the ensemble's.
+
 Ontology Terms
 --------------
 - ``prov:hadMember`` — ensemble parameter card → its constituent
   single-seed cards.  Read (never written) through
   :func:`~dynamat.ontology.query.ensembles_referencing_any` to answer
   the two questions above.
+- ``prov:wasDerivedFrom`` / ``prov:used`` — a forked or continued run's
+  card → its parent's card; a simulation → the card it ran on.  Read
+  (never written) through
+  :func:`~dynamat.ontology.query.runs_naming_cards` for the target
+  slot's card.
 - ``dyn:isActive`` — global per-material singleton on a parameter card.
   Read off the *occupant's* card so the caller can warn that replacing
   it leaves the material with no active card for the FEA Batch Runner
@@ -119,6 +137,10 @@ logger = logging.getLogger(__name__)
 # by the Export page's spinner for its "auto" special value.
 _MIN_SEQUENCE = 1
 _MAX_SEQUENCE = 999
+
+# The most runs a refusal names one by one; the rest are counted.  A card
+# the FEA matrix ran on is named by dozens of simulations.
+_MAX_NAMED = 5
 
 # File contents the rename engine rewrites.  A post-rename sweep for the
 # old token is only meaningful over these — a CSV that still mentions it
@@ -247,6 +269,40 @@ def _occupant_is_active(occupant: Path) -> bool:
     return bool(_read_is_active_from_ttl(card))
 
 
+def _records_naming(
+    ontology_manager: "OntologyManager", card: str, old_name: str,
+) -> list[str]:
+    """Who still names *card* as a parent or an input, described for a refusal.
+
+    Parent links are listed one by one (the moved run's own link said so);
+    the runs that used the card are counted, the first
+    :data:`_MAX_NAMED` of them named.  Empty when nothing names it.
+    """
+    from dynamat.ontology.query import runs_naming_cards
+
+    ns = ontology_manager.namespace_manager
+    moved_card = str(ns.resolve_prefixed_uri(card_local_name(old_name)))
+    parents: list[str] = []
+    users: list[str] = []
+    for ref in runs_naming_cards(ontology_manager, [card]):
+        holder = ns.extract_local_name(ref.referrer_uri)
+        if ref.predicate == "prov:wasDerivedFrom":
+            text = (
+                f"{old_name}'s own parent link" if ref.referrer_uri == moved_card
+                else f"the parent link of {holder}"
+            )
+            if text not in parents:
+                parents.append(text)
+        elif holder not in users:
+            users.append(holder)
+    if users:
+        shown = ", ".join(users[:_MAX_NAMED])
+        if len(users) > _MAX_NAMED:
+            shown += f" and {len(users) - _MAX_NAMED} more"
+        parents.append(f"{len(users)} run{'' if len(users) == 1 else 's'} that used it ({shown})")
+    return parents
+
+
 def check_renumberable(
     run_dir: Path | str,
     sequence: int,
@@ -265,8 +321,9 @@ def check_renumberable(
     sequence : int
         Target 3-digit sequence, 1-999.
     ontology_manager : OntologyManager
-        Supplies namespace resolution and the shared reference index
-        for the ``prov:hadMember`` lookup.
+        Supplies namespace resolution and the shared reference indexes
+        for the ``prov:hadMember``, ``prov:wasDerivedFrom`` and
+        ``prov:used`` lookups.
 
     Returns
     -------
@@ -358,6 +415,21 @@ def check_renumberable(
             + ".  Replacing it would leave that ensemble pointing at a "
             "different run's card under the same URI.  Delete the "
             "ensemble first, or pick another slot."
+        )
+        return verdict
+
+    named_by = _records_naming(ontology_manager, card_local_name(new_name), old_name)
+    if named_by:
+        held = (
+            f"Slot {sequence:03d} holds {new_name}, whose card"
+            if occupant is not None
+            else f"{new_name} is gone, but its card"
+        )
+        verdict.blockers.append(
+            f"{held} is still named by " + "; ".join(named_by)
+            + f".  Moving {old_name} there would give its card that name, "
+            "and every such link would then point at it instead.  Pick "
+            "another slot."
         )
         return verdict
 

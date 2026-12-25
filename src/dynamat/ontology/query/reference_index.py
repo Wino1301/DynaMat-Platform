@@ -29,13 +29,16 @@ Ontology Terms
   on, and the analyses that made the files it read.
 - ``prov:used`` — calibration activity → those files, and in a run written
   before 2026-12-19 the tests themselves; ``ModelGenerationActivity`` →
-  the design it consumed.
+  the design it consumed; ``SHPBSimulationActivity`` → the parameter
+  card it ran on.
 - ``prov:hadMember`` — ensemble parameter card → its single-seed member
   cards.
+- ``prov:wasDerivedFrom`` — a forked or continued run's parameter card →
+  its parent's card.
 - ``dyn:usedDesign`` — manufacturing / FEA model instance → the
   ``dyn:LatticeDesign`` / ``dyn:MonolithicDesign`` it was built from.
 
-These four are the default indexed predicates
+These five are the default indexed predicates
 (:data:`DEFAULT_PREDICATES`); a caller may index others.
 
 Related Modules
@@ -71,6 +74,7 @@ DYN = "https://dynamat.utep.edu/ontology#"
 PROV_USED = URIRef(f"{PROV}used")
 PROV_WAS_INFORMED_BY = URIRef(f"{PROV}wasInformedBy")
 PROV_HAD_MEMBER = URIRef(f"{PROV}hadMember")
+PROV_WAS_DERIVED_FROM = URIRef(f"{PROV}wasDerivedFrom")
 DYN_USED_DESIGN = URIRef(f"{DYN}usedDesign")
 
 #: Predicates indexed when the caller names none, mapped to the prefixed
@@ -79,6 +83,7 @@ DEFAULT_PREDICATES: Mapping[URIRef, str] = {
     PROV_USED: "prov:used",
     PROV_WAS_INFORMED_BY: "prov:wasInformedBy",
     PROV_HAD_MEMBER: "prov:hadMember",
+    PROV_WAS_DERIVED_FROM: "prov:wasDerivedFrom",
     DYN_USED_DESIGN: "dyn:usedDesign",
 }
 
@@ -97,7 +102,8 @@ class Referrer:
         they know which run to remove first.
     predicate : str
         The linking predicate's prefixed label (``prov:used`` /
-        ``prov:wasInformedBy`` / ``prov:hadMember`` / ``dyn:usedDesign``).
+        ``prov:wasInformedBy`` / ``prov:hadMember`` /
+        ``prov:wasDerivedFrom`` / ``dyn:usedDesign``).
     target_uri : str
         The referenced URI that blocks the delete.
     """
