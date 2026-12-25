@@ -11,6 +11,12 @@ modes make it worth pinning tightly:
   rather than warning about it.  The mirror case (moving a run that is
   *itself* a member) is allowed, because the referrer sweep retargets
   the link in the same pass; the tests pin both directions.
+- **A parent link or a simulation that comes to name another run.**  A
+  fork's card names its parent's card, a simulation the card it ran on.
+  Give a run a card name such a link still holds, even one whose run is
+  gone, and the link names the wrong card.  On 2026-08-28 a fork was
+  renumbered into its own parent's slot and came to name itself as its
+  parent; the pre-flight now refuses that slot.
 - **Losing a run that was never selected for deletion.**  Freeing an
   occupied slot deletes its occupant.  The occupant is therefore moved
   *aside* first and only removed once the rename has succeeded, so a
@@ -136,6 +142,34 @@ def _make_run(single: Path, name: str, *, active: str = "false") -> Path:
     return run
 
 
+def _set_parent(run: Path, parent: str) -> None:
+    """Make *run*'s card a fork of *parent*'s, as the Fork / Continue writer does."""
+    card = run / f"{run.name}_parameter_card.ttl"
+    card.write_text(
+        card.read_text(encoding="utf-8")
+        + f"\n@prefix prov: <{PROV}> .\n"
+        f"dyn:{run.name}_CalibCard prov:wasDerivedFrom dyn:{parent}_CalibCard .\n",
+        encoding="utf-8",
+    )
+
+
+def _make_simulations(tmp_path: Path, card_run: str, count: int) -> list[str]:
+    """Write *count* simulation records that ran on *card_run*'s card."""
+    names = []
+    for i in range(1, count + 1):
+        name = f"DYNML_SS316_0040_SimRun_{i:03d}"
+        folder = tmp_path / "specimens" / "DYNML-SS316-0040" / name.replace("_", "-", 2)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{name}.ttl").write_text(
+            f"@prefix dyn: <{DYN}> .\n@prefix prov: <{PROV}> .\n\n"
+            f"dyn:{name} a dyn:SHPBSimulationActivity ;\n"
+            f"    prov:used dyn:{card_run}_CalibCard .\n",
+            encoding="utf-8",
+        )
+        names.append(name)
+    return names
+
+
 def _make_ensemble(single: Path, name: str, members: list[str]) -> Path:
     """Write an ensemble card that aggregates *members* by card URI."""
     ens = single.parent / "ensemble" / name
@@ -210,6 +244,62 @@ class TestBlockers:
         assert "prov:hadMember" in verdict.blockers[0]
         assert "JCPINN_SS316_Ensemble_001_CalibCard" in verdict.blockers[0]
 
+    def test_occupant_is_the_moved_runs_parent(self, tree, om):
+        """The 2026-08-28 case: a fork moved into its own parent's slot.
+
+        The occupant would be deleted and the fork's parent link, which
+        the rename leaves alone, would name the fork's own card.
+        """
+        _make_run(tree, "JCPINN_SS316_029")
+        fork = _make_run(tree, "JCPINN_SS316_037")
+        _set_parent(fork, "JCPINN_SS316_029")
+
+        verdict = RR.check_renumberable(fork, 29, om)
+        assert verdict.ok is False
+        assert verdict.blockers == [
+            "Slot 029 holds JCPINN_SS316_029, whose card is still named by "
+            "JCPINN_SS316_037's own parent link.  Moving JCPINN_SS316_037 there "
+            "would give its card that name, and every such link would then "
+            "point at it instead.  Pick another slot."
+        ]
+
+    def test_a_deleted_parents_number_stays_taken(self, tree, om):
+        """A delete leaves the name behind; it still means the deleted run."""
+        fork = _make_run(tree, "JCPINN_SS316_037")
+        _set_parent(fork, "JCPINN_SS316_029")
+
+        verdict = RR.check_renumberable(fork, 29, om)
+        assert verdict.ok is False
+        assert verdict.blockers[0].startswith(
+            "JCPINN_SS316_029 is gone, but its card is still named by "
+            "JCPINN_SS316_037's own parent link."
+        )
+
+    def test_occupant_is_another_runs_parent(self, tree, om):
+        _make_run(tree, "JCPINN_SS316_003")
+        _set_parent(_make_run(tree, "JCPINN_SS316_040"), "JCPINN_SS316_003")
+        run = _make_run(tree, "JCPINN_SS316_287")
+
+        verdict = RR.check_renumberable(run, 3, om)
+        assert verdict.ok is False
+        assert "the parent link of JCPINN_SS316_040_CalibCard" in verdict.blockers[0]
+
+    @pytest.mark.parametrize(("count", "listed"), [
+        (1, "1 run that used it (DYNML_SS316_0040_SimRun_001)"),
+        (7, "7 runs that used it (DYNML_SS316_0040_SimRun_001, "
+            "DYNML_SS316_0040_SimRun_002, DYNML_SS316_0040_SimRun_003, "
+            "DYNML_SS316_0040_SimRun_004, DYNML_SS316_0040_SimRun_005 and 2 more)"),
+    ])
+    def test_occupant_a_simulation_ran_on(self, tree, om, tmp_path, count, listed):
+        """A simulation would silently name the moved run's card as the one it ran on."""
+        _make_run(tree, "JCPINN_SS316_003")
+        _make_simulations(tmp_path, "JCPINN_SS316_003", count)
+        run = _make_run(tree, "JCPINN_SS316_287")
+
+        verdict = RR.check_renumberable(run, 3, om)
+        assert verdict.ok is False
+        assert f"still named by {listed}." in verdict.blockers[0]
+
 
 # ----------------------------------------------------------------------
 # Pre-flight: confirms
@@ -251,6 +341,14 @@ class TestWarnings:
         assert verdict.occupant is None
         assert verdict.warnings == []
 
+    def test_moved_run_that_is_a_parent_is_allowed(self, tree, om):
+        """A parent may move: the referrer sweep takes its forks' links along."""
+        run = _make_run(tree, "JCPINN_SS316_287")
+        _set_parent(_make_run(tree, "JCPINN_SS316_300"), "JCPINN_SS316_287")
+        verdict = RR.check_renumberable(run, 3, om)
+        assert verdict.ok is True
+        assert verdict.blockers == []
+
     def test_moved_run_that_is_a_member_is_allowed(self, tree, om):
         """The mirror of the refusal: the link is retargeted, not broken."""
         run = _make_run(tree, "JCPINN_SS316_287")
@@ -288,6 +386,16 @@ class TestRenumberRun:
             tree / "JCPINN_SS316_003" / "JCPINN_SS316_003_training_card.json"
         ).read_text()
         assert '"JCPINN_SS316_003"' in payload
+
+    def test_forks_parent_link_follows_the_parent(self, tree, om):
+        run = _make_run(tree, "JCPINN_SS316_287")
+        fork = _make_run(tree, "JCPINN_SS316_300")
+        _set_parent(fork, "JCPINN_SS316_287")
+        RR.renumber_run(run, 3, om)
+
+        card = (fork / "JCPINN_SS316_300_parameter_card.ttl").read_text()
+        assert "prov:wasDerivedFrom dyn:JCPINN_SS316_003_CalibCard" in card
+        assert "287" not in card
 
     def test_ensemble_member_link_is_retargeted(self, tree, om):
         run = _make_run(tree, "JCPINN_SS316_287")
