@@ -633,10 +633,6 @@ def _read_stored_card(ttl_path: Path) -> dict[str, Any]:
       and ``parent_card_digest`` -- the checksum of the parent's values
       then (``prov:qualifiedDerivation``), when the card recorded it.
 
-    Also ``mat224_tables``: the local names of the card's
-    ``dyn:hasMAT224Table`` links, which the rewrite reports and does not
-    carry (the tables were generated from the parameters it replaces).
-
     Parameters
     ----------
     ttl_path : pathlib.Path
@@ -689,9 +685,6 @@ def _read_stored_card(ttl_path: Path) -> dict[str, Any]:
         digest = read_derivations(g, subject).get(str(parent))
         if digest is not None:
             out["parent_card_digest"] = digest
-    tables = sorted(short(t) for t in g.objects(subject, URIRef(dyn + "hasMAT224Table")))
-    if tables:
-        out["mat224_tables"] = tables
     return out
 
 
@@ -771,16 +764,17 @@ def rewrite_seed_cards(
     ensemble points at them in place), so the rewrite must not change
     what the snapshot does not: the card keeps its creation stamps, its
     ``dyn:isActive`` flag and its ``prov:wasDerivedFrom`` lineage
-    (:func:`_read_stored_card`).  The ``dyn:hasUncertaintySource`` and
+    (:func:`_read_stored_card`); until 2026-10-19 the rewrite wrote
+    ``dyn:isActive false`` on every card and dropped all five of these
+    links.  The ``dyn:hasUncertaintySource`` and
     ``dyn:usedSurfaceProfile`` follow the snapshot, whose standard
     errors and surface gate the card now publishes
     (:func:`~dynamat.models.calibration.io.ttl_writer.uncertainty_source`,
     :func:`~dynamat.models.calibration.pinn.assessment.surface_gate.profile_individual_uri`).
-    ``dyn:hasMAT224Table`` links are not carried: the tables were
-    generated from the parameters the rewrite replaces; the rewrite logs
-    them (regenerate from the Forward Predictions page).  Until
-    2026-10-19 the rewrite wrote ``dyn:isActive false`` on every card
-    and dropped all five of these links.
+    Nothing else of the stored card is carried here: its ``rdfs:comment``,
+    its applicability ranges and its ``dyn:hasMAT224Table`` links are the
+    caller's to keep (the wizard's ``rewrite_ensemble_artefacts`` keeps
+    them, the MAT_224 links only while the card's values are unchanged).
     """
     import json
 
@@ -814,14 +808,6 @@ def rewrite_seed_cards(
         if card_path is not None:
             try:
                 stored = _read_stored_card(card_path)
-                if stored.get("mat224_tables"):
-                    logger.warning(
-                        "%s: dropping its MAT_224 table links (%s); they were "
-                        "generated from the parameters the %r snapshot replaces. "
-                        "Regenerate them from the Forward Predictions page.",
-                        card_path.name, ", ".join(stored["mat224_tables"]),
-                        snapshot.stage,
-                    )
                 profile_name = summary.get("surface_profile")
                 profile_version = summary.get("surface_profile_version")
                 ttl_writer.write_parameter_card({
