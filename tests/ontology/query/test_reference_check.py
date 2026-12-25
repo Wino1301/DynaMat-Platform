@@ -17,6 +17,9 @@ Validates that:
   run folder deleted from disk stops blocking;
 - ``models_using_design`` covers both batch roots and both specimen
   roots, restricted ones included;
+- ``runs_naming_cards`` finds a fork's parent link and a calibration
+  record's use in the calibration roots, and a simulation's use in the
+  specimen and batch roots;
 - prefixed and full target URIs resolve to the same answer, and the
   guards short-circuit on empty input.
 """
@@ -35,6 +38,7 @@ from dynamat.ontology.query import (
     ensembles_referencing,
     ensembles_referencing_any,
     models_using_design,
+    runs_naming_cards,
 )
 from dynamat.ontology.query import reference_index
 
@@ -161,3 +165,47 @@ class TestDesignGuard:
         }
         assert {r.predicate for r in found} == {"dyn:usedDesign"}
         assert models_using_design(ontology_manager, "") == []
+
+
+class TestCardNameGuard:
+
+    def test_parent_links_and_uses_in_every_root(self, roots, ontology_manager):
+        """What still names a card: a fork's parent link, a run and a simulation that used it."""
+        card = "dyn:JCPINN_SS316_029_CalibCard"
+        _write(
+            roots["CALIBRATION_DIR"] / "SS316" / "single_seed" / "JCPINN_SS316_037" / "card.ttl",
+            f"dyn:JCPINN_SS316_037_CalibCard prov:wasDerivedFrom {card} .\n",
+        )
+        _write(
+            roots["CALIBRATION_DIR"] / "SS316" / "ensemble" / "E" / "activity.ttl",
+            f"dyn:Ensemble_Activity prov:used {card} .\n",
+        )
+        _write(
+            roots["SPECIMENS_DIR"] / "DYNML-SS316-0040" / "Sim_001" / "sim.ttl",
+            f"dyn:Sim_001 prov:used {card} .\n",
+        )
+        _write(
+            roots["RESTRICTED_BATCHES_DIR"] / "B" / "sim.ttl",
+            f"dyn:Sim_002 prov:used {card} .\n",
+        )
+        _write(
+            roots["SPECIMENS_DIR"] / "DYNML-SS316-0041" / "Sim_003" / "sim.ttl",
+            "dyn:Sim_003 prov:used dyn:JCPINN_SS316_030_CalibCard .\n",
+        )
+
+        found = runs_naming_cards(ontology_manager, [card])
+        # parent links first, then the calibration roots' uses, then the simulations'
+        assert [(r.referrer_uri, r.predicate) for r in found[:2]] == [
+            (f"{DYN}JCPINN_SS316_037_CalibCard", "prov:wasDerivedFrom"),
+            (f"{DYN}Ensemble_Activity", "prov:used"),
+        ]
+        assert {(r.referrer_uri, r.predicate) for r in found[2:]} == {
+            (f"{DYN}Sim_001", "prov:used"), (f"{DYN}Sim_002", "prov:used"),
+        }
+        assert len(found) == 4
+        assert runs_naming_cards(ontology_manager, [f"{DYN}JCPINN_SS316_029_CalibCard"]) == found
+        assert runs_naming_cards(ontology_manager, ["dyn:JCPINN_SS316_031_CalibCard"]) == []
+
+    def test_empty_input_short_circuits(self, roots, ontology_manager):
+        assert runs_naming_cards(ontology_manager, []) == []
+        assert runs_naming_cards(ontology_manager, [""]) == []

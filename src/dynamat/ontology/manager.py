@@ -937,7 +937,7 @@ class OntologyManager:
         ReferenceIndex
             Shared index for the root set, indexing the default
             predicates (``prov:used``, ``prov:wasInformedBy``,
-            ``prov:hadMember``, ``dyn:usedDesign``).
+            ``prov:hadMember``, ``prov:wasDerivedFrom``, ``dyn:usedDesign``).
 
         Notes
         -----

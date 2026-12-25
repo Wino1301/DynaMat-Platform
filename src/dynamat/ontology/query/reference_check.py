@@ -31,6 +31,9 @@ Ontology Terms
 - ``prov:hadMember`` — ensemble *parameter card* → its constituent
   single-seed ``dyn:JCParameterCard`` individuals.  A single-seed run
   delete is blocked when an ensemble still lists its card here.
+- ``prov:wasDerivedFrom`` / ``prov:used`` — a forked or continued run's
+  card → its parent's card; a simulation → the card it ran on.  A run
+  is not renumbered into a slot whose card one of these still names.
 - ``dyn:usedDesign`` — manufacturing / FEA *model instance* → the
   ``dyn:LatticeDesign`` / ``dyn:MonolithicDesign`` it was built from.
   A design delete is blocked when any model still lists it here.
@@ -50,7 +53,8 @@ Related Modules
   — blocks a single-seed run delete referenced by an ensemble, one run
   or a whole multi-row selection at a time.
 - :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.state.run_renumber`
-  — refuses to overwrite a run slot an ensemble still lists.
+  — refuses to overwrite a run slot an ensemble still lists, or to give
+  a run a card name a parent link or a simulation still holds.
 - :mod:`dynamat.gui.widgets.lattice.design_form_widget` — blocks a
   design delete while a model still lists it via ``dyn:usedDesign``.
 """
@@ -65,6 +69,7 @@ from .reference_index import (
     DYN_USED_DESIGN,
     PROV_HAD_MEMBER,
     PROV_USED,
+    PROV_WAS_DERIVED_FROM,
     PROV_WAS_INFORMED_BY,
     Referrer,
 )
@@ -78,6 +83,7 @@ __all__ = [
     "ensembles_referencing",
     "ensembles_referencing_any",
     "models_using_design",
+    "runs_naming_cards",
 ]
 
 
@@ -175,6 +181,56 @@ def ensembles_referencing_any(
     return ontology_manager.get_reference_index(
         config.calibration_roots()
     ).referrers(PROV_HAD_MEMBER, targets)
+
+
+def runs_naming_cards(
+    ontology_manager: "OntologyManager", card_uris: Iterable[str]
+) -> list[Referrer]:
+    """
+    Return every record that names one of *card_uris* as its parent or as an input.
+
+    A forked or continued run's card names its parent's card with
+    ``prov:wasDerivedFrom``; a simulation, or any other activity, names
+    the card it ran on with ``prov:used``.  Ensemble membership
+    (``prov:hadMember``) is :func:`ensembles_referencing_any`'s.  The
+    renumber pre-flight asks this of the card URI a run would take: a
+    name still held by such a link, even one whose run is gone, must not
+    be given to another run.
+
+    Parameters
+    ----------
+    ontology_manager : OntologyManager
+        Active manager; supplies namespace resolution and the shared
+        reference indexes (:meth:`OntologyManager.get_reference_index`).
+    card_uris : Iterable of str
+        Prefixed or full parameter-card URIs.  Empty strings are skipped.
+
+    Returns
+    -------
+    list of Referrer
+        One entry per (record, card) pair: parent links first, then
+        inputs.  Empty when nothing names any of the cards.
+
+    Notes
+    -----
+    The calibration roots answer both links.  Simulation bundles live
+    under the specimen and batch roots, which answer ``prov:used``
+    through the index :func:`models_using_design` shares, so the first
+    lookup of a session parses the specimen tree.
+    """
+    ns = ontology_manager.namespace_manager
+    targets = {ns.resolve_prefixed_uri(u) for u in card_uris if u}
+    if not targets:
+        return []
+    calibration = ontology_manager.get_reference_index(config.calibration_roots())
+    simulations = ontology_manager.get_reference_index(
+        (*config.batches_roots(), *config.specimen_roots())
+    )
+    return (
+        calibration.referrers(PROV_WAS_DERIVED_FROM, targets)
+        + calibration.referrers(PROV_USED, targets)
+        + simulations.referrers(PROV_USED, targets)
+    )
 
 
 def models_using_design(

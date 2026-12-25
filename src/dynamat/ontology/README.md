@@ -461,7 +461,7 @@ Downstream GUI components (`FormManager` form and metadata caches, and any futur
 
 Pair it with lazy acquisition at the consumer (see `SpecimenFormWidget.instance_query_builder`): prefetching still helps if the consumer grabs the index in its constructor, but only by the overlap window, whereas deferring the read to the point of *use* takes the scan off the startup path entirely.
 
-**Reverse-reference index.**  `get_reference_index(roots)` returns one shared `ReferenceIndex` per resolved root set: who points at a URI via `prov:used`, `prov:wasInformedBy`, `prov:hadMember` or `dyn:usedDesign`.  Unlike the instance indices it does not follow `disk_reload_count` — headless calibration producers and a data-repo sync pull write TTLs without bumping it — but re-stats its roots on every lookup and re-parses only files whose mtime or size changed.  The first lookup parses the tree; an unchanged tree then costs a stat pass.  It survives `reload_ontology()` (records hold full URIs, not graph state).  See `query/README.md`.
+**Reverse-reference index.**  `get_reference_index(roots)` returns one shared `ReferenceIndex` per resolved root set: who points at a URI via `prov:used`, `prov:wasInformedBy`, `prov:hadMember`, `prov:wasDerivedFrom` or `dyn:usedDesign`.  Unlike the instance indices it does not follow `disk_reload_count` — headless calibration producers and a data-repo sync pull write TTLs without bumping it — but re-stats its roots on every lookup and re-parses only files whose mtime or size changed.  The first lookup parses the tree; an unchanged tree then costs a stat pass.  It survives `reload_ontology()` (records hold full URIs, not graph state).  See `query/README.md`.
 
 **Best practices:**
 1. Construct `OntologyManager` once per process; reuse.

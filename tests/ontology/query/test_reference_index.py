@@ -37,6 +37,7 @@ from dynamat.ontology.query.reference_index import (
     DYN_USED_DESIGN,
     PROV_HAD_MEMBER,
     PROV_USED,
+    PROV_WAS_DERIVED_FROM,
     PROV_WAS_INFORMED_BY,
     Referrer,
 )
@@ -96,7 +97,8 @@ class TestLookup:
     def test_default_predicates(self, tree):
         index = ReferenceIndex([tree])
         assert set(index.predicates) == {
-            PROV_USED, PROV_WAS_INFORMED_BY, PROV_HAD_MEMBER, DYN_USED_DESIGN}
+            PROV_USED, PROV_WAS_INFORMED_BY, PROV_HAD_MEMBER,
+            PROV_WAS_DERIVED_FROM, DYN_USED_DESIGN}
         assert dict(DEFAULT_PREDICATES)[PROV_USED] == "prov:used"
 
     def test_prov_used_across_files(self, tree):
