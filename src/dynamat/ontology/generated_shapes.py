@@ -6,8 +6,10 @@ Role
 **storage unit**: every ``qudt:QuantityValue`` stored on the property
 uses it, whatever unit the form displayed while it was typed (display
 units are presentation only; ``rdf_core.create_quantity_value``
-normalises on write).  The property's ``qudt:hasQuantityKind`` is
-likewise the kind every stored value declares.  This module turns those
+normalises on write), and so does every ``dyn:BoundsQuantityValue``
+corridor (``rdf_core.create_bounds_quantity_value``).  The property's
+``qudt:hasQuantityKind`` is likewise the kind every stored value
+declares.  This module turns those
 two T-Box annotations into plain SHACL node shapes, one per annotated
 property, so the save gate enforces them with the rest of the shapes
 and any SHACL tool can apply them to an exported graph.
@@ -30,8 +32,9 @@ Ontology Terms
 - ``dyn:hasUnit`` — storage unit annotation (``"unit:MilliM"`` literal
   or IRI), expanded to the full QUDT unit IRI
 - ``qudt:hasQuantityKind`` — the property's quantity kind
-- ``qudt:QuantityValue`` / ``qudt:unit`` — the stored node and the
-  predicate each shape constrains
+- ``qudt:QuantityValue`` / ``dyn:BoundsQuantityValue`` / ``qudt:unit``
+  — the stored nodes (a point value, a corridor) and the predicate each
+  shape constrains
 - ``sh:targetObjectsOf`` / ``sh:or`` / ``sh:not`` / ``sh:class`` /
   ``sh:in`` — the SHACL Core terms the shapes use
 - ``dyn:hasValueRole`` / ``dyn:hasValueRoleOrder`` — a property's entry
@@ -54,14 +57,20 @@ Related Modules
 
 Notes
 -----
-Each shape targets the objects of its property and accepts a node that
-is not a ``qudt:QuantityValue`` (a literal on a spinbox property, a
-``dyn:BoundsQuantityValue`` corridor) through ``sh:or``; a
-``qudt:QuantityValue`` must carry exactly the annotated ``qudt:unit``
-and ``qudt:hasQuantityKind`` (``sh:in`` with one member; presence and
-cardinality are ``dyn:QuantityValueShape``'s job).  ``sh:class`` runs
-under ``inference='none'`` against the node's own ``rdf:type``, which
-every writer asserts.
+Each shape targets the objects of its property and, through ``sh:or``,
+accepts three kinds of node: one that is neither a ``qudt:QuantityValue``
+nor a ``dyn:BoundsQuantityValue`` (a literal on a spinbox property); a
+``qudt:QuantityValue`` with exactly the annotated ``qudt:unit`` and
+``qudt:hasQuantityKind`` (``sh:in`` with one member; their presence and
+cardinality are ``dyn:QuantityValueShape``'s job); and a
+``dyn:BoundsQuantityValue`` that carries them too (``sh:minCount 1``
+here, since ``dyn:BoundsQuantityValueShape`` leaves both optional for an
+unannotated corridor).  A dimensionless corridor therefore states
+``unit:UNITLESS``, as a dimensionless point value does: until 2026-12-25
+a corridor was let through whatever it stated, and the bounds cards
+stored theirs with no unit, A and B included, which every reader takes
+to be MPa.  ``sh:class`` runs under ``inference='none'`` against the
+node's own ``rdf:type``, which every writer asserts.
 
 Public API
 ----------
@@ -89,6 +98,9 @@ _QUDT = Namespace("http://qudt.org/schema/qudt/")
 
 # rdf:type values that make an annotated subject a property definition.
 _PROPERTY_TYPES = (OWL.ObjectProperty, OWL.DatatypeProperty, RDF.Property)
+
+# The stored value nodes a unit shape checks: a point value and a corridor.
+_VALUE_CLASSES = (_QUDT.QuantityValue, _DYN.BoundsQuantityValue)
 
 #: Namespace of generated shapes, kept apart from ``dyn:`` so no
 #: generated term is mistaken for an ontology term.
@@ -158,9 +170,15 @@ def build_unit_conformance_shapes(ontology_graph: Graph) -> Graph:
             sh:targetObjectsOf dyn:hasOriginalDiameter ;
             sh:severity sh:Violation ;
             sh:message "..." ;
-            sh:or ( [ sh:not [ sh:class qudt:QuantityValue ] ]
-                    [ sh:property [ sh:path qudt:unit ; sh:in ( unit:MilliM ) ] ,
-                                  [ sh:path qudt:hasQuantityKind ; sh:in ( qkdv:Length ) ] ] ) .
+            sh:or ( [ sh:not [ sh:or ( [ sh:class qudt:QuantityValue ]
+                                       [ sh:class dyn:BoundsQuantityValue ] ) ] ]
+                    [ sh:class qudt:QuantityValue ;
+                      sh:property [ sh:path qudt:unit ; sh:in ( unit:MilliM ) ] ,
+                                  [ sh:path qudt:hasQuantityKind ; sh:in ( qkdv:Length ) ] ]
+                    [ sh:class dyn:BoundsQuantityValue ;
+                      sh:property [ sh:path qudt:unit ; sh:in ( unit:MilliM ) ; sh:minCount 1 ] ,
+                                  [ sh:path qudt:hasQuantityKind ; sh:in ( qkdv:Length ) ;
+                                    sh:minCount 1 ] ] ) .
     """
     shapes = Graph()
     shapes.bind("sh", SH)
@@ -177,24 +195,45 @@ def build_unit_conformance_shapes(ontology_graph: Graph) -> Graph:
         )))
         shapes.add((shape, SH.message, Literal(_message(local, unit, kind))))
 
-        not_qv, not_inner = BNode(), BNode()
-        shapes.add((not_qv, SH["not"], not_inner))
-        shapes.add((not_inner, SH["class"], _QUDT.QuantityValue))
-
-        conforming = BNode()
-        for path, expected in ((_QUDT.unit, unit), (_QUDT.hasQuantityKind, kind)):
-            if expected is None:
-                continue
-            constraint, members = BNode(), BNode()
-            shapes.add((conforming, SH.property, constraint))
-            shapes.add((constraint, SH.path, path))
-            Collection(shapes, members, [expected])
-            shapes.add((constraint, SH["in"], members))
+        neither, either, typed = BNode(), BNode(), BNode()
+        shapes.add((neither, SH["not"], either))
+        Collection(shapes, typed, [_of_class(shapes, cls) for cls in _VALUE_CLASSES])
+        shapes.add((either, SH["or"], typed))
 
         alternatives = BNode()
-        Collection(shapes, alternatives, [not_qv, conforming])
+        Collection(shapes, alternatives, [
+            neither,
+            # A point value's unit and kind are required by dyn:QuantityValueShape.
+            _stated_in(shapes, _QUDT.QuantityValue, unit, kind, required=False),
+            _stated_in(shapes, _DYN.BoundsQuantityValue, unit, kind, required=True),
+        ])
         shapes.add((shape, SH["or"], alternatives))
     return shapes
+
+
+def _of_class(shapes: Graph, cls: URIRef) -> BNode:
+    """An anonymous shape: the node is typed *cls*."""
+    node = BNode()
+    shapes.add((node, SH["class"], cls))
+    return node
+
+
+def _stated_in(
+    shapes: Graph, cls: URIRef, unit: URIRef | None, kind: URIRef | None, *, required: bool,
+) -> BNode:
+    """An anonymous shape: a *cls* node stated in *unit* and *kind*, which it must carry if *required*."""
+    node = _of_class(shapes, cls)
+    for path, expected in ((_QUDT.unit, unit), (_QUDT.hasQuantityKind, kind)):
+        if expected is None:
+            continue
+        constraint, members = BNode(), BNode()
+        shapes.add((node, SH.property, constraint))
+        shapes.add((constraint, SH.path, path))
+        Collection(shapes, members, [expected])
+        shapes.add((constraint, SH["in"], members))
+        if required:
+            shapes.add((constraint, SH.minCount, Literal(1)))
+    return node
 
 
 def build_value_role_shapes(ontology_graph: Graph) -> Graph:
@@ -298,7 +337,7 @@ def _message(local: str, unit: URIRef | None, kind: URIRef | None) -> str:
     if kind is not None:
         parts.append(f"with quantity kind {_curie(kind)}")
     return (
-        f"A qudt:QuantityValue on dyn:{local} must be stored {' and '.join(parts)}. "
+        f"A value or corridor on dyn:{local} must be stored {' and '.join(parts)}. "
         f"Display units are presentation only; convert the value before saving."
     )
 
