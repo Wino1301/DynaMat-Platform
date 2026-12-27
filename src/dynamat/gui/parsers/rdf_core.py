@@ -78,7 +78,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from datetime import date, datetime
 from io import BytesIO
 from pathlib import Path
@@ -450,6 +450,62 @@ def get_default_unit_for_property(
     )
 
 
+def _storage_unit_conversion(
+    unit: str | None,
+    property_uri: str | None,
+    ontology_graph: Graph | None,
+    ns_manager: NamespaceManager | None,
+) -> tuple[str | None, Callable[[float], float] | None]:
+    """
+    The property's storage unit, and how a number stated in *unit* becomes one in it.
+
+    Shared by the point-value and corridor writers so both normalise the
+    same way.
+
+    Parameters
+    ----------
+    unit : str or None
+        The unit the number is stated in (``None``: in the storage unit).
+    property_uri : str or None
+        The property whose ``dyn:hasUnit`` is the storage unit.
+    ontology_graph : rdflib.Graph or None
+        Ontology graph for the lookup; without it nothing is converted.
+    ns_manager : NamespaceManager, optional
+        Namespace registry for URI resolution.
+
+    Returns
+    -------
+    tuple of (str or None, callable or None)
+        The storage unit (``None`` when the property has none or there
+        is no ontology), and a converter for a number in *unit*, or
+        ``None`` when nothing needs converting.
+
+    Raises
+    ------
+    ValueError
+        If *unit* cannot be converted to the storage unit.  QUDT will
+        multiply across kinds (with a warning); a mass must never be
+        stored as a length, so the SI bases must agree.
+    """
+    if not property_uri or ontology_graph is None:
+        return None, None
+    storage_unit = get_default_unit_for_property(property_uri, ontology_graph, ns_manager)
+    if (not storage_unit or not unit
+            or _unit_key(storage_unit, ns_manager) == _unit_key(unit, ns_manager)):
+        return storage_unit, None
+    converter = _get_qv_converter()
+    try:
+        if converter.resolve_si_unit_for(unit) != converter.resolve_si_unit_for(storage_unit):
+            raise ValueError("the units measure different quantity kinds")
+        converter.convert(0.0, unit, storage_unit)
+    except Exception as exc:
+        raise ValueError(
+            f"Cannot store {property_uri} in its storage unit "
+            f"{storage_unit} (dyn:hasUnit): converting from {unit} failed: {exc}"
+        ) from exc
+    return storage_unit, lambda number: converter.convert(number, unit, storage_unit)
+
+
 # ──────────────────── BNode Creators ──────────────────────────
 
 def create_quantity_value(
@@ -543,42 +599,24 @@ def create_quantity_value(
     # annotation is the canonical storage unit, so a value that cannot be
     # converted to it is refused rather than written in its display unit
     # (the save gate's generated unit shapes would reject it anyway).
-    if property_uri and ontology_graph is not None:
-        default_unit = get_default_unit_for_property(
-            property_uri, ontology_graph, ns_manager)
-        if default_unit and _unit_key(default_unit, ns_manager) != _unit_key(
-                stored_unit, ns_manager):
-            converter = _get_qv_converter()
-            try:
-                # QUDT will multiply across kinds (with a warning); a mass
-                # must never be stored as a length, so the SI bases must agree.
-                if (converter.resolve_si_unit_for(stored_unit)
-                        != converter.resolve_si_unit_for(default_unit)):
-                    raise ValueError("the units measure different quantity kinds")
-                numeric_value = converter.convert(
-                    numeric_value, stored_unit, default_unit)
-                uncertainty = value_dict.get('uncertainty')
-                if uncertainty is not None and float(uncertainty) > 0:
-                    # An uncertainty is a difference, so only the scale of
-                    # the conversion applies (an interval-scale offset such
-                    # as DEG_C -> K cancels out).
-                    scale = (converter.convert(1.0, stored_unit, default_unit)
-                             - converter.convert(0.0, stored_unit, default_unit))
-                    value_dict = dict(value_dict)  # don't mutate caller's dict
-                    value_dict['uncertainty'] = float(uncertainty) * abs(scale)
-            except Exception as exc:
-                raise ValueError(
-                    f"Cannot store {property_uri} in its storage unit "
-                    f"{default_unit} (dyn:hasUnit): converting "
-                    f"{value_dict['value']} {stored_unit} failed: {exc}"
-                ) from exc
-            logger.debug(
-                f"Normalised QV for {property_uri}: "
-                f"{value_dict['value']} {value_dict.get('unit')} "
-                f"→ {numeric_value} {default_unit}"
-            )
-        if default_unit:
-            stored_unit = default_unit
+    default_unit, convert = _storage_unit_conversion(
+        stored_unit, property_uri, ontology_graph, ns_manager)
+    if convert is not None:
+        numeric_value = convert(numeric_value)
+        uncertainty = value_dict.get('uncertainty')
+        if uncertainty is not None and float(uncertainty) > 0:
+            # An uncertainty is a difference, so only the scale of the
+            # conversion applies (an interval-scale offset such as
+            # DEG_C -> K cancels out).
+            value_dict = dict(value_dict)  # don't mutate caller's dict
+            value_dict['uncertainty'] = float(uncertainty) * abs(convert(1.0) - convert(0.0))
+        logger.debug(
+            f"Normalised QV for {property_uri}: "
+            f"{value_dict['value']} {value_dict.get('unit')} "
+            f"→ {numeric_value} {default_unit}"
+        )
+    if default_unit:
+        stored_unit = default_unit
 
     qudt = _ns('qudt', ns_manager)
     # DCMI Terms (http://purl.org/dc/terms/) — the platform's `dc` binding
@@ -662,6 +700,14 @@ def create_bounds_quantity_value(
     so the point-value ``dyn:QuantityValueShape`` must not target it.
     ``dyn:BoundsQuantityValueShape`` validates it instead.
 
+    Like a point value (:func:`create_quantity_value`), the corridor is
+    stored in the property's ``dyn:hasUnit``: both bounds are converted
+    from ``'unit'`` when it differs, a unit that cannot be converted is
+    refused, and a corridor given no unit is taken to be in the storage
+    unit already (a dimensionless one, from a widget with no unit
+    choice, so it states ``unit:UNITLESS``).  Until 2026-12-25 the unit
+    was written only when given, unconverted.
+
     Parameters
     ----------
     graph : rdflib.Graph
@@ -676,9 +722,10 @@ def create_bounds_quantity_value(
         else the property's entry role (a derivation range is
         ``"Determined"``).
     property_uri : str, optional
-        Property URI for quantity-kind fallback.
+        Property URI for the storage-unit and quantity-kind fallback.
     ontology_graph : rdflib.Graph, optional
-        Ontology graph used for the quantity-kind lookup.
+        Ontology graph used for the storage-unit and quantity-kind
+        lookups.
     ns_manager : NamespaceManager, optional
         Namespace registry for URI resolution.
 
@@ -690,11 +737,18 @@ def create_bounds_quantity_value(
     Raises
     ------
     ValueError
-        If ``lower_bound >= upper_bound``.
+        If ``lower_bound >= upper_bound``, or ``'unit'`` cannot be
+        converted to the property's storage unit.
     """
     lower = float(value_dict['lower_bound'])
     upper = float(value_dict['upper_bound'])
     role = _write_role(value_dict, property_uri, ontology_graph, ns_manager, corridor=True)
+    unit = value_dict.get('unit')
+    storage_unit, convert = _storage_unit_conversion(
+        unit, property_uri, ontology_graph, ns_manager)
+    if convert is not None:
+        lower, upper = convert(lower), convert(upper)
+    unit = storage_unit or unit
 
     if lower >= upper:
         raise ValueError(
@@ -702,7 +756,6 @@ def create_bounds_quantity_value(
             f"strictly less than upper_bound ({upper})"
         )
 
-    unit = value_dict.get('unit')
     quantity_kind = value_dict.get('quantity_kind')
 
     if not quantity_kind and property_uri and ontology_graph is not None:

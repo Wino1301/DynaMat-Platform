@@ -23,7 +23,11 @@ Validates that:
   uncertainty is stored to 6 significant figures (also a tiny one, and
   after the storage-unit rescale); the value is not rounded.
 - Bounds QV creation types the node ``dyn:BoundsQuantityValue`` (never
-  ``qudt:QuantityValue``) and rejects invalid bounds.
+  ``qudt:QuantityValue``) and rejects invalid bounds; with the ontology
+  it stores the corridor in the property's dyn:hasUnit and kind, like a
+  point value: both bounds converted, no unit read as the storage unit
+  (``unit:UNITLESS`` on a dimensionless one), an unconvertible unit
+  refused.
 - Quality measurement + certificate BNodes carry every documented
   predicate; a measurement's uncertainty is stored to 6 significant
   figures.
@@ -421,6 +425,38 @@ class TestCreateBoundsQuantityValue:
         with pytest.raises(ValueError, match="strictly less"):
             rdf_core.create_bounds_quantity_value(
                 g, {'lower_bound': 5.0, 'upper_bound': 1.0})
+
+    @staticmethod
+    def _stored(g, bnode):
+        return (float(g.value(bnode, QUDT.lowerBound)), float(g.value(bnode, QUDT.upperBound)),
+                g.value(bnode, QUDT.unit), g.value(bnode, QUDT.hasQuantityKind))
+
+    def test_converted_to_the_storage_unit(self, ontology_manager):
+        """A corridor typed in GPa is stored in MPa, the property's dyn:hasUnit."""
+        g = Graph()
+        bnode = rdf_core.create_bounds_quantity_value(
+            g, {'lower_bound': 0.1, 'upper_bound': 0.6, 'unit': 'unit:GigaPA'},
+            property_uri='dyn:hasJCYieldStrength', ontology_graph=ontology_manager.graph)
+        lower, upper, unit, kind = self._stored(g, bnode)
+        assert (lower, upper) == (pytest.approx(100.0), pytest.approx(600.0))
+        assert (unit, kind) == (UNIT.MegaPA, QKDV.ForcePerArea)
+
+    def test_no_unit_is_the_storage_unit(self, ontology_manager):
+        """A dimensionless corridor from a widget with no unit choice states
+        unit:UNITLESS, as the generated unit shapes require."""
+        g = Graph()
+        bnode = rdf_core.create_bounds_quantity_value(
+            g, {'lower_bound': 0.05, 'upper_bound': 0.5},
+            property_uri='dyn:hasJCHardeningExponent', ontology_graph=ontology_manager.graph)
+        assert self._stored(g, bnode) == (0.05, 0.5, UNIT.UNITLESS, QKDV.DimensionlessRatio)
+
+    def test_unconvertible_unit_is_refused(self, ontology_manager):
+        g = Graph()
+        with pytest.raises(ValueError, match="storage unit"):
+            rdf_core.create_bounds_quantity_value(
+                g, {'lower_bound': 1.0, 'upper_bound': 5.0, 'unit': 'unit:KiloGM'},
+                property_uri='dyn:hasJCYieldStrength', ontology_graph=ontology_manager.graph)
+        assert len(g) == 0
 
 
 # ── add_value_to_graph ────────────────────────────────────────

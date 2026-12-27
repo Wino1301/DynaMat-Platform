@@ -19,7 +19,10 @@ Validates that:
 - the cluster bootstrap needs >= 3 tests, zeroes fixed params, and gives
   the same sigma whether its refits run serially or in parallel;
 - every corridor on the card (5 parameters + 3 derivation spans) is a
-  ``dyn:BoundsQuantityValue`` BNode, never ``qudt:QuantityValue``;
+  ``dyn:BoundsQuantityValue`` BNode, never ``qudt:QuantityValue``, stated
+  in its property's storage unit and kind: the card passes the save
+  gate's generated unit shapes, and the writer's units (each model's
+  ``param_map``, the derivation-span table) are the T-Box's;
 - value roles: the parameter corridors and the reference strain rate
   are specified, the derivation spans determined;
 - slot allocation counts per family and never reuses an occupied slot;
@@ -237,6 +240,38 @@ class TestSlotAllocation:
         assert name == "ZABOUNDS_SS316_001"
 
 
+class TestCorridorUnitsAreTheTBoxs:
+    """The units the writer states are each property's dyn:hasUnit and kind."""
+
+    @staticmethod
+    def _annotations(ontology_manager):
+        from dynamat.ontology.generated_shapes import storage_unit_annotations
+
+        def short(iri):
+            return str(iri).rsplit("/", 1)[-1]
+        return {str(p): tuple(short(x) for x in pair)
+                for p, pair in storage_unit_annotations(ontology_manager.graph).items()}
+
+    def test_parameter_corridors(self, ontology_manager):
+        from dynamat.models.constitutive.registry import available_models
+
+        tbox = self._annotations(ontology_manager)
+        for key in available_models():
+            model = get_model(key)
+            for name, prop in model.bounds_props.items():
+                _local, kind, unit = model.param_map[name]
+                expected = (unit.removeprefix("unit:"), kind.removeprefix("qkdv:"))
+                assert tbox[DYN + prop.removeprefix("dyn:")] == expected, (key, name)
+
+    def test_derivation_spans(self, ontology_manager):
+        from dynamat.models.calibration.bounds.writer import _DERIVATION_RANGES
+
+        tbox = self._annotations(ontology_manager)
+        for _axis, prop, kind, unit in _DERIVATION_RANGES:
+            expected = (unit.removeprefix("unit:"), kind.removeprefix("qkdv:"))
+            assert tbox[DYN + prop] == expected, prop
+
+
 class TestRoundTrip:
     """write_bounds_derivation → discovery → loader resolution."""
 
@@ -363,6 +398,23 @@ class TestRoundTrip:
         assert not any(
             (node, RDF.type, qudt.QuantityValue) in g for node in corridors
         )
+
+    def test_every_corridor_states_its_storage_unit(self, tmp_path, ontology_manager):
+        from pyshacl import validate
+        from rdflib import Graph, Namespace
+
+        from dynamat.ontology.generated_shapes import build_unit_conformance_shapes
+
+        qudt = Namespace("http://qudt.org/schema/qudt/")
+        folder = self._write(tmp_path)
+        g = Graph()
+        g.parse(folder / "SS316_JCBounds_001_bounds_card.ttl", format="turtle")
+        corridors = set(g.subjects(qudt.lowerBound, None))
+        assert all(g.value(n, qudt.unit) and g.value(n, qudt.hasQuantityKind) for n in corridors)
+        conforms, _, text = validate(
+            g, shacl_graph=build_unit_conformance_shapes(ontology_manager.graph),
+            inference="none", advanced=True)
+        assert conforms, text
 
     def test_value_roles(self, tmp_path):
         # The search corridors and the reference strain rate specify the

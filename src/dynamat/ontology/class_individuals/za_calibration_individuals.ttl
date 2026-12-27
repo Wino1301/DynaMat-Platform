@@ -83,7 +83,9 @@ dyn:FCCMetalZABounds rdf:type owl:NamedIndividual, dyn:ZAParameterBounds ;
         a dyn:BoundsQuantityValue,
             dyn:SpecifiedValue ;
         qudt:lowerBound "0.05"^^xsd:double ;
-        qudt:upperBound "1.5"^^xsd:double
+        qudt:upperBound "1.5"^^xsd:double ;
+        qudt:unit unit:UNITLESS ;
+        qudt:hasQuantityKind qkdv:DimensionlessRatio
     ] .
 
 #################################################################

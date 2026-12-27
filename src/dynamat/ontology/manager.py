@@ -533,7 +533,7 @@ class OntologyManager:
               dict — ``pattern`` (``'bounds'``), ``lower_bound`` /
               ``upper_bound`` (float), plus ``unit`` /
               ``quantity_kind`` only when the BNode carries them
-              (absent on a dimensionless corridor).
+              (absent on a corridor written before 2026-12-25).
             - Several point values (a Literature value beside the
               Consensus one): the measurement dict of the one
               :func:`~dynamat.ontology.query.quantity_helpers.preferred_measurement`
