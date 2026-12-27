@@ -552,6 +552,8 @@ dyn:hasDerivationStrainRange rdf:type owl:ObjectProperty, owl:FunctionalProperty
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
     rdfs:range dyn:BoundsQuantityValue ;
+    qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+    dyn:hasUnit "unit:UNITLESS" ;
     rdfs:label "Derivation Strain Range"@en ;
     rdfs:comment "In-window true-strain envelope (qudt:lowerBound / qudt:upperBound, dimensionless) of the dataset this card was derived from."@en ;
     dyn:hasValueRole dyn:DeterminedValue .
@@ -570,6 +572,8 @@ dyn:hasDerivationTstarRange rdf:type owl:ObjectProperty, owl:FunctionalProperty 
     rdfs:domain [ rdf:type owl:Class ;
                   owl:unionOf ( dyn:JCParameterBounds dyn:ZAParameterBounds ) ] ;
     rdfs:range dyn:BoundsQuantityValue ;
+    qudt:hasQuantityKind qkdv:DimensionlessRatio ;
+    dyn:hasUnit "unit:UNITLESS" ;
     rdfs:label "Derivation T* Range"@en ;
     rdfs:comment "In-window homologous-temperature envelope (qudt:lowerBound / qudt:upperBound, dimensionless) of the dataset this card was derived from.  On an adiabatic room-temperature campaign the upper bound is the self-heating reach (~0.08 on SS316) — the span over which the thermal parameter (m / C3) is actually conditioned."@en ;
     dyn:hasValueRole dyn:DeterminedValue .

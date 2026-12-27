@@ -592,7 +592,7 @@ class TestValidateDispatch:
 
         assert self._run(monkeypatch, str(tmp_path)) == 1
         out = capsys.readouterr().out
-        assert ("A qudt:QuantityValue on dyn:hasOriginalMass must be stored in its "
+        assert ("A value or corridor on dyn:hasOriginalMass must be stored in its "
                 "storage unit unit:GM") in out
 
     def test_missing_path_fails(self, tmp_path, monkeypatch, capsys):

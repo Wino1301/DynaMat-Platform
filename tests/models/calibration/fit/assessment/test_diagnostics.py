@@ -18,8 +18,9 @@ Validates that:
   empty-array NaNs).
 - ``_aggregate`` produces ``{metric}_median`` + ``{metric}_iqr``
   scalars across tests.
-- ``_build_dqv_metrics`` maps each documented summary key to its
-  ``dyn:Metric_*`` URI; missing keys are skipped (not emitted).
+- The fit's ``dqv_metrics`` are the shared table's
+  (:func:`~dynamat.models.calibration.io.quality_metrics.quality_measurements`),
+  and every metric the fit aggregates has a row in it.
 - ``write_assessment_csvs`` produces ``per_test_metrics.csv`` +
   ``material_summary.csv`` + per-test residual CSVs under
   ``<output_dir>/assessment/`` + ``<output_dir>/assessment/residuals/``.
@@ -48,12 +49,14 @@ import pytest
 from dynamat.models.calibration.fit.assessment.diagnostics import (
     DiagnosticsResult,
     _aggregate,
-    _build_dqv_metrics,
-    _DQV_METRIC_MAP,
     assess_fit,
     write_assessment_csvs,
 )
 from dynamat.models.calibration.fit.core.jc_model import jc_stress
+from dynamat.models.calibration.io.quality_metrics import (
+    QUALITY_METRICS,
+    quality_measurements,
+)
 from dynamat.models.constitutive import (
     JOHNSON_COOK,
     ZERILLI_ARMSTRONG_FCC,
@@ -250,39 +253,26 @@ class TestAggregate:
 
 
 # ============================================================================
-# _build_dqv_metrics + _DQV_METRIC_MAP
+# dqv_metrics through the shared table
 # ============================================================================
 
-class TestBuildDqvMetrics:
+class TestDqvMetrics:
 
-    def test_dqv_metric_map_six_entries(self):
-        # Six documented metrics: RMSE / NRMSE / CCC / mean_bias /
-        # max_abs_error / rho_e.
-        assert len(_DQV_METRIC_MAP) == 6
+    def test_every_aggregated_metric_is_written(self):
+        # A metric the fit aggregates but the table lacks would never
+        # reach the card.
+        summary = _aggregate([{
+            "RMSE": 1.0, "NRMSE": 0.1, "CCC": 0.9, "mean_bias": 0.0,
+            "max_abs_error": 2.0, "rho_e": 0.3,
+        }])
+        medians = {k for k in summary if k.endswith("_median")}
+        assert len(medians) == 6
+        assert medians <= {key for key, _uri in QUALITY_METRICS}
 
-    def test_each_entry_maps_to_dyn_uri(self):
-        for key, uri in _DQV_METRIC_MAP:
-            assert key.endswith("_median")
-            assert uri.startswith("dyn:")
-
-    def test_only_present_keys_emitted(self):
-        summary = {
-            "RMSE_median": 1.5,
-            "NRMSE_median": None,  # Missing -> not emitted.
-            "CCC_median": 0.99,
-        }
-        metrics = _build_dqv_metrics(summary)
-        uris = {m["metric_uri"] for m in metrics}
-        assert "dyn:RMSEMetric" in uris
-        assert "dyn:CCCMetric" in uris
-        assert "dyn:NRMSEMetric" not in uris  # None value skipped.
-
-    def test_each_emitted_metric_has_metric_uri_and_value(self):
-        summary = {"RMSE_median": 1.5}
-        metrics = _build_dqv_metrics(summary)
-        assert len(metrics) == 1
-        assert metrics[0]["metric_uri"] == "dyn:RMSEMetric"
-        assert metrics[0]["value"] == 1.5
+    def test_assess_fit_writes_the_shared_reshape(self):
+        r = assess_fit(_THETA, _make_dataset([_make_perfect_test()]))
+        assert r.dqv_metrics == quality_measurements(r.summary)
+        assert len(r.dqv_metrics) == 6
 
 
 # ============================================================================

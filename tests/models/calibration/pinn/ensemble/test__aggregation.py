@@ -412,11 +412,12 @@ class TestAssessConsensus:
         assert result["summary"]["RMSE_median"] > 50.0
 
     def test_dqv_metrics_reshape_matches_summary(self):
+        from dynamat.models.calibration.io.quality_metrics import QUALITY_METRICS
         from dynamat.models.calibration.pinn.ensemble._aggregation import (
-            CONSENSUS_DQV_METRIC_URIS,
             assess_consensus,
         )
         result = assess_consensus(self.PARAMS, _FakeDataset(self.PARAMS))
         by_uri = {m["metric_uri"]: m["value"] for m in result["dqv_metrics"]}
-        for key, uri in CONSENSUS_DQV_METRIC_URIS:
+        assert len(by_uri) == 6
+        for key, uri in QUALITY_METRICS[:6]:
             assert by_uri[uri] == result["summary"][key]

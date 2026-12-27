@@ -149,10 +149,10 @@ The result maps onto the nineteen ``dqv:Metric`` individuals of
 - ``dyn:SurfaceForwardBiasMetric`` — ``forward_bias_mpa``
 - ``dyn:SurfaceGateMetric`` — ``gate_passed``
 
-The URI mapping itself is owned by the DQV assembly sites
-(``calibration_writer._derive_dqv_metrics`` and
-``ensemble.runner._PER_SEED_DQV_METRIC_MAP``), which read these
-values out of the assessment summary under ``surface_``-prefixed keys.
+The URI mapping itself is owned by
+:data:`dynamat.models.calibration.io.quality_metrics.QUALITY_METRICS`,
+which every card writer reads these values through, out of the
+assessment summary under ``surface_``-prefixed keys.
 
 Related Modules
 ---------------
@@ -176,6 +176,7 @@ Public API
 ----------
 - :func:`evaluate_surface_gate`
 - :class:`SurfaceGateResult`
+- :func:`profile_individual_uri` / :func:`profile_from_individual_uri`
 
 Notes
 -----
@@ -757,6 +758,32 @@ def profile_individual_uri(name: str, version: str) -> str:
         Prefixed ``dyn:`` URI of the profile individual.
     """
     return f"dyn:{name}SurfaceProfile_{version.replace('-', '_')}"
+
+
+def profile_from_individual_uri(uri: str) -> tuple[str, str] | None:
+    """
+    The profile name and version an individual's URI encodes.
+
+    The reverse of :func:`profile_individual_uri`, for a card's
+    ``dyn:usedSurfaceProfile`` link: the run-folder loader gives a reopened
+    run the profile its card names, so a re-save links the same individual.
+
+    Parameters
+    ----------
+    uri : str
+        Prefixed (``dyn:JCSurfaceProfile_2026_08_14``) or full URI.
+
+    Returns
+    -------
+    tuple of (str, str) or None
+        ``("JC", "2026-08-14")``; ``None`` for a URI that does not follow
+        the naming rule.
+    """
+    local = str(uri).rpartition("#")[2].rpartition(":")[2]
+    name, marker, version = local.partition("SurfaceProfile_")
+    if not (marker and name and version):
+        return None
+    return name, version.replace("_", "-")
 
 
 class SurfaceGateResult(TypedDict):

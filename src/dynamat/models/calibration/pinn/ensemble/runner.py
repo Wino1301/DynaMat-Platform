@@ -190,62 +190,6 @@ _EXPORT_SNAPSHOT_URI = "https://dynamat.utep.edu/ontology#hasExportSnapshot"
 # pins the same predicate from its OOD control.
 _SURFACE_TSTAR_REF_URI = "https://dynamat.utep.edu/ontology#hasSurfaceTstarRef"
 
-# Per-seed DQV metric mapping — mirrors
-# `_derive_dqv_metrics` in the wizard's `calibration_writer.py` and
-# `calibration.fit.assessment.diagnostics._DQV_METRIC_MAP`.  Inlined (rather
-# than imported from the GUI layer) to keep the ensemble runner
-# free of GUI dependencies.  Keys reference the assessment summary
-# field; values are the DQV metric URI emitted on the per-seed
-# JCParameterCard so each card satisfies the
-# JCParameterCardShape minCount-1 constraint on
-# `dqv:hasQualityMeasurement`.
-_PER_SEED_DQV_METRIC_MAP: tuple[tuple[str, str], ...] = (
-    ("RMSE_median",          "dyn:RMSEMetric"),
-    ("NRMSE_median",         "dyn:NRMSEMetric"),
-    ("CCC_median",           "dyn:CCCMetric"),
-    ("mean_bias_median",     "dyn:MeanBiasMetric"),
-    ("max_abs_error_median", "dyn:MaxAbsErrorMetric"),
-    ("rho_e_median",         "dyn:ResidualAutocorrDataMetric"),
-    # Surface Physicality gate (assessment.surface_gate, folded into
-    # the summary by ModelAssessor.assess).  Absent on runs whose gate
-    # could not evaluate — skipped like any None.
-    ("surface_rate_inversions",         "dyn:SurfaceRateInversionMetric"),
-    ("surface_max_inversion_depth_mpa", "dyn:SurfaceInversionDepthMetric"),
-    ("surface_rate_spread_frac",        "dyn:SurfaceRateSpreadMetric"),
-    ("surface_f_eps_monotone",          "dyn:SurfaceFEpsMonotoneMetric"),
-    ("surface_f_rate_fall",             "dyn:SurfaceFRateMonotoneMetric"),
-    ("surface_f_temp_ratio",            "dyn:SurfaceFTempDirectionMetric"),
-    ("surface_f_temp_rebound",          "dyn:SurfaceFTempReboundMetric"),
-    ("surface_delta_swing_mpa",         "dyn:SurfaceDeltaSwingMetric"),
-    ("surface_delta_dominance",         "dyn:SurfaceDeltaDominanceMetric"),
-    ("surface_delta_nonlinearity",      "dyn:SurfaceDeltaNonlinearityMetric"),
-    ("surface_delta_rate_order",        "dyn:SurfaceDeltaRateOrderMetric"),
-    ("surface_delta_strain_reversal",   "dyn:SurfaceDeltaStrainReversalMetric"),
-    ("surface_delta_band_crossings",    "dyn:SurfaceDeltaBandCrossingMetric"),
-    ("surface_delta_knee_share",        "dyn:SurfaceDeltaKneeShareMetric"),
-    ("surface_backbone_rate_share",     "dyn:SurfaceBackboneRateShareMetric"),
-    ("surface_backbone_strain_share",   "dyn:SurfaceBackboneStrainShareMetric"),
-    ("surface_forward_bias_share",      "dyn:SurfaceForwardBiasShareMetric"),
-    ("surface_forward_bias_mpa",        "dyn:SurfaceForwardBiasMetric"),
-    ("surface_gate_passed",             "dyn:SurfaceGateMetric"),
-)
-
-
-def _seed_dqv_metrics(summary: dict[str, Any]) -> list[dict[str, Any]]:
-    """Reshape a seed's assessment summary into a DQV metric list.
-
-    See :data:`_PER_SEED_DQV_METRIC_MAP` for the field → URI mapping.
-    Skips keys whose summary value is ``None`` so a partial summary
-    doesn't crash TTL emission.
-    """
-    out: list[dict[str, Any]] = []
-    for key, uri in _PER_SEED_DQV_METRIC_MAP:
-        val = summary.get(key)
-        if val is not None:
-            out.append({"metric_uri": uri, "value": val})
-    return out
-
-
 # Ensemble-level DQV metric URIs — the three dqv:Metric individuals
 # declared in `jc_calibration_individuals.ttl` and emitted on the
 # EnsembleParameterCard by `_write_ensemble_ttl`.  Keys are the
@@ -930,6 +874,7 @@ class EnsembleRunner:
         """Train, re-derive at the snapshot stage, and write one run's outputs."""
         from ..core.training import PINNTrainer
         from ...io.applicability import applicability_conditions
+        from ...io.quality_metrics import quality_measurements
         from ...io.ttl_writer import CalibrationTTLWriter
         from ...io.json_writer import TrainingCardWriter
 
@@ -1050,10 +995,9 @@ class EnsembleRunner:
             "edot_ref": self.dataset.edot_ref,
             "applicability": applicability_conditions(self.dataset),
             # Per-seed DQV — required by JCParameterCardShape
-            # (minCount 1 on dqv:hasQualityMeasurement).  Reshapes the
-            # assessor's median summary into the same metric URIs the
-            # single-seed wizard path emits via _derive_dqv_metrics.
-            "dqv_metrics": _seed_dqv_metrics(assessment.get("summary") or {}),
+            # (minCount 1 on dqv:hasQualityMeasurement), through the
+            # table every card writer shares.
+            "dqv_metrics": quality_measurements(assessment.get("summary") or {}),
             "identifiability_flags": uncertainty.get("identifiability_flags", {}),
             "identifiability_flag_m": uncertainty.get("identifiability_flag_m", "unknown"),
         }

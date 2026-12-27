@@ -26,7 +26,7 @@ Validates that:
   the file is missing.
 - Deletions purge nested BNodes alongside the subject triples.
 - ``read_individual_data`` reads a bounds card's corridors into the
-  ``'bounds'`` dict (unit omitted on a dimensionless corridor).
+  ``'bounds'`` dict (``unit:UNITLESS`` on a dimensionless corridor).
 - ``read_individual_data`` reads a point ``qudt:QuantityValue`` BNode
   into a ``'quantity_value'`` dict with a single ``unit`` key (no
   ``reference_unit`` duplicate).
@@ -451,6 +451,8 @@ class TestReadIndividualDataBounds:
         dimensionless = data[DYN_NS + "hasJCHardeningExponent"]
         assert dimensionless == {
             "pattern": "bounds", "lower_bound": 0.01, "upper_bound": 1.0,
+            "unit": str(UNIT.UNITLESS),
+            "quantity_kind": "http://qudt.org/vocab/quantitykind/DimensionlessRatio",
             "role": "Specified",
         }
 

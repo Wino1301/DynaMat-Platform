@@ -564,7 +564,7 @@ class TestReadStoredCard:
             "created_date": "2026-08-01T10:00:00",
         }
 
-    def test_reads_active_flag_lineage_and_mat224_links(self, tmp_path):
+    def test_reads_active_flag_and_lineage(self, tmp_path):
         from dynamat.models.calibration.pinn.ensemble.snapshot import (
             _read_stored_card,
         )
@@ -585,7 +585,6 @@ class TestReadStoredCard:
             "created_by": "dyn:User_Test",
             "is_active": True,
             "parent_card_uri": "dyn:P_CalibCard",
-            "mat224_tables": ["dyn:X_MAT224_1000s", "dyn:X_MAT224_Table1"],
         }
 
     def test_reads_the_parents_checksum(self, tmp_path):
@@ -632,8 +631,10 @@ class TestRewriteSeedCardsKeepsStanding:
     rewrite used to write ``dyn:isActive false`` on each and drop its
     lineage, uncertainty source and surface profile.  Now: the active
     flag, the lineage and the creation stamps are kept; the uncertainty
-    source and the surface profile follow the snapshot; the MAT_224
-    links are dropped with a warning (they describe the old parameters).
+    source and the surface profile follow the snapshot.  The card is
+    written afresh, without the MAT_224 links: the wizard's
+    ``rewrite_ensemble_artefacts`` keeps them while the values hold
+    (2026-12-22; ``test_calibration_writer.py``).
     """
 
     def _member(self, tmp_path, writer):
@@ -690,7 +691,7 @@ class TestRewriteSeedCardsKeepsStanding:
                 [{"card_id": "SS316_007_CalibCard",
                   "activity_id": "SS316_007_CalibActivity", "seed": 7}],
                 SimpleNamespace(material_uri="dyn:SS316", edot_ref=1.0, model=None),
-                ontology_manager, [], lambda summary: [],
+                ontology_manager, [],
                 modified_by="dyn:User_Retrofit",
             )
         card_path = seed_dir / "SS316_007_parameter_card.ttl"
@@ -708,9 +709,10 @@ class TestRewriteSeedCardsKeepsStanding:
         assert str(g.value(card, URIRef(dyn + "hasUncertaintySource"))) == "cluster_robust"
         assert (card, URIRef(dyn + "usedSurfaceProfile"),
                 URIRef(dyn + "JCSurfaceProfile_2026_09_01")) in g
+        # The card is written afresh: its MAT_224 links are the caller's to
+        # keep (calibration_writer.rewrite_ensemble_artefacts).
         assert (card, URIRef(dyn + "hasMAT224Table"), None) not in g
-        assert any("MAT_224" in r.getMessage() and "SS316_007_MAT224_Table1" in r.getMessage()
-                   for r in caplog.records)
+        assert not any("MAT_224" in r.getMessage() for r in caplog.records)
 
     def test_fresh_seed_card_stays_inactive(self, tmp_path, ontology_manager):
         from types import SimpleNamespace
@@ -739,7 +741,7 @@ class TestRewriteSeedCardsKeepsStanding:
             SimpleNamespace(seeds=[snapshot]),
             [{"card_id": "S_CalibCard", "activity_id": "S_CalibActivity"}],
             SimpleNamespace(material_uri="dyn:SS316", edot_ref=1.0, model=None),
-            ontology_manager, [], lambda summary: [], modified_by="dyn:User_Test",
+            ontology_manager, [], modified_by="dyn:User_Test",
         )
         g = Graph().parse(seed_dir / "parameter_card.ttl", format="turtle")
         card = URIRef(dyn + "S_CalibCard")

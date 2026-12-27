@@ -52,8 +52,13 @@ the run itself (``_RUN_FACTS``): ``prov:startedAtTime`` /
 ``prov:endedAtTime``, ``prov:used``, ``prov:qualifiedUsage``,
 ``prov:wasInformedBy``, ``prov:wasDerivedFrom``, ``dyn:usedJCBounds`` /
 ``dyn:usedZABounds``, ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate``,
-``dyn:hasUser``, ``dyn:hasAppCommit``, ``dyn:hasUncommittedChanges`` and
-``rdfs:comment`` (a note on the record, which no writer emits).
+``dyn:hasUser``, ``dyn:hasAppCommit``, ``dyn:hasUncommittedChanges``,
+``rdfs:comment`` (a note on the record, which no writer emits) and the
+card's applicability ranges (``dyn:hasApplicableStrainRange`` /
+``dyn:hasApplicableStrainRateRange`` / ``dyn:hasApplicableTstarRange``: the
+tests as the run read them, where a rewrite reads today's files).  The
+card's ``dyn:hasMAT224Table`` links, to tables generated from its values,
+are kept while those values are (``_LINKS_TO_DERIVED_FILES``).
 
 Related Modules
 ---------------
@@ -84,7 +89,7 @@ import logging
 import re
 import shutil
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterator
@@ -93,7 +98,9 @@ from rdflib import BNode, Graph, URIRef
 from rdflib.namespace import PROV, RDFS
 
 from dynamat.models.calibration.io.applicability import applicability_conditions
+from dynamat.models.calibration.io.quality_metrics import quality_measurements
 from dynamat.models.calibration.io.run_names import RUN_NAME_RE
+from dynamat.ontology.card_digest import card_value_digest
 from dynamat.ontology.core.namespace_manager import (
     DYN_NAMESPACE_URI,
     NamespaceManager,
@@ -113,8 +120,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 #: Per record file: the predicate that identifies the record, then what it
-#: states of the run itself, which a rewrite in place keeps.
+#: states of the run itself, which a rewrite in place keeps.  A card's
+#: applicability ranges are those of its tests as the run read them; a
+#: rewrite would compute them again from the files as they are today.
 _CREATION_STAMPS = tuple(URIRef(predicate) for predicate in CREATION_STAMPS)
+_APPLICABILITY_RANGES = tuple(
+    URIRef(DYN_NAMESPACE_URI + name) for name in (
+        "hasApplicableStrainRange", "hasApplicableStrainRateRange",
+        "hasApplicableTstarRange",
+    )
+)
 _RUN_FACTS: dict[str, tuple[URIRef, ...]] = {
     "calibration_activity.ttl": (
         PROV.startedAtTime,
@@ -128,8 +143,16 @@ _RUN_FACTS: dict[str, tuple[URIRef, ...]] = {
     "parameter_card.ttl": (
         URIRef(DYN_NAMESPACE_URI + "isActive"),
         PROV.wasDerivedFrom, PROV.qualifiedDerivation, RDFS.comment, *_CREATION_STAMPS,
+        *_APPLICABILITY_RANGES,
     ),
 }
+
+#: A parameter card's links to files generated from its values: the MAT_224
+#: tables of the Forward Predictions page.  A rewrite in place writes none
+#: (it does not run the forward solver), so it keeps the stored links beside
+#: any it wrote while the card's values are unchanged; once a rebuild has
+#: changed them the tables no longer describe the card, and are dropped.
+_LINKS_TO_DERIVED_FILES = (URIRef(DYN_NAMESPACE_URI + "hasMAT224Table"),)
 
 
 @contextmanager
@@ -685,7 +708,10 @@ def rewrite_ensemble_artefacts(
     Export page can surface before anything is validated.
     """
     from dynamat.models.calibration.pinn.ensemble.runner import (
-        EnsembleConfig, EnsembleRunner, _seed_dqv_metrics,
+        EnsembleConfig, EnsembleRunner,
+    )
+    from dynamat.models.calibration.pinn.assessment.run_battery import (
+        resolve_run_file,
     )
     from dynamat.models.calibration.pinn.ensemble.snapshot import (
         rewrite_seed_cards,
@@ -734,24 +760,34 @@ def rewrite_ensemble_artefacts(
 
     # 1. Per-seed cards — identity comes from the seed results, whose
     # card / activity IDs already match the on-disk URIs (the loader
-    # derives them from each seed folder's name).
-    rewrite_seed_cards(
-        bundle,
-        [
-            {
-                "card_id": sr.card_id,
-                "activity_id": sr.activity_id,
-                "seed": getattr(sr, "seed", None),
-            }
-            for sr in seed_results
-        ],
-        state.dataset,
-        ontology_manager,
-        applicability_conditions(state.dataset),
-        _seed_dqv_metrics,
-        model=state.model,
-        modified_by=created_by,
-    )
+    # derives them from each seed folder's name).  Each keeps what its
+    # stored card says of its run, as the ensemble's own records do below:
+    # the rewrite carries the card's standing itself, this the rest
+    # (a comment, the applicability ranges, the MAT_224 links).
+    with ExitStack() as kept:
+        for snapshot in bundle.seeds:
+            card = resolve_run_file(snapshot.seed_dir, "parameter_card.ttl")
+            if card is not None:
+                kept.enter_context(_run_facts_kept(
+                    card.parent, card.name.removesuffix("parameter_card.ttl"),
+                    files=("parameter_card.ttl",),
+                ))
+        rewrite_seed_cards(
+            bundle,
+            [
+                {
+                    "card_id": sr.card_id,
+                    "activity_id": sr.activity_id,
+                    "seed": getattr(sr, "seed", None),
+                }
+                for sr in seed_results
+            ],
+            state.dataset,
+            ontology_manager,
+            applicability_conditions(state.dataset),
+            model=state.model,
+            modified_by=created_by,
+        )
 
     # 2-4. Ensemble cards + summary CSVs, through the runner's own
     # writers so the rebuilt graph matches a fresh run's exactly.
@@ -791,7 +827,9 @@ def _read_is_active_from_ttl(ttl_path: Path) -> bool | None:
 
 
 @contextmanager
-def _run_facts_kept(root: Path, prefix: str) -> Iterator[None]:
+def _run_facts_kept(
+    root: Path, prefix: str, files: tuple[str, ...] = tuple(_RUN_FACTS),
+) -> Iterator[None]:
     """Keep what a stored run's records say of the run while they are rewritten.
 
     A loaded run written again in place re-derives its card from a
@@ -799,19 +837,23 @@ def _run_facts_kept(root: Path, prefix: str) -> Iterator[None]:
     the current user, with the running code, on the files as they are today.
     On exit the predicates in ``_RUN_FACTS`` go back to what the files stated
     on entry, absent ones included; the modification stamps and the
-    re-derived values stay as written.
+    re-derived values stay as written.  A parameter card also keeps its links
+    to files generated from its values while those values hold
+    (:func:`_keep_derived_file_links`).
 
     Parameters
     ----------
     root : pathlib.Path
         The run folder.
     prefix : str
-        What the two file names start with (``"<run_name>_"``, or ``""`` in a
+        What the file names start with (``"<run_name>_"``, or ``""`` in a
         staged ensemble).  A file that does not exist yet keeps nothing.
+    files : tuple of str, default every ``_RUN_FACTS`` file
+        The record files to keep, by unprefixed name.
     """
     stored = {
         path: Graph().parse(path, format="turtle")
-        for basename in _RUN_FACTS
+        for basename in files
         if (path := root / f"{prefix}{basename}").is_file()
     }
     yield
@@ -832,7 +874,48 @@ def _run_facts_kept(root: Path, prefix: str) -> Iterator[None]:
                 after.add((new, predicate, value))
                 if isinstance(value, BNode):
                     after += before.cbd(value)
+        if path.name.removeprefix(prefix) == "parameter_card.ttl":
+            _keep_derived_file_links(before, old, after, new, path.name)
         after.serialize(destination=str(path), format="turtle")
+
+
+def _keep_derived_file_links(
+    before: Graph, old: URIRef, after: Graph, new: URIRef, name: str,
+) -> None:
+    """Put a rewritten card's links to files generated from its values back.
+
+    The stored links (``_LINKS_TO_DERIVED_FILES``) come back beside any the
+    rewrite wrote, with each file's description from the stored card (its
+    type, label, path and format), so the file does not lose its node.  Only
+    while the card's values are unchanged, by their checksum
+    (:func:`~dynamat.ontology.card_digest.card_value_digest`): a rebuild that
+    moved the card to another snapshot changed them, and the tables no longer
+    describe the card.  Those are logged and dropped.
+
+    Parameters
+    ----------
+    before, after : rdflib.Graph
+        The card file as stored and as rewritten; *after* is changed.
+    old, new : rdflib.URIRef
+        The card in each.
+    name : str
+        The file name, for the log.
+    """
+    links = [(predicate, target) for predicate in _LINKS_TO_DERIVED_FILES
+             for target in before.objects(old, predicate)]
+    if not links:
+        return
+    if card_value_digest(before, old) != card_value_digest(after, new):
+        logger.warning(
+            "%s: dropping its links to %s; they were generated from the values "
+            "the rewrite replaced. Regenerate them from the Forward Predictions page.",
+            name, ", ".join(sorted(
+                NamespaceManager.extract_local_name(str(target)) for _p, target in links)),
+        )
+        return
+    for predicate, target in links:
+        after.add((new, predicate, target))
+        after += before.cbd(target)
 
 
 def finalize_calibration_export(
@@ -1182,7 +1265,7 @@ def _build_card_data(
     summary = assessment.get("summary") or {}
     dqv_metrics = (
         assessment.get("dqv_metrics")  # Fit-shaped DiagnosticsResult
-        or _derive_dqv_metrics(summary)
+        or quality_measurements(summary)
     )
 
     # The Surface Physicality profile that judged this run — resolved
@@ -1681,52 +1764,6 @@ def _build_analysis_files(
                 })
 
     return files
-
-
-def _derive_dqv_metrics(summary: dict[str, Any]) -> list[dict[str, Any]]:
-    """Build a DQV metric list from a PINN-style assessment summary.
-
-    Fit's ``DiagnosticsResult`` already carries a pre-shaped
-    ``dqv_metrics`` list; the PINN ``ModelAssessor.assess()`` returns
-    only the raw summary, so we reshape here to the same dict-of-dicts
-    the writer expects.  Mirrors calibration.fit.assessment.diagnostics._DQV_METRIC_MAP.
-    """
-    mapping = (
-        ("RMSE_median",          "dyn:RMSEMetric"),
-        ("NRMSE_median",         "dyn:NRMSEMetric"),
-        ("CCC_median",           "dyn:CCCMetric"),
-        ("mean_bias_median",     "dyn:MeanBiasMetric"),
-        ("max_abs_error_median", "dyn:MaxAbsErrorMetric"),
-        ("rho_e_median",         "dyn:ResidualAutocorrDataMetric"),
-        # Surface Physicality gate (surface_gate.evaluate_surface_gate,
-        # folded into the summary by ModelAssessor.assess).  Absent on
-        # runs whose gate could not evaluate — skipped like any None.
-        ("surface_rate_inversions",         "dyn:SurfaceRateInversionMetric"),
-        ("surface_max_inversion_depth_mpa", "dyn:SurfaceInversionDepthMetric"),
-        ("surface_rate_spread_frac",        "dyn:SurfaceRateSpreadMetric"),
-        ("surface_f_eps_monotone",          "dyn:SurfaceFEpsMonotoneMetric"),
-        ("surface_f_rate_fall",             "dyn:SurfaceFRateMonotoneMetric"),
-        ("surface_f_temp_ratio",            "dyn:SurfaceFTempDirectionMetric"),
-        ("surface_f_temp_rebound",          "dyn:SurfaceFTempReboundMetric"),
-        ("surface_delta_swing_mpa",         "dyn:SurfaceDeltaSwingMetric"),
-        ("surface_delta_dominance",         "dyn:SurfaceDeltaDominanceMetric"),
-        ("surface_delta_nonlinearity",      "dyn:SurfaceDeltaNonlinearityMetric"),
-        ("surface_delta_rate_order",        "dyn:SurfaceDeltaRateOrderMetric"),
-        ("surface_delta_strain_reversal",   "dyn:SurfaceDeltaStrainReversalMetric"),
-        ("surface_delta_band_crossings",    "dyn:SurfaceDeltaBandCrossingMetric"),
-        ("surface_delta_knee_share",        "dyn:SurfaceDeltaKneeShareMetric"),
-        ("surface_backbone_rate_share",     "dyn:SurfaceBackboneRateShareMetric"),
-        ("surface_backbone_strain_share",   "dyn:SurfaceBackboneStrainShareMetric"),
-        ("surface_forward_bias_share",      "dyn:SurfaceForwardBiasShareMetric"),
-        ("surface_forward_bias_mpa",        "dyn:SurfaceForwardBiasMetric"),
-        ("surface_gate_passed",             "dyn:SurfaceGateMetric"),
-    )
-    out: list[dict[str, Any]] = []
-    for key, uri in mapping:
-        val = summary.get(key)
-        if val is not None:
-            out.append({"metric_uri": uri, "value": val})
-    return out
 
 
 def _copy_tree(src: Path, dest: Path) -> None:

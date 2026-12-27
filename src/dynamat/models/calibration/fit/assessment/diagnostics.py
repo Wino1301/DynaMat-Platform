@@ -88,6 +88,7 @@ from dynamat.models.constitutive import (
     context_from_dataset,
 )
 
+from ...io.quality_metrics import quality_measurements
 from ...io._metrics import (
     autocorrelation_lag1,
     concordance_correlation,
@@ -256,7 +257,7 @@ def assess_fit(
         })
 
     summary = _aggregate(per_test)
-    dqv = _build_dqv_metrics(summary)
+    dqv = quality_measurements(summary)
     return DiagnosticsResult(per_test=per_test, summary=summary, dqv_metrics=dqv)
 
 
@@ -368,23 +369,3 @@ def _aggregate(per_test: list[dict]) -> dict:
             summary[f"{key}_iqr"] = None
     summary["n_tests"] = len(per_test)
     return summary
-
-
-_DQV_METRIC_MAP: tuple[tuple[str, str], ...] = (
-    ("RMSE_median",           "dyn:RMSEMetric"),
-    ("NRMSE_median",          "dyn:NRMSEMetric"),
-    ("CCC_median",            "dyn:CCCMetric"),
-    ("mean_bias_median",      "dyn:MeanBiasMetric"),
-    ("max_abs_error_median",  "dyn:MaxAbsErrorMetric"),
-    ("rho_e_median",          "dyn:ResidualAutocorrDataMetric"),
-)
-
-
-def _build_dqv_metrics(summary: dict) -> list[dict]:
-    """Reshape summary scalars into the writer's DQV input form."""
-    metrics: list[dict] = []
-    for key, uri in _DQV_METRIC_MAP:
-        val = summary.get(key)
-        if val is not None:
-            metrics.append({"metric_uri": uri, "value": val})
-    return metrics

@@ -31,6 +31,9 @@ for the calibration RDF schema (Decision 6 of the doc pass).
 - :mod:`dynamat.models.calibration.io.applicability` —
   :func:`applicability_conditions` reads the strain / strain-rate / T*
   ranges a card applies over off its dataset, for every card producer.
+- :mod:`dynamat.models.calibration.io.quality_metrics` — the one table from
+  assessment-summary keys to the card's ``dqv:QualityMeasurement`` metrics,
+  used by every card writer and by the run-folder loader.
 - :mod:`dynamat.models.calibration.io.json_writer` — :class:`TrainingCardWriter` produces the
   ``training_card.json`` reproducibility record.  Pure-JSON output
   with numpy-type sanitisation (recursive ``_sanitize`` over dicts
@@ -103,6 +106,8 @@ Public API
   (consumed by both TTL writers).
 - :func:`applicability_conditions` — a card's ``applicability`` payload
   (see :mod:`.applicability`).
+- :func:`quality_measurements` / :func:`quality_summary` — a card's quality
+  values from an assessment summary, and back (see :mod:`.quality_metrics`).
 - :class:`RunName`, :func:`parse_run_name`, :func:`renumbered_run_name`,
   :func:`run_display_label`, :func:`card_local_name`,
   :func:`run_name_from_card_uri`, :data:`RUN_NAME_RE` — the run-name
@@ -113,6 +118,7 @@ Public API
 
 from .applicability import applicability_conditions
 from .ensemble_writer import EnsembleTTLWriter
+from .quality_metrics import quality_measurements, quality_summary
 from .json_writer import TrainingCardWriter
 from .run_names import (
     RUN_NAME_RE,
@@ -131,6 +137,8 @@ __all__ = [
     "TrainingCardWriter",
     "JC_PARAM_MAP",
     "applicability_conditions",
+    "quality_measurements",
+    "quality_summary",
     "RUN_NAME_RE",
     "RunName",
     "card_local_name",

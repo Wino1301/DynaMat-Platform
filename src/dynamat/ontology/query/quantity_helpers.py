@@ -543,9 +543,10 @@ def extract_bounds_dict(
         ``pattern`` (:data:`BOUNDS_PATTERN`), ``lower_bound`` /
         ``upper_bound`` (float, each present when its first object is a
         literal), and, only when the BNode carries them, ``unit``,
-        ``quantity_kind`` and ``role``.  A dimensionless corridor has no ``qudt:unit``
-        triple (the writer omits it), so the ``unit`` key is absent
-        rather than ``UNITLESS``.
+        ``quantity_kind`` and ``role``.  A corridor written since
+        2026-12-25 states its property's storage unit, a dimensionless
+        one ``unit:UNITLESS``; an older one with no ``qudt:unit`` triple
+        reads with no ``unit`` key, never an invented ``UNITLESS``.
 
     Examples
     --------

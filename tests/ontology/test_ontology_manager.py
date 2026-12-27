@@ -492,14 +492,17 @@ class TestGetIndividualPropertyValues:
             "quantity_kind": "http://qudt.org/vocab/quantitykind/ForcePerArea",
         }
 
-    def test_bounds_without_unit(self, ontology_manager):
-        """Used to come back as the BNode id string."""
+    def test_dimensionless_bounds(self, ontology_manager):
+        """Used to come back as the BNode id string.  The shipped corridor
+        states unit:UNITLESS (no unit at all until 2026-12-25)."""
         prop = _DYN + "hasJCHardeningExponent"
         value = ontology_manager.get_individual_property_values(
             _DYN + "MetalJCBounds", [prop],
         )[prop]
         assert value == {
             "pattern": "bounds", "lower_bound": 0.01, "upper_bound": 1.0,
+            "unit": "http://qudt.org/vocab/unit/UNITLESS",
+            "quantity_kind": "http://qudt.org/vocab/quantitykind/DimensionlessRatio",
         }
 
     def test_literal_and_absent_property(self, ontology_manager):

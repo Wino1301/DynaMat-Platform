@@ -23,9 +23,9 @@ Validates that:
 - The platform writer types every corridor ``dyn:BoundsQuantityValue``
   and never ``qudt:QuantityValue``.
 - ``extract_bounds_dict`` reads a bounds BNode into the ``'bounds'`` dict:
-  unit / quantity_kind present only when the BNode has them (a
-  dimensionless corridor omits ``unit``, matching the writer; no
-  duplicate unit key is emitted),
+  unit / quantity_kind present only when the BNode has them (a corridor
+  stored before 2026-12-25 with no unit reads with none; no duplicate
+  unit key is emitted),
   and the output round-trips through ``create_bounds_quantity_value``.
 - ``is_quantity_value_bnode`` detects a point value by ``rdf:type``, not
   by a ``qudt:unit`` triple.
@@ -460,8 +460,8 @@ class TestExtractBoundsDict:
         assert "reference_unit" not in result
 
     def test_dimensionless_corridor_omits_unit(self):
-        """The writer emits no ``qudt:unit`` for a dimensionless corridor;
-        the reader leaves the key absent rather than inventing
+        """A corridor stored with no ``qudt:unit`` (written before
+        2026-12-25) reads with the key absent rather than an invented
         ``unit:UNITLESS``, so ``setData`` keeps the widget's own unit."""
         g, b = _bounds_graph(unit=False)
         assert extract_bounds_dict(g, b) == {

@@ -15,10 +15,13 @@ Validates that:
 - :meth:`getData` returns the ``{lower_bound, upper_bound, quantity_kind,
   pattern}`` dict, with ``unit`` / ``unit_symbol`` present only when the
   property has a unit combo — the writer's
-  :func:`rdf_core.create_bounds_quantity_value` treats ``unit`` as
-  optional, so a dimensionless corridor must omit it.
+  :func:`rdf_core.create_bounds_quantity_value` writes the property's
+  storage unit when none is given, so a dimensionless corridor omits it.
 - :meth:`setData` round-trips the bounds dict produced by
-  :func:`quantity_helpers.extract_bounds_dict` (lower / upper / unit).
+  :func:`quantity_helpers.extract_bounds_dict` (lower / upper / unit); a
+  widget with no unit choices takes a stored dimensionless corridor's
+  ``unit:UNITLESS`` (its default unit) without a warning, and still
+  warns on any other unit.
 - The unit combo is hidden and ``unit`` omitted from :meth:`getData`
   when ``available_units`` is empty (a truly dimensionless corridor).
 - :meth:`clear` resets to the default ``0 ≤ 1`` corridor (never an
@@ -138,6 +141,21 @@ class TestSetData:
         w = _make_widget(qtbot)
         w.setData({"lower_bound": 1.0, "upper_bound": 2.0, "unit_symbol": "Pa"})
         assert w.getUnitSymbol() == "Pa"
+
+    def test_no_unit_choices_take_their_own_storage_unit_quietly(self, qtbot, caplog):
+        unitless = "http://qudt.org/vocab/unit/UNITLESS"
+        w = _make_widget(qtbot, available_units=[], default_unit="unit:UNITLESS",
+                         quantity_kind=None)
+        w.setData({"lower_bound": 0.05, "upper_bound": 0.5, "unit": unitless})
+        assert (w.getLowerBound(), w.getUpperBound()) == (0.05, 0.5)
+        assert "unit" not in w.getData()
+        assert "no unit choices" not in caplog.text
+
+    def test_no_unit_choices_still_warn_on_another_unit(self, qtbot, caplog):
+        w = _make_widget(qtbot, available_units=[], default_unit="unit:UNITLESS",
+                         quantity_kind=None)
+        w.setData({"lower_bound": 0.05, "upper_bound": 0.5, "unit": _MEGA_PA})
+        assert "no unit choices" in caplog.text
 
     def test_setdata_ignores_missing_keys(self, qtbot):
         w = _make_widget(qtbot)

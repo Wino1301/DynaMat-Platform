@@ -404,7 +404,9 @@ dyn:TotalLoss rdf:type owl:NamedIndividual, dyn:SeriesType ;
 #
 # Each corridor is a dyn:BoundsQuantityValue BNode carrying
 # qudt:lowerBound/qudt:upperBound (NOT qudt:numericValue, NOT typed
-# qudt:QuantityValue). Validated by BoundsQuantityValueShape.
+# qudt:QuantityValue) in the property's dyn:hasUnit and quantity kind
+# (unit:UNITLESS on a dimensionless one). Validated by
+# BoundsQuantityValueShape and the generated unit shapes.
 # Level 1 (material class) provides wide fallback ranges.
 # Level 2 (target material) provides tighter literature-based ranges.
 # All instances carry hasMaterialClass per JCParameterBoundsShape.
@@ -438,19 +440,25 @@ dyn:MetalJCBounds rdf:type owl:NamedIndividual, dyn:JCParameterBounds ;
         a dyn:BoundsQuantityValue,
             dyn:SpecifiedValue ;
         qudt:lowerBound "0.01"^^xsd:double ;
-        qudt:upperBound "1.0"^^xsd:double
+        qudt:upperBound "1.0"^^xsd:double ;
+        qudt:unit unit:UNITLESS ;
+        qudt:hasQuantityKind qkdv:DimensionlessRatio
     ] ;
     dyn:hasStrainRateCoefficient [
         a dyn:BoundsQuantityValue,
             dyn:SpecifiedValue ;
         qudt:lowerBound "0.001"^^xsd:double ;
-        qudt:upperBound "0.15"^^xsd:double
+        qudt:upperBound "0.15"^^xsd:double ;
+        qudt:unit unit:UNITLESS ;
+        qudt:hasQuantityKind qkdv:DimensionlessRatio
     ] ;
     dyn:hasThermalSofteningCoefficient [
         a dyn:BoundsQuantityValue,
             dyn:SpecifiedValue ;
         qudt:lowerBound "0.3"^^xsd:double ;
-        qudt:upperBound "2.5"^^xsd:double
+        qudt:upperBound "2.5"^^xsd:double ;
+        qudt:unit unit:UNITLESS ;
+        qudt:hasQuantityKind qkdv:DimensionlessRatio
     ] .
 
 

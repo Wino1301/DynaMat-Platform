@@ -8,7 +8,8 @@ Serialises one bounds derivation into its folder under
 - ``<Card>_bounds_card.ttl`` — the versioned card individual.  Its shape
   is pinned by ``tests/ontology/query/test_bounds_card_index.py`` (the
   discovery contract): corridors as ``dyn:BoundsQuantityValue``
-  BNodes (``qudt:lowerBound``/``upperBound``) per ``model.bounds_props``, point-QuantityValue reference rate,
+  BNodes (``qudt:lowerBound``/``upperBound``, in the parameter's storage
+  unit and kind from ``model.param_map``) per ``model.bounds_props``, point-QuantityValue reference rate,
   informational ``dyn:hasSurfaceTstarRef``, the three derivation-span
   BNodes, ``dyn:hasCorridorProvenanceFlag`` markers,
   ``prov:wasGeneratedBy`` → the activity, and the creation stamps.
@@ -36,6 +37,10 @@ Ontology Terms
   — the corridor BNodes emitted per entry in ``model.bounds_props`` and
   for the three derivation spans (``dyn:hasDerivationStrainRange`` /
   ``dyn:hasDerivationStrainRateRange`` / ``dyn:hasDerivationTstarRange``)
+- ``qudt:unit`` / ``qudt:hasQuantityKind`` — on every corridor, the
+  property's ``dyn:hasUnit`` and kind (``unit:UNITLESS`` on a
+  dimensionless one), which the save gate's generated unit shapes require;
+  cards written before 2026-12-25 carry none
 - ``dyn:SpecifiedValue`` / ``dyn:DeterminedValue`` — value roles: the
   parameter corridors and the reference strain rate are specified (the
   box later calibrations search in), the derivation spans determined
@@ -157,13 +162,30 @@ def allocate_bounds_slot(
     return f"{prefix}_{material_slug}_{nnn:03d}", nnn
 
 
-def _corridor_bnode(g: Graph, lo: float, hi: float, role: URIRef) -> BNode:
-    """Add a ``dyn:BoundsQuantityValue`` BNode carrying ``[lo, hi]``, typed *role*, to *g*."""
+#: Derivation span: dataset envelope key, property, quantity kind and unit
+#: (the properties' ``qudt:hasQuantityKind`` / ``dyn:hasUnit``).
+_DERIVATION_RANGES: tuple[tuple[str, str, str, str], ...] = (
+    ("strain", "hasDerivationStrainRange", "qkdv:DimensionlessRatio", "unit:UNITLESS"),
+    ("strain_rate", "hasDerivationStrainRateRange", "qkdv:StrainRate", "unit:PER-SEC"),
+    ("tstar", "hasDerivationTstarRange", "qkdv:DimensionlessRatio", "unit:UNITLESS"),
+)
+
+
+def _corridor_bnode(
+    g: Graph, lo: float, hi: float, role: URIRef, kind: str, unit: str,
+) -> BNode:
+    """Add a ``dyn:BoundsQuantityValue`` BNode carrying ``[lo, hi]`` to *g*.
+
+    Typed *role*, stated in *unit* and *kind* (prefixed: ``"unit:MegaPA"``,
+    ``"qkdv:ForcePerArea"``).
+    """
     node = BNode()
     g.add((node, RDF.type, DYN.BoundsQuantityValue))
     g.add((node, RDF.type, role))
     g.add((node, QUDT.lowerBound, Literal(float(lo), datatype=XSD.double)))
     g.add((node, QUDT.upperBound, Literal(float(hi), datatype=XSD.double)))
+    g.add((node, QUDT.unit, UNIT[unit.removeprefix("unit:")]))
+    g.add((node, QUDT.hasQuantityKind, QKDV[kind.removeprefix("qkdv:")]))
     return node
 
 
@@ -307,8 +329,9 @@ def write_bounds_derivation(
     for name, prop in model.bounds_props.items():
         pred = URIRef(str(DYN) + prop.split(":", 1)[-1])
         lo, hi = corridors[name]
+        _local, kind, unit = model.param_map[name]
         # A search corridor specifies the box later calibrations search in.
-        g.add((card_uri, pred, _corridor_bnode(g, lo, hi, DYN.SpecifiedValue)))
+        g.add((card_uri, pred, _corridor_bnode(g, lo, hi, DYN.SpecifiedValue, kind, unit)))
     if edot_ref is not None:
         qv = BNode()
         g.add((qv, RDF.type, QUDT.QuantityValue))
@@ -321,14 +344,12 @@ def write_bounds_derivation(
     if surface_tstar_ref is not None:
         g.add((card_uri, DYN.hasSurfaceTstarRef,
                Literal(float(surface_tstar_ref), datatype=XSD.double)))
-    for axis, prop in (("strain", "hasDerivationStrainRange"),
-                       ("strain_rate", "hasDerivationStrainRateRange"),
-                       ("tstar", "hasDerivationTstarRange")):
+    for axis, prop, kind, unit in _DERIVATION_RANGES:
         rng = (derivation_ranges or {}).get(axis)
         if rng is not None:
             # The span of the data the corridors were derived from.
             g.add((card_uri, DYN[prop],
-                   _corridor_bnode(g, rng[0], rng[1], DYN.DeterminedValue)))
+                   _corridor_bnode(g, rng[0], rng[1], DYN.DeterminedValue, kind, unit)))
     for name in sorted(carried_over or {}):
         g.add((card_uri, DYN.hasCorridorProvenanceFlag,
                Literal(f"{name}=carried_over")))

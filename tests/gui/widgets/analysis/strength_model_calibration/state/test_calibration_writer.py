@@ -8,8 +8,7 @@ Pure helpers from the calibration export pipeline. Tests focus on:
   ``_build_json_data``, ``_build_optimizer_block``,
   ``_build_analysis_files``).
 - Method-label dispatch (``_resolve_method_label``) +
-  seed extraction (``_resolve_seed``) + DQV metric reshape
-  (``_derive_dqv_metrics``).
+  seed extraction (``_resolve_seed``).
 - ``_copy_tree`` shutil wrapper.
 - ``export_calibration_session`` ``ValueError`` paths (no training
   result, missing output_dir, vanished output_dir).
@@ -36,8 +35,6 @@ Validates that:
 - ``_build_analysis_files`` returns three dicts referencing the
   documented filenames (calibration_activity.ttl, parameter_card.ttl,
   training_card.json).
-- ``_derive_dqv_metrics`` maps each summary key to its DQV URI and
-  skips entries whose value is missing.
 - ``_copy_tree`` propagates source contents to the destination
   even when the destination directory pre-exists.
 - ``export_calibration_session`` raises ``ValueError`` for the
@@ -502,10 +499,6 @@ class TestBuildAnalysisFiles:
                        for label in labels)
 
 
-# ============================================================================
-# _derive_dqv_metrics
-# ============================================================================
-
 class TestWriteSingleSeedJsonName:
     """The staged JSON must carry the run prefix like its TTL siblings.
 
@@ -559,43 +552,6 @@ class TestWriteSingleSeedJsonName:
             "JCPINN_SS316_060_calibration_activity.ttl"
         )
         assert written["card_path"].name == "JCPINN_SS316_060_parameter_card.ttl"
-
-
-class TestDeriveDqvMetrics:
-
-    def test_empty_summary_returns_empty(self):
-        assert cw._derive_dqv_metrics({}) == []
-
-    def test_documented_keys_map_to_uris(self):
-        summary = {
-            "RMSE_median": 12.5,
-            "NRMSE_median": 0.05,
-            "CCC_median": 0.95,
-            "mean_bias_median": -0.1,
-            "max_abs_error_median": 25.0,
-            "rho_e_median": 0.02,
-        }
-        result = cw._derive_dqv_metrics(summary)
-        assert len(result) == 6
-        # Verify each documented mapping
-        by_uri = {d["metric_uri"]: d["value"] for d in result}
-        assert by_uri["dyn:RMSEMetric"] == 12.5
-        assert by_uri["dyn:NRMSEMetric"] == 0.05
-        assert by_uri["dyn:CCCMetric"] == 0.95
-        assert by_uri["dyn:MeanBiasMetric"] == -0.1
-        assert by_uri["dyn:MaxAbsErrorMetric"] == 25.0
-        assert by_uri["dyn:ResidualAutocorrDataMetric"] == 0.02
-
-    def test_partial_summary_only_emits_present_keys(self):
-        result = cw._derive_dqv_metrics({"RMSE_median": 5.0})
-        assert len(result) == 1
-        assert result[0]["metric_uri"] == "dyn:RMSEMetric"
-
-    def test_none_value_dropped(self):
-        result = cw._derive_dqv_metrics({"RMSE_median": None, "CCC_median": 0.9})
-        # Only CCC survives — None is treated as missing
-        assert len(result) == 1
-        assert result[0]["metric_uri"] == "dyn:CCCMetric"
 
 
 # ============================================================================
@@ -1873,6 +1829,117 @@ class TestRunFactsKeepTheParent:
             DYN_NS + "P_CalibCard": "e1" * 32}
 
 
+def _ranges(strain, rate, tstar):
+    """An ``applicability`` payload: the three ranges, as ``(lower, upper)``."""
+    return [
+        {"property": prop, "quantity_kind": kind, "lower": span[0], "upper": span[1],
+         "unit": unit}
+        for prop, kind, unit, span in (
+            ("dyn:hasApplicableStrainRange", "qkdv:DimensionlessRatio", "unit:UNITLESS", strain),
+            ("dyn:hasApplicableStrainRateRange", "qkdv:StrainRate", "unit:PER-SEC", rate),
+            ("dyn:hasApplicableTstarRange", "qkdv:DimensionlessRatio", "unit:UNITLESS", tstar),
+        )
+    ]
+
+
+def _read_ranges(graph, card):
+    """``{property local name: (lower, upper)}`` off a card."""
+    from rdflib import URIRef
+
+    qudt = "http://qudt.org/schema/qudt/"
+    out = {}
+    for name in ("hasApplicableStrainRange", "hasApplicableStrainRateRange",
+                 "hasApplicableTstarRange"):
+        node = graph.value(card, URIRef(DYN_NS + name))
+        if node is not None:
+            out[name] = (float(graph.value(node, URIRef(qudt + "lowerBound"))),
+                         float(graph.value(node, URIRef(qudt + "upperBound"))))
+    return out
+
+
+class TestRewriteKeepsWhatTheCardRestsOn:
+    """A card written again in place keeps its ranges and, while its values
+    hold, the MAT_224 tables generated from them.
+
+    The rewrite computes the ranges again from the test files as they are
+    today, and runs no forward solver, so it writes no MAT_224 table.  Until
+    2026-12-22 a re-save changed the ranges of 58 of the 78 SS316 single-seed
+    runs and dropped the 8 table links of JCPINN_SS316_010.
+    """
+
+    _PARAMS = {"A": 300.0, "B": 900.0, "n": 0.5, "C": 0.02, "m": 1.0}
+    _STORED = _ranges((0.002000786, 0.31), (1100.0, 4200.0), (0.0, 0.1))
+    _TODAY = _ranges((0.002000946, 0.31), (1100.0, 4300.0), (0.0, 0.1))
+    _TABLE = {"uri": "R_MAT224_Table1", "label": "MAT_224 table 1",
+              "path": "mat224/mat224_table1.csv"}
+
+    @pytest.fixture
+    def card(self, tmp_path, ontology_manager):
+        """Write the stored card; return ``rewrite(**changes)`` and the card URI."""
+        from rdflib import URIRef
+
+        from dynamat.models.calibration.io.ttl_writer import CalibrationTTLWriter
+
+        writer = CalibrationTTLWriter(ontology_manager)
+        stored = {"created_by": _CREATOR, "card_id": "R_CalibCard", "material_uri": "dyn:SS316",
+                  "jc_params": self._PARAMS, "applicability": self._STORED,
+                  "mat224_tables": [self._TABLE]}
+        path = tmp_path / "R_parameter_card.ttl"
+        writer.write_parameter_card(stored, path)
+
+        def rewrite(**changes):
+            with cw._run_facts_kept(tmp_path, "R_"):
+                writer.write_parameter_card(
+                    {**stored, "applicability": self._TODAY, "mat224_tables": [], **changes},
+                    path)
+            from rdflib import Graph
+
+            return Graph().parse(path, format="turtle")
+
+        return rewrite, URIRef(DYN_NS + "R_CalibCard")
+
+    def test_the_stored_ranges_come_back(self, card):
+        rewrite, uri = card
+        g = rewrite()
+        assert _read_ranges(g, uri) == {
+            "hasApplicableStrainRange": (0.002000786, 0.31),
+            "hasApplicableStrainRateRange": (1100.0, 4200.0),
+            "hasApplicableTstarRange": (0.0, 0.1),
+        }
+
+    def test_the_tables_come_back_while_the_values_hold(self, card):
+        from rdflib import Literal, URIRef
+        from rdflib.namespace import RDF, RDFS
+
+        rewrite, uri = card
+        g = rewrite()
+        table = URIRef(DYN_NS + "R_MAT224_Table1")
+        assert (uri, URIRef(DYN_NS + "hasMAT224Table"), table) in g
+        # The table keeps its node: what it is and where its file is.
+        assert (table, RDF.type, URIRef(DYN_NS + "MAT224Table")) in g
+        assert (table, RDFS.label, Literal("MAT_224 table 1", lang="en")) in g
+        assert str(g.value(table, URIRef(DYN_NS + "hasFilePath"))) == "mat224/mat224_table1.csv"
+
+    def test_a_table_the_rewrite_wrote_joins_them(self, card):
+        from rdflib import URIRef
+
+        rewrite, uri = card
+        g = rewrite(mat224_tables=[{"uri": "R_MAT224_1000s",
+                                    "path": "mat224/load_curve_1000s.csv"}])
+        assert set(g.objects(uri, URIRef(DYN_NS + "hasMAT224Table"))) == {
+            URIRef(DYN_NS + "R_MAT224_Table1"), URIRef(DYN_NS + "R_MAT224_1000s")}
+
+    def test_the_tables_are_dropped_once_the_values_change(self, card, caplog):
+        from rdflib import URIRef
+
+        rewrite, uri = card
+        with caplog.at_level(logging.WARNING):
+            g = rewrite(jc_params={**self._PARAMS, "A": 310.0})
+        assert (uri, URIRef(DYN_NS + "hasMAT224Table"), None) not in g
+        assert (URIRef(DYN_NS + "R_MAT224_Table1"), None, None) not in g
+        assert any("R_MAT224_Table1" in r.getMessage() for r in caplog.records)
+
+
 class TestEnsembleRebuildKeepsTheRun:
     """A rebuild trains nothing: only the modification stamps change.
 
@@ -1967,10 +2034,12 @@ class TestEnsembleRebuildKeepsTheRun:
                 graph.serialize(path, format="turtle")
             return root
 
-        def rebuild(root, selection=None):
+        def rebuild(root, selection=None, seeds=()):
             pin_code(CodeState(self._RUNNING))
             on(self._REBUILD_DAY)
             load_tests(T1="b", T2="a", T3="c")
+            # Today's files give other ranges than the run read.
+            dataset.strain_range = (0.0, 0.25)
             # Automatic resolution finds a newer card today.
             dataset.jc_bounds = SimpleNamespace(source_uri=f"{DYN_NS}SS316_JCBounds_002")
             state = SimpleNamespace(
@@ -1979,7 +2048,8 @@ class TestEnsembleRebuildKeepsTheRun:
                 build_calibration_config_dict=lambda: dict(selection or {}),
             )
             bundle = SimpleNamespace(
-                requested_stage="final", surface_grid_data=[], stage_summary=lambda: "")
+                requested_stage="final", surface_grid_data=[], stage_summary=lambda: "",
+                seeds=list(seeds))
             cw.rewrite_ensemble_artefacts(
                 state, ontology_manager, bundle,
                 run_name=self._RUN, created_by=self._REBUILDER)
@@ -2025,6 +2095,50 @@ class TestEnsembleRebuildKeepsTheRun:
             assert before[name][1] == "User_Owner"
             assert modifier == "User_Rebuilder"
             assert modified == self._REBUILD_DAY.isoformat()
+
+    def test_each_member_card_keeps_what_it_rests_on(
+        self, ensemble, tmp_path, monkeypatch, ontology_manager,
+    ):
+        """The seed-card rewrite writes each member's card afresh; the comment,
+        the stored ranges and, at unchanged values, the tables come back."""
+        from rdflib import Graph, Literal, URIRef
+        from rdflib.namespace import RDFS
+
+        from dynamat.models.calibration.io.ttl_writer import CalibrationTTLWriter
+        from dynamat.models.calibration.pinn.ensemble import snapshot as S
+
+        write, rebuild = ensemble
+        root = write()
+        member = tmp_path / "JCPINN_SS316_001"
+        member.mkdir()
+        path = member / "JCPINN_SS316_001_parameter_card.ttl"
+        uri = URIRef(DYN_NS + "JCPINN_SS316_001_CalibCard")
+        writer = CalibrationTTLWriter(ontology_manager)
+        stored = {"created_by": self._OWNER, "card_id": "JCPINN_SS316_001_CalibCard",
+                  "material_uri": "dyn:SS316",
+                  "jc_params": {"A": 280.0, "B": 900.0, "n": 0.6, "C": 0.02, "m": 1.0},
+                  "applicability": _ranges((0.0, 0.2), (1e3, 4e3), (0.0, 0.1)),
+                  "mat224_tables": [{"uri": "JCPINN_SS316_001_MAT224_Table1",
+                                     "path": "mat224/mat224_table1.csv"}]}
+        writer.write_parameter_card(stored, path)
+        graph = Graph().parse(path, format="turtle")
+        graph.add((uri, RDFS.comment, Literal("Noted afterwards.")))
+        graph.serialize(path, format="turtle")
+
+        def rewrite_seed_cards(*_args, **_kwargs):
+            writer.write_parameter_card({
+                **stored, "applicability": _ranges((0.0, 0.25), (1e3, 4e3), (0.0, 0.1)),
+                "mat224_tables": []}, path)
+            return [path]
+
+        monkeypatch.setattr(S, "rewrite_seed_cards", rewrite_seed_cards)
+        rebuild(root, seeds=[SimpleNamespace(seed_dir=member)])
+
+        g = Graph().parse(path, format="turtle")
+        assert _read_ranges(g, uri)["hasApplicableStrainRange"] == (0.0, 0.2)
+        assert (uri, RDFS.comment, Literal("Noted afterwards.")) in g
+        assert (uri, URIRef(DYN_NS + "hasMAT224Table"),
+                URIRef(DYN_NS + "JCPINN_SS316_001_MAT224_Table1")) in g
 
     def test_what_the_activity_keeps(self, ensemble):
         # The same rule by name: who ran it, when, on which files and card.

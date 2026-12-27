@@ -7,14 +7,19 @@ turns the two annotations into one SHACL node shape per property, which
 
 Validates that:
 - Every ``qudt:QuantityValue``-range property in the shipped ontology
-  carries both annotations, and each becomes a full-IRI pair.
+  carries both annotations, and each becomes a full-IRI pair; so does
+  every ``dyn:BoundsQuantityValue``-range one but the legacy parent
+  ``dyn:hasApplicabilityCondition``.
 - Only declared properties are collected (an individual carrying
   ``qudt:hasQuantityKind`` is not a storage-unit annotation).
 - One shape per annotated property is generated, in its own namespace.
 - Through pyshacl: a QV in the storage unit and kind passes; a QV in
   another unit, or with another kind, is a ``sh:Violation`` from the
-  property's generated shape; a literal on the property and a bounds
-  corridor are left alone.
+  property's generated shape; a literal on the property is left alone,
+  and a QV with no unit is ``dyn:QuantityValueShape``'s to report.  A
+  bounds corridor is held to the same unit and kind, and must state
+  both (until 2026-12-25 every corridor was let through).
+- The shipped catalog's own bounds corridors pass.
 - At the gate (``InputContract.from_ontology_manager``): a specimen
   diameter stored in inches is rejected, the same diameter in mm passes.
 - ``build_value_role_shapes``: a shape refusing the roles a property
@@ -28,9 +33,12 @@ Validates that:
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from pyshacl import validate
 from rdflib import BNode, Graph, Literal, Namespace, URIRef
+from rdflib.collection import Collection
 from rdflib.namespace import OWL, RDF, RDFS, XSD
 
 from dynamat.ontology.generated_shapes import (
@@ -96,6 +104,18 @@ class TestAnnotations:
                          if p not in annotations or None in annotations[p])
         assert missing == []
 
+    def test_every_corridor_property_is_annotated(self, ontology_manager):
+        g = ontology_manager.graph
+        corridor_props = {p for p, r in g.subject_objects(RDFS.range)
+                          if isinstance(p, URIRef) and DYN.BoundsQuantityValue in (
+                              {r} | {m for lst in g.objects(r, OWL.unionOf)
+                                     for m in Collection(g, lst)})}
+        annotations = storage_unit_annotations(g)
+        assert len(corridor_props) > 10
+        missing = sorted(str(p) for p in corridor_props - {DYN.hasApplicabilityCondition}
+                         if p not in annotations or None in annotations[p])
+        assert missing == []
+
     def test_annotations_expand_to_full_iris(self, ontology_manager):
         unit, kind = storage_unit_annotations(ontology_manager.graph)[DYN.hasOriginalDiameter]
         assert (unit, kind) == (UNIT.MilliM, QKDV.Length)
@@ -122,15 +142,62 @@ class TestShapes:
         assert _violations(_data(kind=QKDV.Area), build_unit_conformance_shapes(tbox)) == [
             (str(GENERATED_SHAPES_NS["unit_hasX"]), str(SH.Violation))]
 
-    def test_non_quantity_values_are_left_alone(self, tbox):
-        shapes = build_unit_conformance_shapes(tbox)
+    def test_a_literal_is_left_alone(self, tbox):
         literal = Graph()
         literal.add((DYN.S, DYN.hasX, Literal(1.0, datatype=XSD.double)))
-        corridor = _data(unit=UNIT.IN, typed=False)
-        for node in corridor.objects(DYN.S, DYN.hasX):
-            corridor.add((node, RDF.type, DYN.BoundsQuantityValue))
-        assert _violations(literal, shapes) == []
-        assert _violations(corridor, shapes) == []
+        assert _violations(literal, build_unit_conformance_shapes(tbox)) == []
+
+    def test_a_point_value_without_unit_is_not_reported_here(self, tbox):
+        data = _data()
+        data.remove((None, QUDT.unit, None))
+        assert _violations(data, build_unit_conformance_shapes(tbox)) == []
+
+
+def _corridor(unit=UNIT.MilliM, kind=QKDV.Length) -> Graph:
+    g = Graph()
+    node = BNode()
+    g.add((DYN.S, DYN.hasX, node))
+    g.add((node, RDF.type, DYN.BoundsQuantityValue))
+    g.add((node, QUDT.lowerBound, Literal(1.0, datatype=XSD.double)))
+    g.add((node, QUDT.upperBound, Literal(2.0, datatype=XSD.double)))
+    if unit is not None:
+        g.add((node, QUDT.unit, unit))
+    if kind is not None:
+        g.add((node, QUDT.hasQuantityKind, kind))
+    return g
+
+
+class TestCorridors:
+    """A corridor is stored in its property's unit and kind, and states both."""
+
+    VIOLATION = [(str(GENERATED_SHAPES_NS["unit_hasX"]), str(SH.Violation))]
+
+    def test_storage_unit_and_kind_pass(self, tbox):
+        assert _violations(_corridor(), build_unit_conformance_shapes(tbox)) == []
+
+    @pytest.mark.parametrize("corridor", [
+        {"unit": UNIT.IN}, {"kind": QKDV.Area}, {"unit": None}, {"kind": None},
+    ], ids=["other unit", "other kind", "no unit", "no kind"])
+    def test_anything_else_is_a_violation(self, tbox, corridor):
+        assert _violations(_corridor(**corridor), build_unit_conformance_shapes(tbox)) == (
+            self.VIOLATION)
+
+    def test_the_shipped_bounds_corridors_pass(self, ontology_manager):
+        # The package's own catalog files, not the ontology manager's graph,
+        # which also holds the user's catalog.
+        import dynamat.ontology
+
+        shipped = Graph()
+        for path in (Path(dynamat.ontology.__file__).parent / "class_individuals").glob("*.ttl"):
+            shipped.parse(path, format="turtle")
+        corridors = Graph()
+        for node in set(shipped.subjects(RDF.type, DYN.BoundsQuantityValue)):
+            for s, p in shipped.subject_predicates(node):
+                corridors.add((s, p, node))
+            corridors += shipped.cbd(node)
+        assert len(set(corridors.subjects(RDF.type, DYN.BoundsQuantityValue))) >= 10
+        shapes = build_unit_conformance_shapes(ontology_manager.graph)
+        assert _violations(corridors, shapes) == []
 
 
 class TestAtTheGate:

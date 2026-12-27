@@ -48,6 +48,9 @@ _EXPECTED_ALL = {
     "TrainingCardWriter",
     "JC_PARAM_MAP",
     "applicability_conditions",
+    # The card's quality values, from an assessment summary and back.
+    "quality_measurements",
+    "quality_summary",
     # Run-name identity helpers — the token these writers embed in every
     # card / activity URI, parsed back out by downstream display code.
     "RUN_NAME_RE",

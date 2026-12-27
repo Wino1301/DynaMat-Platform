@@ -235,9 +235,10 @@ class BoundsQuantityValueWidget(MeasurementWidget):
             ``"bounds"``),
             ``quantity_kind`` (URI or None). ``unit`` / ``unit_symbol``
             are included only when the property has a unit combo
-            (omitted for truly dimensionless corridors, matching
-            :func:`rdf_core.create_bounds_quantity_value`'s optional
-            unit emit); ``role`` only when :meth:`role` is set.
+            (omitted for truly dimensionless corridors:
+            :func:`rdf_core.create_bounds_quantity_value` then writes
+            the property's storage unit, ``unit:UNITLESS``); ``role``
+            only when :meth:`role` is set.
         """
         data: dict[str, Any] = {
             "lower_bound": self.getLowerBound(),
@@ -262,7 +263,11 @@ class BoundsQuantityValueWidget(MeasurementWidget):
         data : dict
             Recognises ``lower_bound`` / ``upper_bound``, one of
             ``unit`` (full URI or ``unit:`` CURIE) / ``unit_symbol``,
-            and ``role`` (:meth:`setRole`; absent clears it).
+            and ``role`` (:meth:`setRole`; absent clears it).  A widget
+            with no unit choices takes its own :attr:`default_unit`
+            without a word (a stored dimensionless corridor states
+            ``unit:UNITLESS``, which a save writes back); any other
+            unit is dropped with the base class's warning.
 
         Raises
         ------
@@ -271,6 +276,9 @@ class BoundsQuantityValueWidget(MeasurementWidget):
             checked before either bound is written, so the widget is
             left untouched.
         """
+        if (not self.available_units and data.get("unit") and self.default_unit
+                and self._normalize_uri(data["unit"]) == self._normalize_uri(self.default_unit)):
+            data = {k: v for k, v in data.items() if k not in ("unit", "unit_symbol")}
         unit_index = self._resolve_data_unit(data)
         if "lower_bound" in data and data["lower_bound"] is not None:
             self.setLowerBound(float(data["lower_bound"]))

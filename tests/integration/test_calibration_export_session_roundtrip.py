@@ -58,6 +58,9 @@ Validates that:
   parse RDF.
 - :func:`finalize_calibration_export` copies the staged tree to
   the user-facing destination without losing files.
+- A reopened run whose assessment CSV predates its card re-saves the
+  card unchanged: the loader takes the card's quality values and
+  surface profile (and re-saving from the CSV alone would not).
 
 What this test proves end-to-end:
 A calibration run that finishes inside the wizard turns into the
@@ -479,6 +482,93 @@ class TestReExportInPlace:
         graph, _ = self._read(staged)
         assert set(graph.objects(None, URIRef(DYN_NS + "hasCreatedBy"))) == {
             URIRef(DYN_NS + "User_Other")}
+
+
+# ============================================================================
+# A re-save keeps the card's quality values
+# ============================================================================
+
+class TestStaleAssessmentResave:
+    """A reopened run re-saves the quality values its card states.
+
+    A data pass can re-score a card without rewriting the assessment CSVs
+    beside it (the per-model surface re-score of 2026-08-14, data
+    ``ae08db537``).  Before the loader read the card's values, an in-place
+    re-save wrote the stale CSV's back on 34 SS316 PINN cards: surface
+    criteria lost on 14, the gate verdict changed on 16 ZA ones (4 of the
+    14 among them), criterion values changed on 8 other JC ones.
+    """
+
+    _SUMMARY = {
+        "RMSE_median": 12.5, "RMSE_iqr": 2.1, "CCC_median": 0.97,
+        "surface_f_temp_ratio": 0.98, "surface_delta_swing_mpa": 3.2,
+        "surface_gate_passed": 1.0,
+    }
+
+    @pytest.fixture
+    def exported(self, ontology_manager, state, destination, pin_code):
+        """A finished run whose ``material_summary.csv`` predates its card."""
+        from dynamat.models.calibration.pinn.assessment.surface_gate import (
+            JC_SURFACE_PROFILE,
+        )
+
+        pin_code(None)
+        state.assessment = {"summary": dict(
+            self._SUMMARY, surface_profile=JC_SURFACE_PROFILE.name,
+            surface_profile_version=JC_SURFACE_PROFILE.version)}
+        # The assessor wrote both CSVs before the export, as in a real run.
+        staged = state.output_dir / "assessment"
+        staged.mkdir()
+        (staged / "per_test_metrics.csv").write_text("test_id,RMSE\n")
+        (staged / "material_summary.csv").write_text("RMSE_median\n12.5\n")
+        prepare_calibration_artefacts(
+            state, ontology_manager, destination=destination,
+            is_active=True, created_by="dyn:User_Owner",
+        )
+        finalize_calibration_export(state, destination, is_active=False)
+        # Then a data pass re-scored the card and left the summary CSV.
+        (destination / "assessment" / "material_summary.csv").write_text(
+            "RMSE_median,RMSE_iqr,CCC_median,surface_gate_passed,"
+            "surface_profile,surface_profile_version\n"
+            "14.0,2.1,0.97,0.0,JC,2026-08-11\n")
+        state.output_dir = destination
+        return destination
+
+    @staticmethod
+    def _reopened(folder):
+        """The assessment a reopened run holds, by the loader's own steps."""
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state._run_folder_loader import (
+            _quality_from_card, _read_run_card, _reconstruct_assessment,
+        )
+
+        return _quality_from_card(
+            _reconstruct_assessment(folder), *_read_run_card(folder), folder.name)
+
+    def test_the_card_comes_back_unchanged(self, ontology_manager, state, exported):
+        before, _ = TestReExportInPlace._read(exported)
+        state.assessment = self._reopened(exported)
+        prepare_calibration_artefacts(
+            state, ontology_manager, destination=exported,
+            created_by="dyn:User_Other",
+        )
+        after, modifiers = TestReExportInPlace._read(exported)
+        assert isomorphic(after, before)
+        assert modifiers == {"User_Other"}
+
+    def test_the_stale_csv_alone_would_change_it(self, ontology_manager, state, exported):
+        # The test has teeth: re-saving from the CSV is the bug.
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state._run_folder_loader import (
+            _reconstruct_assessment,
+        )
+
+        before, _ = TestReExportInPlace._read(exported)
+        state.assessment = _reconstruct_assessment(exported)
+        prepare_calibration_artefacts(
+            state, ontology_manager, destination=exported,
+            created_by="dyn:User_Other",
+        )
+        after, _ = TestReExportInPlace._read(exported)
+        assert not isomorphic(after, before)
 
 
 # ============================================================================
