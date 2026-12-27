@@ -23,6 +23,8 @@ Validates:
 - ``MeshStats`` round-trips: ``element_count`` and ``node_count`` agree
   with the lines counted from the on-disk file, ``element_type_uri``
   is the prefixed HexElement URI.
+- The bytes are the same on every platform (LF line ends, UTF-8 text),
+  so the mesh's SHA-256 does not depend on the machine that wrote it.
 """
 from __future__ import annotations
 
@@ -391,3 +393,32 @@ class TestBoundarySets:
         with tempfile.TemporaryDirectory() as td:
             path, _ = KFileExporter().export(vr, Path(td) / "m.k", **kwargs)
             return path.read_text()
+
+
+class TestSameBytesOnEveryPlatform:
+    """The file's bytes, so its SHA-256, do not depend on the writing machine.
+
+    The model writer and every simulation on the mesh record that checksum.
+    On Linux the line-end tests pass with or without the fix; on Windows a
+    text-mode ``open(path, "w")`` writes CRLF and they fail.  The encoding
+    test fails there too unless Python runs in UTF-8 mode.
+    """
+
+    def test_lines_end_in_lf(self, tmp_path: Path):
+        voxels = _FakeVoxelResult(_two_phase(), voxel_to_mm=(0.5, 0.5, 0.5))
+        path, _ = KFileExporter().export(voxels, tmp_path / "m.k")
+        data = path.read_bytes()
+        assert b"\r" not in data
+        assert data.startswith(b"*KEYWORD\n")
+        assert data.endswith(b"*END\n")
+
+    def test_empty_stub_is_lf(self, tmp_path: Path):
+        voxels = _FakeVoxelResult(np.zeros((2, 2, 2), dtype=np.uint8), voxel_to_mm=(0.1, 0.1, 0.1))
+        path, _ = KFileExporter().export(voxels, tmp_path / "empty.k")
+        assert path.read_bytes() == b"*KEYWORD\n*END\n"
+
+    def test_phase_name_is_utf8(self, tmp_path: Path):
+        name = "Ti\u20136Al4V"  # an en dash: one byte in cp1252, three in UTF-8
+        voxels = _FakeVoxelResult(_mono_phases(), voxel_to_mm=(0.5, 0.5, 0.5))
+        path, _ = KFileExporter().export(voxels, tmp_path / "u.k", phase_names=(name, "Phase2"))
+        assert f"$ {name} = Part 1\n".encode("utf-8") in path.read_bytes()
