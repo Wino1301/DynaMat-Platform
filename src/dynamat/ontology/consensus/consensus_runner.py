@@ -151,7 +151,7 @@ from ...config import config
 from .. import turtle_text
 from ..catalog import individual_output_path, locate_individual_file
 from ..provenance import HAS_APP_VERSION, MissingUserError, add_code_stamps, running_code
-from ..query.quantity_helpers import preferred_measurement
+from ..query.quantity_helpers import preferred_measurement, remove_bnode_tree
 from ..value_roles import DETERMINED, role_of_node
 from .aggregation import ConsensusResult, median_consensus
 from .measured_tests import MeasuredTestIndex
@@ -769,25 +769,17 @@ class ConsensusRunner:
         self._replace_consensus(g, individual_ref, property_ref, qv, replaces)
         g.serialize(target_file, format="turtle")
 
-    @classmethod
+    @staticmethod
     def _replace_consensus(
-        cls, g: Graph, individual_ref: URIRef, property_ref: URIRef,
+        g: Graph, individual_ref: URIRef, property_ref: URIRef,
         qv: _Block, replaces: _Replaces,
     ) -> None:
         """Drop the Consensus BNodes on the property *replaces* names from *g* and add one built from *qv*."""
         for qv_bnode in list(g.objects(individual_ref, property_ref)):
             if isinstance(qv_bnode, BNode) and _is_consensus(g, qv_bnode) and replaces.covers(g, qv_bnode):
-                cls._remove_bnode_tree(g, qv_bnode)
+                remove_bnode_tree(g, qv_bnode)
                 g.remove((individual_ref, property_ref, qv_bnode))
         g.add((individual_ref, property_ref, _add_block(g, qv)))
-
-    @staticmethod
-    def _remove_bnode_tree(g: Graph, bnode: BNode) -> None:
-        """Recursively remove all triples where *bnode* is the subject."""
-        for _, _, obj in list(g.triples((bnode, None, None))):
-            if isinstance(obj, BNode):
-                ConsensusRunner._remove_bnode_tree(g, obj)
-        g.remove((bnode, None, None))
 
 
 # ── The run ──────────────────────────────────────────────────────────────

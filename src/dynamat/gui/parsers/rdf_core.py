@@ -44,6 +44,8 @@ Related Modules
   :func:`augment_with_external_types`).
 - :mod:`dynamat.gui.parsers.individual_writer` — same consumers plus
   :func:`remove_bnode_tree` for append-mode edits.
+- :mod:`dynamat.ontology.query.quantity_helpers` — defines
+  :func:`remove_bnode_tree`, re-exported here for the writers.
 - :mod:`dynamat.ontology.core.namespace_manager` — supplies the
   :class:`NamespaceManager` passed through every helper for prefix
   resolution.
@@ -91,6 +93,9 @@ from rdflib.plugins.serializers.turtle import TurtleSerializer
 
 from ...ontology import turtle_text, value_roles
 from ...ontology.core.precision import round_significant
+# Re-exported: the writers call ``rdf_core.remove_bnode_tree``; it lives in
+# the ontology layer so the consensus runner shares it without importing gui.
+from ...ontology.query.quantity_helpers import remove_bnode_tree
 from ...ontology.types import QuantityValueDict
 
 if TYPE_CHECKING:
@@ -949,27 +954,6 @@ def rewrite_uri_fragments_in_ttl(
         new_graph.add((_rewrite(s), _rewrite(p), _rewrite(o)))
 
     new_graph.serialize(destination=str(ttl_path), format="turtle")
-
-
-def remove_bnode_tree(graph: Graph, bnode: BNode) -> None:
-    """
-    Remove *bnode* and any nested BNodes recursively from *graph*.
-
-    Used by update / delete flows to avoid orphaning nested blank-node
-    payloads (e.g. a ``qudt:QuantityValue`` whose ``qudt:unit`` points
-    at another BNode, or future bounds-inside-QV patterns).
-
-    Parameters
-    ----------
-    graph : rdflib.Graph
-        Graph to mutate in place.
-    bnode : rdflib.BNode
-        Subject BNode to strip.
-    """
-    for _, _, obj in list(graph.triples((bnode, None, None))):
-        if isinstance(obj, BNode):
-            remove_bnode_tree(graph, obj)
-    graph.remove((bnode, None, None))
 
 
 def _add_link_edits(

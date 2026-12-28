@@ -1,10 +1,10 @@
 """
-Graph readers for ``qudt:QuantityValue`` / bounds BNodes, plus tolerant scalar extractors.
+Graph readers for ``qudt:QuantityValue`` / bounds BNodes, their purge, plus tolerant scalar extractors.
 
 Role
 ----
-Two jobs, both in the ontology layer so no reader has to import
-``dynamat.gui``:
+Three jobs, all in the ontology layer so no reader (or ontology-layer
+writer) has to import ``dynamat.gui``:
 
 1. **The single BNode reader.**  :func:`extract_quantity_value_dict`
    reads a point ``qudt:QuantityValue`` BNode, :func:`extract_bounds_dict`
@@ -30,6 +30,11 @@ Two jobs, both in the ontology layer so no reader has to import
    :func:`extract_uncertainty_value` take whatever a read path returned
    (a measurement dict, a bare float, a numeric string, an rdflib
    literal, ``None``) and return a plain float or ``None``.
+3. **The one BNode purge.**  :func:`remove_bnode_tree` drops a blank
+   node and every blank node nested under it.  The record writers call
+   it as ``rdf_core.remove_bnode_tree`` (:mod:`dynamat.gui.parsers.rdf_core`
+   imports it from here); the consensus runner, which cannot import
+   ``dynamat.gui``, calls it directly.
 
 Ontology Terms
 --------------
@@ -63,7 +68,10 @@ Related Modules
   :mod:`dynamat.mechanical.shpb.io.ttl_loader` — the readers that
   delegate here.
 - :mod:`dynamat.gui.parsers.rdf_core` — writes the BNodes these
-  functions read back.
+  functions read back, and re-exports :func:`remove_bnode_tree` to the
+  writers.
+- :mod:`dynamat.ontology.consensus.consensus_runner` — replaces a
+  consensus value with :func:`remove_bnode_tree`.
 - :mod:`dynamat.ontology.value_roles` — the role vocabulary and the
   legacy-value fallback (:func:`~dynamat.ontology.value_roles.stored_role`).
 - :mod:`dynamat.mechanical.shpb.io.rdf_helpers` — legacy SHPB-side
@@ -328,6 +336,29 @@ def extract_uncertainty_value(value: Any) -> float | None:
 # ============================================================================
 # BNode readers
 # ============================================================================
+
+def remove_bnode_tree(graph: Graph, bnode: BNode) -> None:
+    """
+    Remove *bnode* and any nested BNodes recursively from *graph*.
+
+    Used by update / delete flows to avoid orphaning nested blank-node
+    payloads (e.g. a ``qudt:QuantityValue`` whose ``qudt:unit`` points
+    at another BNode, or a consensus value's ``prov:wasGeneratedBy``
+    run).  The edge from the parent to *bnode* is the caller's to
+    remove.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        Graph to mutate in place.
+    bnode : rdflib.BNode
+        Subject BNode to strip.
+    """
+    for _, _, obj in list(graph.triples((bnode, None, None))):
+        if isinstance(obj, BNode):
+            remove_bnode_tree(graph, obj)
+    graph.remove((bnode, None, None))
+
 
 def is_quantity_value_bnode(graph: Graph, node: Any) -> bool:
     """

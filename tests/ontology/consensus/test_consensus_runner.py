@@ -74,6 +74,7 @@ from dynamat.config import config
 from dynamat.ontology.consensus.aggregation import ConsensusResult
 from dynamat.ontology.consensus.consensus_runner import ConsensusRunner
 from dynamat.ontology.provenance import MissingUserError
+from dynamat.ontology.query.quantity_helpers import remove_bnode_tree
 
 
 # ============================================================================
@@ -1355,7 +1356,7 @@ class TestConsensusRun:
         _write_rise_time(runner, path)
         g = read_graph(path)
         value, = g.objects(SHAPER, DYN.hasRiseTime)
-        ConsensusRunner._remove_bnode_tree(g, g.value(value, PROV.wasGeneratedBy))
+        remove_bnode_tree(g, g.value(value, PROV.wasGeneratedBy))
         g.remove((value, PROV.wasGeneratedBy, None))
         for test in RESULT.test_uris:
             g.add((value, PROV.wasDerivedFrom, URIRef(test)))

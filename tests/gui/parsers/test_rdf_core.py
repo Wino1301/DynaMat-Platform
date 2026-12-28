@@ -680,6 +680,11 @@ class TestRemoveBnodeTree:
         assert len(list(graph.triples((target, None, None)))) == 0
         assert len(list(graph.triples((sibling, None, None)))) == 1
 
+    def test_is_the_ontology_layer_purge(self):
+        """One purge for the writers and the consensus runner (H20): rdf_core re-exports the ontology layer's."""
+        from dynamat.ontology.query.quantity_helpers import remove_bnode_tree
+        assert rdf_core.remove_bnode_tree is remove_bnode_tree
+
 
 # ── rewrite_uri_fragments_in_ttl ──
 
