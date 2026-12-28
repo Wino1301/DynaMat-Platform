@@ -7,7 +7,12 @@ and pin the QV BNode + bounds BNode decoders.
 
 Validates that:
 - ``scan_and_index`` walks the directory tree, indexes matching TTLs,
-  and returns the count.
+  and returns the count; a second directory adds to the index, a file
+  scanned again replaces its entry.
+- ``refresh`` re-parses only new or changed files (by
+  ``(st_mtime_ns, st_size)``), drops vanished ones, keeps a copy left
+  behind in another root, retries an unparseable file only when it
+  changes, and with ``force=True`` re-parses a rewrite that kept both.
 - ``find_all_instances`` returns indexed rows with the documented
   ``uri`` + ``file_path`` shape, both with and without ``display_properties``.
 - ``filter_instances`` dispatches per value type (URI / bool / int /
@@ -26,6 +31,7 @@ Validates that:
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from textwrap import dedent
 
@@ -207,19 +213,166 @@ class TestScanAndIndex:
         assert "last_scan" in entry
         assert entry["count"] == 1
 
-    def test_re_scan_replaces_previous_index(
+    def test_scan_of_second_directory_adds_to_index(
         self, query_builder, multi_specimen_dir, tmp_path,
     ):
-        """Re-scanning the same class with a different directory updates
-        the index (old entries should be cleared)."""
-        # First scan: 3 specimens
+        """Scanning a second directory adds its instances: the union the
+        manager builds over the open and restricted roots.  The return
+        value counts this scan; ``indexed_classes`` counts the index.
+
+        (Its docstring used to say the old entries are cleared; they never
+        were, and the export-control union depends on that.)"""
         query_builder.scan_and_index(multi_specimen_dir, SPECIMEN_CLASS)
         assert query_builder.indexed_classes[SPECIMEN_CLASS]["count"] == 3
-        # Second scan: 1 specimen in a different dir
         new_root = tmp_path / "specimens_new"
         write_basic_specimen(new_root / "SPN-NEW", "SPN-NEW", diameter=99.0)
         count = query_builder.scan_and_index(new_root, SPECIMEN_CLASS)
         assert count == 1
+        assert query_builder.indexed_classes[SPECIMEN_CLASS]["count"] == 4
+        assert len(query_builder.find_all_instances(SPECIMEN_CLASS)) == 4
+
+    def test_re_scan_of_edited_file_keeps_new_value_only(
+        self, query_builder, single_specimen_dir,
+    ):
+        """A file scanned again replaces its entry; before 2026-12-28 the
+        re-scan only added, so the edited record held both values."""
+        query_builder.scan_and_index(single_specimen_dir, SPECIMEN_CLASS)
+        write_basic_specimen(single_specimen_dir / "SPN-001", "SPN-001", diameter=12.5)
+        query_builder.scan_and_index(single_specimen_dir, SPECIMEN_CLASS)
+        assert _diameters(query_builder, "SPN-001") == [12.5]
+        assert len(query_builder.find_all_instances(SPECIMEN_CLASS)) == 1
+
+
+DIAMETER = "https://dynamat.utep.edu/ontology#hasOriginalDiameter"
+
+
+def _diameters(builder: InstanceQueryBuilder, specimen_id: str) -> list[float]:
+    """Every indexed diameter of *specimen_id*, sorted."""
+    subject = URIRef(f"https://dynamat.utep.edu/ontology#{specimen_id}")
+    return sorted(float(o) for o in builder.index_graph.objects(subject, URIRef(DIAMETER)))
+
+
+def _bump_mtime(path: Path) -> None:
+    """Move *path*'s mtime one second on, so a same-size rewrite shows."""
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
+
+
+# ============================================================================
+# refresh
+# ============================================================================
+
+class TestRefresh:
+    """``refresh`` follows the disk by file stamp, whoever wrote it (H22)."""
+
+    def test_unchanged_tree_parses_nothing(
+        self, query_builder, multi_specimen_dir, monkeypatch,
+    ):
+        query_builder.scan_and_index(multi_specimen_dir, SPECIMEN_CLASS)
+        parsed: list[Path] = []
+        original = query_builder._extract_index_metadata
+        monkeypatch.setattr(
+            query_builder, "_extract_index_metadata",
+            lambda f, c: parsed.append(f) or original(f, c),
+        )
+        assert query_builder.refresh([multi_specimen_dir], SPECIMEN_CLASS) is False
+        assert parsed == []
+
+    def test_new_file_is_indexed(self, query_builder, single_specimen_dir):
+        query_builder.scan_and_index(single_specimen_dir, SPECIMEN_CLASS)
+        write_basic_specimen(single_specimen_dir / "SPN-002", "SPN-002")
+        assert query_builder.refresh([single_specimen_dir], SPECIMEN_CLASS) is True
+        assert len(query_builder.find_all_instances(SPECIMEN_CLASS)) == 2
+        assert query_builder.indexed_classes[SPECIMEN_CLASS]["count"] == 2
+
+    def test_changed_file_keeps_new_value_only(
+        self, query_builder, single_specimen_dir,
+    ):
+        path = single_specimen_dir / "SPN-001" / "SPN-001_specimen.ttl"
+        query_builder.scan_and_index(single_specimen_dir, SPECIMEN_CLASS)
+        write_basic_specimen(path.parent, "SPN-001", diameter=55.0)
+        _bump_mtime(path)
+        assert query_builder.refresh([single_specimen_dir], SPECIMEN_CLASS) is True
+        assert _diameters(query_builder, "SPN-001") == [55.0]
+
+    def test_vanished_file_is_dropped(self, query_builder, multi_specimen_dir):
+        query_builder.scan_and_index(multi_specimen_dir, SPECIMEN_CLASS)
+        (multi_specimen_dir / "SPN-002" / "SPN-002_specimen.ttl").unlink()
+        assert query_builder.refresh([multi_specimen_dir], SPECIMEN_CLASS) is True
+        uris = {i["uri"] for i in query_builder.find_all_instances(SPECIMEN_CLASS)}
+        assert uris == {
+            "https://dynamat.utep.edu/ontology#SPN-001",
+            "https://dynamat.utep.edu/ontology#SPN-003",
+        }
+        assert query_builder.get_instance_file_path(
+            "https://dynamat.utep.edu/ontology#SPN-002") is None
+        assert query_builder.indexed_classes[SPECIMEN_CLASS]["count"] == 2
+
+    def test_moved_folder_points_at_new_path(self, query_builder, single_specimen_dir):
+        query_builder.scan_and_index(single_specimen_dir, SPECIMEN_CLASS)
+        (single_specimen_dir / "SPN-001").rename(single_specimen_dir / "SPN-001-moved")
+        query_builder.refresh([single_specimen_dir], SPECIMEN_CLASS)
+        path = query_builder.get_instance_file_path(
+            "https://dynamat.utep.edu/ontology#SPN-001")
+        assert path is not None and path.parent.name == "SPN-001-moved"
+        assert len(query_builder.find_all_instances(SPECIMEN_CLASS)) == 1
+
+    def test_copy_left_behind_stays_indexed(self, query_builder, tmp_path):
+        """Two roots holding one record: deleting one copy keeps the other."""
+        open_root, restricted_root = tmp_path / "open", tmp_path / "restricted"
+        write_basic_specimen(open_root / "SPN-001", "SPN-001", diameter=10.0)
+        write_basic_specimen(restricted_root / "SPN-001", "SPN-001", diameter=10.0)
+        for root in (open_root, restricted_root):
+            query_builder.scan_and_index(root, SPECIMEN_CLASS)
+        (open_root / "SPN-001" / "SPN-001_specimen.ttl").unlink()
+        query_builder.refresh([open_root, restricted_root], SPECIMEN_CLASS)
+        path = query_builder.get_instance_file_path(
+            "https://dynamat.utep.edu/ontology#SPN-001")
+        assert path is not None and "restricted" in path.parts
+        assert _diameters(query_builder, "SPN-001") == [10.0]
+
+    def test_unparseable_file_is_not_reparsed_until_it_changes(
+        self, query_builder, single_specimen_dir, monkeypatch,
+    ):
+        broken = single_specimen_dir / "SPN-BAD" / "SPN-BAD_specimen.ttl"
+        broken.parent.mkdir()
+        broken.write_text("this is not turtle")
+        query_builder.scan_and_index(single_specimen_dir, SPECIMEN_CLASS)
+        parsed: list[Path] = []
+        original = query_builder._extract_index_metadata
+        monkeypatch.setattr(
+            query_builder, "_extract_index_metadata",
+            lambda f, c: parsed.append(f) or original(f, c),
+        )
+        assert query_builder.refresh([single_specimen_dir], SPECIMEN_CLASS) is False
+        assert parsed == []
+        write_basic_specimen(broken.parent, "SPN-BAD")
+        query_builder.refresh([single_specimen_dir], SPECIMEN_CLASS)
+        assert parsed == [broken]
+        assert len(query_builder.find_all_instances(SPECIMEN_CLASS)) == 2
+
+    def test_force_reparses_a_rewrite_that_kept_size_and_mtime(
+        self, query_builder, single_specimen_dir,
+    ):
+        """The stamp's blind spot, and the cover the manager applies."""
+        path = single_specimen_dir / "SPN-001" / "SPN-001_specimen.ttl"
+        query_builder.scan_and_index(single_specimen_dir, SPECIMEN_CLASS)
+        st = path.stat()
+        write_basic_specimen(path.parent, "SPN-001", diameter=20.0)   # same length as 10.0
+        os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        assert path.stat().st_size == st.st_size
+        assert query_builder.refresh([single_specimen_dir], SPECIMEN_CLASS) is False
+        assert _diameters(query_builder, "SPN-001") == [10.0]
+        assert query_builder.refresh(
+            [single_specimen_dir], SPECIMEN_CLASS, force=True) is True
+        assert _diameters(query_builder, "SPN-001") == [20.0]
+
+    def test_directory_created_after_first_scan(self, query_builder, tmp_path):
+        root = tmp_path / "late"
+        assert query_builder.refresh([root], SPECIMEN_CLASS) is False
+        write_basic_specimen(root / "SPN-001", "SPN-001")
+        assert query_builder.refresh([root], SPECIMEN_CLASS) is True
+        assert len(query_builder.find_all_instances(SPECIMEN_CLASS)) == 1
 
 
 # ============================================================================

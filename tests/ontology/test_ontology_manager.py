@@ -21,9 +21,31 @@ Validates that:
   BNode (with or without ``qudt:unit``) to the ``'bounds'`` dict, a
   literal to a string, and an absent property to an absent key; several
   point values (Literature beside Consensus) to the preferred one's dict.
+- ``get_instance_index`` refreshes its builder on every read: a record
+  written or deleted with no bump (another process, a hub pull) shows
+  on the next read, and a bump forces a full re-index that leaves an
+  edited record with its new values only (H22).
 """
 
+from pathlib import Path
+
 import pytest
+from rdflib import URIRef
+
+
+def _write_specimen(root: Path, specimen_id: str, description: str = "") -> Path:
+    """Write a minimal specimen record in its own folder under *root*."""
+    folder = root / specimen_id
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{specimen_id}_specimen.ttl"
+    path.write_text(
+        "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+        f"dyn:{specimen_id.replace('-', '_')} a dyn:Specimen ;\n"
+        f'    dyn:hasSpecimenID "{specimen_id}" ;\n'
+        f'    dyn:hasDescription "{description}" .\n',
+        encoding="utf-8",
+    )
+    return path
 
 
 # ============================================================================
@@ -176,38 +198,82 @@ class TestInstanceIndexRegistry:
         )
         assert flat is not deep
 
-    def test_bump_triggers_rescan_on_next_get(
+    def test_bump_forces_full_reindex_on_next_get(
         self, ontology_manager, tmp_path, monkeypatch,
     ):
-        """Stale snapshot → builder.scan_and_index runs again before return."""
+        """Every read refreshes by stamp; a bump makes the next one forced.
+
+        Was a spy on ``scan_and_index`` (the pre-H22 mechanism: a bump
+        re-scanned, nothing else did); the contract it pinned, that a
+        platform writer's bump re-reads every file, is kept.
+        """
         builder = ontology_manager.get_instance_index(
             tmp_path, "https://dynamat.utep.edu/ontology#Specimen",
             "*_specimen.ttl",
         )
 
-        scan_calls: list = []
-        original = builder.scan_and_index
+        forced: list = []
+        original = builder.refresh
 
-        def _spy(directory, class_uri, file_pattern="*.ttl", recursive=False):
-            scan_calls.append((directory, class_uri, file_pattern, recursive))
-            return original(directory, class_uri, file_pattern, recursive=recursive)
+        def _spy(directories, class_uri, file_pattern="*.ttl", recursive=False, *, force=False):
+            forced.append(force)
+            return original(directories, class_uri, file_pattern, recursive, force=force)
 
-        monkeypatch.setattr(builder, "scan_and_index", _spy)
+        monkeypatch.setattr(builder, "refresh", _spy)
 
-        # No bump → no rescan
         ontology_manager.get_instance_index(
             tmp_path, "https://dynamat.utep.edu/ontology#Specimen",
             "*_specimen.ttl",
         )
-        assert scan_calls == []
-
-        # Bump → rescan on next read
         ontology_manager.bump_disk_reload_count()
         ontology_manager.get_instance_index(
             tmp_path, "https://dynamat.utep.edu/ontology#Specimen",
             "*_specimen.ttl",
         )
-        assert len(scan_calls) == 1
+        ontology_manager.get_instance_index(
+            tmp_path, "https://dynamat.utep.edu/ontology#Specimen",
+            "*_specimen.ttl",
+        )
+        assert forced == [False, True, False]
+
+    def test_file_written_without_bump_is_seen(self, ontology_manager, tmp_path):
+        """H22: a record written by another process (a ``dynamat`` CLI, a
+        hub pull) bumps nothing in this one, and the next read sees it."""
+        specimen = "https://dynamat.utep.edu/ontology#Specimen"
+        _write_specimen(tmp_path, "DYNML-H22-0001")
+        builder = ontology_manager.get_instance_index(tmp_path, specimen, "*_specimen.ttl")
+        assert len(builder.find_all_instances(specimen)) == 1
+
+        _write_specimen(tmp_path, "DYNML-H22-0002")
+        again = ontology_manager.get_instance_index(tmp_path, specimen, "*_specimen.ttl")
+        assert again is builder
+        assert len(builder.find_all_instances(specimen)) == 2
+
+    def test_file_deleted_without_bump_is_dropped(self, ontology_manager, tmp_path):
+        specimen = "https://dynamat.utep.edu/ontology#Specimen"
+        _write_specimen(tmp_path, "DYNML-H22-0001")
+        doomed = _write_specimen(tmp_path, "DYNML-H22-0002")
+        builder = ontology_manager.get_instance_index(tmp_path, specimen, "*_specimen.ttl")
+        assert len(builder.find_all_instances(specimen)) == 2
+
+        doomed.unlink()
+        ontology_manager.get_instance_index(tmp_path, specimen, "*_specimen.ttl")
+        uris = [i["uri"] for i in builder.find_all_instances(specimen)]
+        assert uris == ["https://dynamat.utep.edu/ontology#DYNML_H22_0001"]
+
+    def test_bump_reindex_drops_old_values(self, ontology_manager, tmp_path):
+        """Before H22 a bump re-scanned by adding, so an edited record held
+        its old and new values side by side."""
+        specimen = "https://dynamat.utep.edu/ontology#Specimen"
+        path = _write_specimen(tmp_path, "DYNML-H22-0001", description="first")
+        builder = ontology_manager.get_instance_index(tmp_path, specimen, "*_specimen.ttl")
+        _write_specimen(tmp_path, "DYNML-H22-0001", description="second")
+        ontology_manager.bump_disk_reload_count()
+        ontology_manager.get_instance_index(tmp_path, specimen, "*_specimen.ttl")
+        subject = URIRef("https://dynamat.utep.edu/ontology#DYNML_H22_0001")
+        described = URIRef("https://dynamat.utep.edu/ontology#hasDescription")
+        assert [str(o) for o in builder.index_graph.objects(subject, described)] == ["second"]
+        assert path.exists()
 
     def test_missing_directory_returns_empty_builder(
         self, ontology_manager, tmp_path,
@@ -434,23 +500,23 @@ class TestPrefetchInstanceIndex:
             "entry was stamped as current despite a write during the scan"
         )
 
-        # And the staleness is acted on: the next read re-scans.
+        # And the staleness is acted on: the next read re-indexes everything.
         monkeypatch.undo()
-        rescans: list = []
+        forced: list = []
         builder = ontology_manager._instance_indices[key][0]
-        original_scan = builder.scan_and_index
+        original_refresh = builder.refresh
 
-        def _spy(directory, class_uri, file_pattern="*.ttl", recursive=False):
-            rescans.append(class_uri)
-            return original_scan(
-                directory, class_uri, file_pattern, recursive=recursive,
+        def _spy(directories, class_uri, file_pattern="*.ttl", recursive=False, *, force=False):
+            forced.append(force)
+            return original_refresh(
+                directories, class_uri, file_pattern, recursive, force=force,
             )
 
-        monkeypatch.setattr(builder, "scan_and_index", _spy)
+        monkeypatch.setattr(builder, "refresh", _spy)
         ontology_manager.get_instance_index(
             tmp_path, SPECIMEN_URI, "*_specimen.ttl",
         )
-        assert rescans, "stale entry was not re-scanned on the next read"
+        assert forced == [True], "stale entry was not re-indexed on the next read"
 
 
 # ============================================================================

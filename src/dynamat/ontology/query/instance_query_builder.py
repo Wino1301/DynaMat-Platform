@@ -14,6 +14,13 @@ this module deliberately bypasses :class:`SPARQLExecutor` because the
 index is a distinct graph from the ontology graph executed against
 elsewhere.
 
+The builder remembers, per indexed file, its ``(st_mtime_ns,
+st_size)`` stamp and the instance it gave.
+:meth:`InstanceQueryBuilder.refresh` re-stats the directories and
+re-parses only files that are new or changed, and drops the instances
+of files that vanished, so the index follows the disk whoever wrote it
+(the GUI, a ``dynamat`` CLI in another process, a data-repo pull).
+
 Ontology Terms
 --------------
 - ``dyn:Specimen``, ``dyn:MechanicalTest`` and other classes whose
@@ -61,11 +68,17 @@ Related Modules
 - :mod:`dynamat.ontology.query.binding_helpers` — clause + binding
   builders consumed by every query method.
 - :mod:`dynamat.ontology.manager` — primary owner of this builder.
+- :mod:`dynamat.ontology.query.reference_index` — the other disk-backed
+  index, refreshed by the same stamp rule.
 """
 
 from __future__ import annotations
 
 import logging
+import threading
+import time
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
@@ -87,6 +100,14 @@ if TYPE_CHECKING:
     from ..manager import OntologyManager
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _IndexedFile:
+    """Stamp of one TTL file and the instance it gave (``None``: none)."""
+
+    stamp: tuple[int, int]
+    subject: URIRef | None
 
 
 class InstanceQueryBuilder:
@@ -126,6 +147,30 @@ class InstanceQueryBuilder:
         Predicate URI for the synthetic ``dyn:hasLastIndexed`` triple.
     indexed_classes : dict
         Class URI → ``{'dir', 'pattern', 'count', 'last_scan'}``.
+        ``count`` is the number of instances of the class in the index,
+        over every directory scanned into it; ``dir`` is the last one.
+
+    Notes
+    -----
+    **Re-indexing replaces.**  Each indexed file's instance is recorded
+    with the file, so indexing the file again (:meth:`scan_and_index`
+    on the same directory, or :meth:`refresh` after a change) first
+    removes what the file gave before.  An edited record therefore
+    shows its new values only, and a deleted one disappears on the next
+    :meth:`refresh`.  When two files give the same instance (two copies
+    of one record), the copy left behind is indexed again.
+
+    **Refresh rule.**  As in :class:`~dynamat.ontology.query.reference_index.ReferenceIndex`:
+    a file is re-parsed when its ``(st_mtime_ns, st_size)`` stamp
+    differs from the recorded one.  The blind spot is a rewrite that
+    keeps both; :meth:`OntologyManager.get_instance_index` covers it for
+    the platform's own writers by forcing a re-parse when
+    ``disk_reload_count`` has moved.  A file that has no instance of the
+    class, or does not parse, is recorded with its stamp and no instance,
+    so it is not parsed again until it changes.
+
+    **Thread safety.**  :meth:`scan_and_index` and :meth:`refresh` run
+    under one lock; queries do not take it.
 
     Examples
     --------
@@ -169,6 +214,11 @@ class InstanceQueryBuilder:
         # Index metadata
         self.indexed_classes: dict[str, dict[str, Any]] = {}
 
+        # Class URI -> {file: stamp + instance it gave}; what refresh
+        # compares the disk against and what re-indexing removes first.
+        self._files: dict[str, dict[Path, _IndexedFile]] = {}
+        self._lock = threading.Lock()
+
         self.logger.info("InstanceQueryBuilder initialized")
 
     # ============================================================================
@@ -210,8 +260,17 @@ class InstanceQueryBuilder:
         Returns
         -------
         int
-            Number of instances successfully indexed.  Returns ``0``
+            Number of instances indexed by this scan.  Returns ``0``
             if *entity_dir* does not exist or on top-level error.
+
+        Notes
+        -----
+        Additive across directories: scanning a second directory adds
+        its instances to the ones already indexed (the export-control
+        read-union of :meth:`OntologyManager.get_instance_index`).  A
+        file indexed before is replaced, not added twice.  Files that
+        vanished since an earlier scan are dropped only by
+        :meth:`refresh`.
         """
         try:
             self.logger.info(f"Scanning {entity_dir} for {class_uri} instances with pattern {file_pattern}")
@@ -220,44 +279,15 @@ class InstanceQueryBuilder:
                 self.logger.warning(f"Directory does not exist: {entity_dir}")
                 return 0
 
-            indexed_count = 0
-            class_uri_ref = URIRef(class_uri)
-
-            def _try_index(ttl_file: Path) -> None:
-                nonlocal indexed_count
-                try:
-                    metadata = self._extract_index_metadata(ttl_file, class_uri_ref)
-                    if metadata:
-                        self._add_to_index(metadata, ttl_file, class_uri_ref)
-                        indexed_count += 1
-                        self.logger.debug(f"Indexed: {ttl_file.name}")
-                except Exception as e:
-                    self.logger.error(f"Failed to index {ttl_file}: {e}")
-
-            if recursive:
-                # Full-tree walk — needed for nested bundle layouts like
-                # batches/{BatchID}/{BatchID}_ModelGen_{NNN}/*.ttl.  Kept analyses
-                # are left out: a copied test record is not a second test.
-                for ttl_file in record_files(entity_dir, file_pattern):
-                    _try_index(ttl_file)
-            else:
-                # Accept both layouts:
-                #   * flat — TTLs directly under entity_dir (e.g. lattice_designs/)
-                #   * one-level nested — one folder per entity (e.g. specimens/{ID}/{ID}_specimen.ttl)
-                for entry in entity_dir.iterdir():
-                    if entry.is_file() and entry.match(file_pattern):
-                        _try_index(entry)
-                    elif entry.is_dir():
-                        for ttl_file in entry.glob(file_pattern):
-                            _try_index(ttl_file)
-
-            # Store index metadata
-            self.indexed_classes[class_uri] = {
-                'dir': entity_dir,
-                'pattern': file_pattern,
-                'count': indexed_count,
-                'last_scan': datetime.now(),
-            }
+            with self._lock:
+                stamped = self._stamped_files(entity_dir, file_pattern, recursive)
+                known = self._files.get(class_uri, {})
+                self._forget(class_uri, [p for p in stamped if p in known])
+                indexed_count = sum(
+                    self._index_file(path, class_uri, stamp)
+                    for path, stamp in stamped.items()
+                )
+                self._note_scan(class_uri, entity_dir, file_pattern)
 
             self.logger.info(f"Indexed {indexed_count} instances of {class_uri}")
             return indexed_count
@@ -265,6 +295,164 @@ class InstanceQueryBuilder:
         except Exception as e:
             self.logger.error(f"Failed to scan and index {entity_dir}: {e}")
             return 0
+
+    def refresh(
+        self,
+        directories: Sequence[Path],
+        class_uri: str,
+        file_pattern: str = "*.ttl",
+        recursive: bool = False,
+        *,
+        force: bool = False,
+    ) -> bool:
+        """
+        Bring the index of *class_uri* in line with the files on disk.
+
+        Stats every file :meth:`scan_and_index` would read under
+        *directories*, re-indexes those that are new or whose
+        ``(st_mtime_ns, st_size)`` changed, and drops the instances of
+        files that vanished.
+
+        Parameters
+        ----------
+        directories : sequence of pathlib.Path
+            Every directory indexed for the class: a tracked file found
+            under none of them counts as vanished.  Missing directories
+            are tolerated.
+        class_uri : str
+            Full URI of the indexed class.
+        file_pattern : str, optional
+            Glob pattern for TTL files.  Defaults to ``"*.ttl"``.
+        recursive : bool, optional
+            Walk as :meth:`scan_and_index` does.  Defaults to ``False``.
+        force : bool, optional
+            Re-index every file found, changed or not: the cover for a
+            rewrite that kept size and mtime.  Defaults to ``False``.
+
+        Returns
+        -------
+        bool
+            ``True`` when the index changed (a file was re-indexed or
+            dropped).
+        """
+        start = time.perf_counter()
+        with self._lock:
+            current: dict[Path, tuple[int, int]] = {}
+            for directory in directories:
+                if directory.exists():
+                    current.update(self._stamped_files(directory, file_pattern, recursive))
+            known = self._files.get(class_uri, {})
+            stale = [p for p, record in known.items()
+                     if force or current.get(p) != record.stamp]
+            new = [p for p in current if p not in known]
+            if not stale and not new:
+                changed = False
+            else:
+                self._forget(class_uri, stale)
+                for path in [p for p in stale if p in current] + new:
+                    self._index_file(path, class_uri, current[path])
+                info = self.indexed_classes.get(class_uri)
+                last_dir = info['dir'] if info else directories[-1]
+                self._note_scan(class_uri, last_dir, file_pattern)
+                changed = True
+        dropped = sum(1 for p in stale if p not in current)
+        self.logger.debug(
+            f"Instance index refresh ({class_uri}): {len(current)} seen, "
+            f"{len(stale) - dropped + len(new)} parsed, {dropped} dropped "
+            f"in {time.perf_counter() - start:.3f}s"
+        )
+        return changed
+
+    def _candidate_files(
+        self, entity_dir: Path, file_pattern: str, recursive: bool,
+    ) -> Iterator[Path]:
+        """Yield the files :meth:`scan_and_index` reads under *entity_dir*."""
+        if recursive:
+            # Full-tree walk — needed for nested bundle layouts like
+            # batches/{BatchID}/{BatchID}_ModelGen_{NNN}/*.ttl.  Kept analyses
+            # are left out: a copied test record is not a second test.
+            yield from record_files(entity_dir, file_pattern)
+            return
+        # Accept both layouts:
+        #   * flat — TTLs directly under entity_dir (e.g. lattice_designs/)
+        #   * one-level nested — one folder per entity (e.g. specimens/{ID}/{ID}_specimen.ttl)
+        for entry in entity_dir.iterdir():
+            if entry.is_file() and entry.match(file_pattern):
+                yield entry
+            elif entry.is_dir():
+                yield from entry.glob(file_pattern)
+
+    def _stamped_files(
+        self, entity_dir: Path, file_pattern: str, recursive: bool,
+    ) -> dict[Path, tuple[int, int]]:
+        """Map each candidate file to its ``(st_mtime_ns, st_size)`` stamp.
+
+        The stamp is taken before the file is parsed, so a write that
+        lands during the parse shows as a change on the next refresh.
+        """
+        stamped: dict[Path, tuple[int, int]] = {}
+        for path in self._candidate_files(entity_dir, file_pattern, recursive):
+            try:
+                st = path.stat()
+            except OSError as e:
+                # Vanished between listing and stat: refresh drops it.
+                self.logger.debug(f"Cannot stat {path}: {e}")
+                continue
+            stamped[path] = (st.st_mtime_ns, st.st_size)
+        return stamped
+
+    def _index_file(self, ttl_file: Path, class_uri: str, stamp: tuple[int, int]) -> bool:
+        """Index *ttl_file* and record it; ``True`` when it gave an instance."""
+        class_uri_ref = URIRef(class_uri)
+        subject = None
+        try:
+            metadata = self._extract_index_metadata(ttl_file, class_uri_ref)
+            if metadata:
+                self._add_to_index(metadata, ttl_file, class_uri_ref)
+                subject = metadata['uri']
+                self.logger.debug(f"Indexed: {ttl_file.name}")
+        except Exception as e:
+            self.logger.error(f"Failed to index {ttl_file}: {e}")
+        self._files.setdefault(class_uri, {})[ttl_file] = _IndexedFile(stamp, subject)
+        return subject is not None
+
+    def _forget(self, class_uri: str, paths: Sequence[Path]) -> None:
+        """Remove what *paths* gave to the index of *class_uri*.
+
+        Every index triple has the instance as its subject, so removing
+        ``(instance, *, *)`` removes the file's entry.  A file left
+        behind that gave the same instance (under any class) is indexed
+        again from its recorded stamp.
+        """
+        records = self._files.get(class_uri, {})
+        affected: set[URIRef] = set()
+        for path in paths:
+            record = records.pop(path, None)
+            if record is not None and record.subject is not None:
+                affected.add(record.subject)
+        if not affected:
+            return
+        for subject in affected:
+            self.index_graph.remove((subject, None, None))
+        survivors = [
+            (cls, path, record.stamp)
+            for cls, recs in self._files.items()
+            for path, record in recs.items()
+            if record.subject in affected
+        ]
+        for cls, path, stamp in survivors:
+            self._index_file(path, cls, stamp)
+
+    def _note_scan(self, class_uri: str, entity_dir: Path, file_pattern: str) -> None:
+        """Record the scan in :attr:`indexed_classes`."""
+        subjects = {r.subject for r in self._files.get(class_uri, {}).values()
+                    if r.subject is not None}
+        self.indexed_classes[class_uri] = {
+            'dir': entity_dir,
+            'pattern': file_pattern,
+            'count': len(subjects),
+            'last_scan': datetime.now(),
+        }
 
     def _extract_index_metadata(self, ttl_file: Path, class_uri: URIRef) -> dict[str, Any] | None:
         """Parse *ttl_file* and return a flat metadata dict, or ``None`` on invalid file."""
