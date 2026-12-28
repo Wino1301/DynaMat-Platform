@@ -82,6 +82,7 @@ if TYPE_CHECKING:
     from dynamat.lattice_generation.monolithic.config import MonolithicConfig
     from dynamat.ontology import OntologyManager
 
+from ...file_moves import move_when_free
 from ...ontology.payload_checksum import digest_file, write_checksum
 from ...ontology.provenance import code_stamps, running_code
 from . import rdf_core
@@ -678,7 +679,7 @@ def _land_staged_artifacts(
         shutil.rmtree(activity_dir)
     activity_dir.mkdir(parents=True, exist_ok=True)
     for src, dst in moves:
-        shutil.move(str(src), str(dst))
+        move_when_free(src, dst)
 
 
 def _promote_fea_bundle(

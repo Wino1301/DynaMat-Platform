@@ -8,7 +8,8 @@ The umbrella Python package. For the platform vision, architecture, and module
 map, see the repository-root `README.md` — this file documents
 only the package-level surface that lives directly under `src/dynamat/`:
 the central configuration (`config`), the git commit of the running code
-(`code_version`), the entry point (`__main__`), the
+(`code_version`), the rename / replace / move that waits for a file another
+program holds open (`file_moves`), the entry point (`__main__`), the
 launch-time code update (`updater`) and the command line (`cli`). Everything else is a subpackage with its own README (ontology,
 gui, mechanical, models, services, sync, analysis, lattice_generation, …). `Config` is
 the single source of truth for filesystem locations and runtime toggles that
@@ -30,7 +31,7 @@ The package `__init__.py` exports only:
 - `__version__` — the release number (`0.1.0`)
 
 The substantive package-level surface (imported directly from `dynamat.config`
-and invoked as `python -m dynamat`):
+and `dynamat.file_moves`, and invoked as `python -m dynamat`):
 
 `dynamat.config`:
 - `Config` — class-level config read without instantiation (paths, caches, toggles); `config` is a pre-built instance
@@ -43,6 +44,11 @@ and invoked as `python -m dynamat`):
 - `Config.sync_setting()` / `set_sync_enabled(...)` / `hub_remote_configured()` — machine-local hub-sync opt-in (off by default)
 - `Config.auto_update_setting()` / `set_auto_update(...)` — machine-local code-update choice (on by default)
 - `Config.ensure_directories()` — create the user-data tree on first launch
+
+`dynamat.file_moves` (every writer that renames, replaces or moves a file it wrote):
+- `rename_when_free(source, target)` — `Path.rename`; never replaces an existing target on Windows, and gives up at once when the target appears during a wait
+- `replace_when_free(source, target)` — `os.replace`, the atomic swap of a temporary sibling into place
+- `move_when_free(source, target)` — `shutil.move`, also to another drive
 
 CLI (`python -m dynamat`):
 - launch the GUI (default), `--nogui`, `--debug`
@@ -75,7 +81,7 @@ python -m dynamat --validate                       # SHACL-validate the whole da
 ## Dependencies
 
 - **Upstream**: `platformdirs` (OS-appropriate user-data location); the standard library.
-- **Downstream**: effectively every subpackage reads `Config` for paths/toggles. `cli` imports `dynamat.gui.app` (GUI bootstrap) and the ontology validator lazily so the non-GUI commands don't require PyQt6.
+- **Downstream**: effectively every subpackage reads `Config` for paths/toggles; every writer that renames, replaces or moves a file goes through `file_moves`. `cli` imports `dynamat.gui.app` (GUI bootstrap) and the ontology validator lazily so the non-GUI commands don't require PyQt6.
 
 ## Notes / Gotchas
 
@@ -88,6 +94,7 @@ python -m dynamat --validate                       # SHACL-validate the whole da
 - **Pushing to `main` publishes to every user.** A GUI launch from a clone on `main` fast-forwards to `origin/main` before the app is imported (`updater.update_checkout`). Never force-push `main`: every clone would count as diverged and stop updating.
 - **The updater only fast-forwards.** Local commits, edits to incoming files, another branch, a package the environment lacks (requirements newly added to `pyproject.toml`), or another running session leave the checkout as it was; the reason is shown in the status bar, plus a message box when the user has to act. Side commands (`specimen`, `shpb`, `--info`, ...) never update.
 - **`__main__` and `updater` import nothing else of the platform at module level.** That lets the next launch repair an update that broke the app. The launch that installs an update runs the old `__main__` against the new `dynamat.cli.main` and `dynamat.updater.launch_notice`, so keep those two names.
+- **A save waits up to 5 s for a file another program has open.** Windows refuses a rename, replace or move while a virus scanner, a backup, an editor, git or a viewer has the file (or a file in the folder) open, usually for a fraction of a second. `file_moves` tries again every 0.1 s for up to 5 s (`_PATIENCE` / `_PAUSE`), then raises the refusal as it came, so each caller handles it as before. Only `PermissionError` is retried. A rename, and a folder move, give up at once when the target exists after a refusal. Measured on the kept analyses of 22 tests: 4 copies of 440 were lost without the wait, none with it. The module imports nothing else of the platform, so any subpackage can use it without a cycle.
 - **Sessions are marked by an OS lock** on `logs/session-<pid>.lock`, so the code is not replaced under a running campaign. Notebooks and scripts that import `dynamat` directly are not marked.
 
 ## See Also

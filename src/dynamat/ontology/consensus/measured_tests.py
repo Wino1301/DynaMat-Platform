@@ -77,6 +77,8 @@ from pathlib import Path
 from rdflib import Graph, Literal, Namespace
 from rdflib.namespace import RDF
 
+from dynamat.file_moves import replace_when_free
+
 from ..turtle_text import prefix_map
 
 logger = logging.getLogger(__name__)
@@ -376,7 +378,7 @@ class MeasuredTestIndex:
             fd, tmp = tempfile.mkstemp(dir=self._cache_file.parent, prefix=".consensus_tests.", suffix=".tmp")
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 json.dump({"version": _cache_version(self._predicates), "files": files}, handle)
-            os.replace(tmp, self._cache_file)
+            replace_when_free(tmp, self._cache_file)
             tmp = None
         except OSError as exc:  # the cache only saves time: never fail a consensus over it
             logger.debug(f"MeasuredTestIndex: cache {self._cache_file} not written: {exc}")

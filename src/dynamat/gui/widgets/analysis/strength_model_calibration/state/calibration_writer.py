@@ -97,6 +97,7 @@ from typing import TYPE_CHECKING, Any, Iterator
 from rdflib import BNode, Graph, URIRef
 from rdflib.namespace import PROV, RDFS
 
+from dynamat.file_moves import rename_when_free
 from dynamat.models.calibration.io.applicability import applicability_conditions
 from dynamat.models.calibration.io.quality_metrics import quality_measurements
 from dynamat.models.calibration.io.run_names import RUN_NAME_RE
@@ -1820,7 +1821,7 @@ def _prefix_top_level_files(destination: Path, run_name: str) -> None:
                 entry.name, target.name,
             )
             continue
-        entry.rename(target)
+        rename_when_free(entry, target)
 
 
 # ----------------------------------------------------------------------
