@@ -42,6 +42,10 @@ Fixed-format fields (``I8`` / ``F16``) are used so line lengths stay
 predictable on large meshes; the 8-digit ID limit caps usable grids
 at ~99.9 M nodes / elements.
 
+The file is UTF-8 with LF line ends on every platform, so its SHA-256
+does not depend on the machine that wrote it (see
+:class:`~dynamat.lattice_generation.io.kfile.KFileExporter`).
+
 For Lagrangian (per-voxel-as-solid-hex) workflows, see the sibling
 :class:`KFileExporter` (no AMMG, no INITIAL_VOLUME_FRACTION, void
 voxels skipped).
@@ -198,7 +202,7 @@ class AleKFileExporter:
         ).astype(np.int64)
 
         # --- write ---
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write("*KEYWORD\n")
             f.write(f"$ AleKFileExporter output\n")
             f.write(

@@ -32,6 +32,14 @@ quads are appended, with the fixed ID contract in
 assembler (:mod:`dynamat.mechanical.shpb.sim`) references those IDs from
 its ``*BOUNDARY_*`` / ``*DATABASE_*`` cards.
 
+The bytes do not depend on the machine that writes them: every line
+ends in LF and the text is UTF-8 on every platform.  The model writer
+records the file's SHA-256, and each simulation that reads the mesh
+records it again, so the same mesh must give the same checksum on
+Windows and on Linux.  A plain ``open(path, "w")`` wrote CRLF on
+Windows: the SS316 batch mesh written on 2026-08-07 (Windows) and its
+regeneration of 2026-08-28 (Linux) differed in every line end.
+
 For multi-material ALE/Eulerian workflows, see the sibling
 :class:`AleKFileExporter` (MMALE, ``ELFORM=11``).
 
@@ -239,7 +247,7 @@ class KFileExporter:
 
         if n_elems == 0:
             # Empty mesh — write a minimal stub and return zero stats.
-            with open(path, "w") as f:
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
                 f.write("*KEYWORD\n*END\n")
             logger.info("K-file exported (empty mesh) -> %s", path)
             return path, MeshStats(
@@ -299,7 +307,7 @@ class KFileExporter:
                 f"({_ID_LIMIT}); reduce mesh size or move to long-format export"
             )
 
-        with open(path, "w") as f:
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
             f.write("*KEYWORD\n")
             if n_phases == 2:
                 f.write(f"$ {phase_names[0]} = Part 1, {phase_names[1]} = Part 2\n")

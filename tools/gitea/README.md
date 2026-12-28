@@ -221,8 +221,10 @@ location. Mechanism: the `src/dynamat/config.py` module docstring,
 
 A fresh clone intentionally lacks `processed/` signal data, simulation decks
 (`*.k` outside a model-generation bundle), and other regenerable artifacts — see
-`data-repo/.gitignore.template`; a bundle's mesh (`<owner>_Model_NNN.k` / `.npz`)
-comes with it, through Git LFS. Test TTLs will reference processed files that
+`data-repo/.gitignore.template`; a bundle's mesh (`<owner>_Model_NNN.k`) comes
+with it, through Git LFS, but not its voxel grid (`<owner>_Model_NNN.npz`):
+only the model view's cross sections read it, and it can be regenerated from
+the design. Test TTLs will reference processed files that
 do not exist yet; regenerate them from `raw/` + TTL. The versions saved runs read
 (`specimens/<ID>/analyses/`) do come with the clone, through Git LFS: they cannot
 be rebuilt once a test is analysed again.
