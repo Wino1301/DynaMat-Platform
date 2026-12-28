@@ -666,7 +666,7 @@ class _CatalogSave:
             governed |= set(STAMP_PREDICATES)
         if self._bounds_card:
             governed |= set(_CHECKSUM_PREDICATES)
-        keep_props ={prop for prop, every in consensus.items() if every}
+        keep_props = {prop for prop, every in consensus.items() if every}
         for prop in self._linked_fields():
             if prop in supplied and not _same_links(supplied[prop], stored.get(prop)):
                 self.errors.append(
