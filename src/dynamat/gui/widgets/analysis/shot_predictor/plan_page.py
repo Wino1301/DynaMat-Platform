@@ -525,7 +525,8 @@ class PlanPage(QWidget):
         def plan(_worker) -> Shot:
             material, source = choice.resolve(self._om)
             setup = prepare_setup(
-                self._om, self._history, material=material, source=source, **inputs)
+                self._om, self._history, material=material, source=source,
+                ranges=choice.ranges, **inputs)
             return plan_shot(setup, start.target, value)
 
         self._runner.run("predict", "Predicting the shot ...", plan,

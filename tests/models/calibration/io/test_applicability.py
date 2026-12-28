@@ -170,7 +170,7 @@ def test_warnings_read_as_sentences():
         "The strain rate reaches 9000 /s on 12% of the loading window, above the card's "
         "range of 218.3-4744 /s.")
     assert str(RangeWarning("tstar", 6.4e-5, 0.08, 0.15)) == (
-        "The T* 0.15 is above the card's range of 6.4e-05-0.08.")
+        "T* 0.15 is above the card's range of 6.4e-05-0.08.")
     assert str(RangeWarning("strain_rate", 964.7, 4743.5, 600.0, "span")) == (
         "The tests' strain rate reaches 600 /s, below the 964.7-4744 /s the bounds card "
         "was derived over.")

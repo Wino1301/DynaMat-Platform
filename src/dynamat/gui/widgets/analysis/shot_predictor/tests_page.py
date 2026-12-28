@@ -270,7 +270,8 @@ class TestsPage(QWidget):
                     return
                 try:
                     result = compare_test(
-                        self._om, self._history, test, material, source, methods)
+                        self._om, self._history, test, material, source, methods,
+                        ranges=choice.ranges)
                 except ValueError as exc:
                     result = describe_error(self._om, exc)
                 worker.progress.emit((choice, done, len(tests), test, result))
@@ -309,7 +310,8 @@ class TestsPage(QWidget):
                  for _, key, digits, factor in _MEASURED_COLUMNS]
         items += [number_item(None if pd.isna(values[key]) else values[key], 1, sign=True)
                   for _, key in _ERROR_COLUMNS]
-        notes = [f"{_METHOD_TEXT[m].label}: {why}" for m, why in result.skipped.items()]
+        notes = list(result.warnings)
+        notes += [f"{_METHOD_TEXT[m].label}: {why}" for m, why in result.skipped.items()]
         if result.shot is not None:
             notes += result.shot.warnings
         items.append(QTableWidgetItem(" ".join(notes)))

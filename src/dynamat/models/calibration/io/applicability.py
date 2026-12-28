@@ -78,13 +78,15 @@ _SHARE_THRESHOLD = 0.05
 
 Quantity = Literal["strain", "strain_rate", "tstar"]
 
-#: Quantity -> the property of its range, its name in a sentence, its unit
-#: in a sentence, and whether it is measured in log10.
+#: Quantity -> the property of its range, its name in a list, its unit in
+#: a sentence, and whether it is measured in log10.
 _QUANTITIES: dict[str, tuple[str, str, str, bool]] = {
     "strain": ("hasApplicableStrainRange", "strain", "", False),
     "strain_rate": ("hasApplicableStrainRateRange", "strain rate", " /s", True),
     "tstar": ("hasApplicableTstarRange", "T*", "", False),
 }
+#: Quantity -> its name as the subject of a sentence.
+_SUBJECTS: dict[str, str] = {"strain": "the strain", "strain_rate": "the strain rate", "tstar": "T*"}
 
 
 class ApplicabilityCondition(TypedDict):
@@ -201,15 +203,18 @@ class RangeWarning:
 
     def __str__(self) -> str:
         _prop, label, unit, _log = _QUANTITIES[self.quantity]
+        subject = _SUBJECTS[self.quantity]
         side = "above" if self.value > self.upper else "below"
         span = f"{self.lower:.4g}-{self.upper:.4g}{unit}"
         if self.kind == "span":
             return (f"The tests' {label} reaches {self.value:.4g}{unit}, {side} the "
                     f"{span} the bounds card was derived over.")
         if self.kind == "history":
-            return (f"The {label} reaches {self.value:.4g}{unit} on {self.share:.0%} of "
+            text = (f"{subject} reaches {self.value:.4g}{unit} on {self.share:.0%} of "
                     f"the loading window, {side} the card's range of {span}.")
-        return f"The {label} {self.value:.4g}{unit} is {side} the card's range of {span}."
+        else:
+            text = f"{subject} {self.value:.4g}{unit} is {side} the card's range of {span}."
+        return text[0].upper() + text[1:]
 
 
 def _edges(quantity: str, lower: float, upper: float) -> tuple[float, float]:

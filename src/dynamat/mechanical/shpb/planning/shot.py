@@ -30,6 +30,14 @@ Three stresses are kept apart:
   the specimen's original area, what the pulse could apply to it;
 - **specimen stress** — the predicted flow stress, in :attr:`Shot.response`.
 
+**A card is asked only what it was trained on** (2026-12-27).  When the
+flow stress is a calibration run's (its card, or the network behind it),
+:attr:`ShotSetup.ranges` holds the ranges the card applies over, and a
+plan whose predicted strain, strain rate or T* leaves them over the
+loading window says so among its warnings (:func:`history_warnings`).  The
+window is the one the calibration loader trains on; the tolerance is the
+one of :mod:`dynamat.models.calibration.io.applicability`.
+
 Ontology Terms
 --------------
 None.  :mod:`.catalog` reads the inputs.
@@ -52,6 +60,9 @@ from scipy.optimize import brentq
 
 from dynamat.models.calibration.pinn.forward.inputs import (
     BarConfig, MaterialProperties, SpecimenGeometry, StrikerPulse,
+)
+from dynamat.models.calibration.io.applicability import (
+    ApplicabilityRanges, check_history,
 )
 from dynamat.models.calibration.pinn.forward.solver import (
     SHPBPredictionResult, shpb_predict,
@@ -87,6 +98,51 @@ def mean_flow_rate(strain_rate: np.ndarray) -> float:
     return float(strain_rate[flowing(strain_rate)].mean())
 
 
+def history_warnings(
+    ranges: ApplicabilityRanges | None,
+    time: np.ndarray,
+    stress: np.ndarray,
+    strain: np.ndarray,
+    strain_rate: np.ndarray,
+    tstar: np.ndarray | None,
+) -> tuple[str, ...]:
+    """Where a specimen history leaves a card's ranges, as sentences for the user.
+
+    Checked over the loading window the calibration loader would train on
+    (:meth:`~dynamat.ontology.query.calibration_experiment_loader.CalibrationExperimentLoader.loading_window_mask`)
+    while the specimen flows (:func:`flowing`), with the tolerance of
+    :func:`~dynamat.models.calibration.io.applicability.check_history`.
+    The loader's window starts at ``t = 0``, which for a planned pulse is
+    the foot of its rise; a recorded test's starts later, where its
+    operator set ``t = 0`` and, on most cards, where the specimen reaches
+    equilibrium.  Without the flowing mask every planned shot warned of
+    the rates it passes on the way up (a 25 m/s SS316 shot at a mean
+    1600 /s: 3 /s on 7 % of the window).
+
+    Parameters
+    ----------
+    ranges : ApplicabilityRanges or None
+        The card's ranges; ``None`` or empty checks nothing.
+    time : numpy.ndarray
+        Seconds.
+    stress : numpy.ndarray
+        Specimen stress, any unit (it only places the window).
+    strain, strain_rate : numpy.ndarray
+        True strain and true strain rate, 1/s.
+    tstar : numpy.ndarray or None
+        T*; ``None`` leaves it unchecked.
+    """
+    if not ranges:
+        return ()
+    from dynamat.ontology.query.calibration_experiment_loader import (
+        CalibrationExperimentLoader,
+    )
+    window = CalibrationExperimentLoader.loading_window_mask(stress, time)
+    window &= flowing(np.abs(np.asarray(strain_rate, dtype=np.float64)))
+    return tuple(str(w) for w in check_history(
+        ranges, strain=strain, strain_rate=strain_rate, tstar=tstar, window=window))
+
+
 @dataclass(frozen=True)
 class ShotSetup:
     """Everything about a shot except how hard it is fired.
@@ -113,6 +169,10 @@ class ShotSetup:
     pulse_share : float
         Share of the striker's pulse that enters the bar, from
         :func:`~dynamat.mechanical.shpb.core.incident_pulse.trap_share`.
+    ranges : ApplicabilityRanges or None
+        The ranges the card behind *source* applies over
+        (:attr:`CalibrationRunSummary.applicability`); ``None`` for a
+        source without a card, which checks nothing.
     """
 
     bar: BarConfig
@@ -124,6 +184,7 @@ class ShotSetup:
     launch: LaunchCurve | None = None
     bar_yield: float | None = None
     pulse_share: float = 1.0
+    ranges: ApplicabilityRanges | None = None
 
     @property
     def impedance(self) -> float:
@@ -263,6 +324,9 @@ def _warnings(
     modulus = setup.material.elastic_modulus
     if modulus is not None and response.stress.max() >= 0.99 * modulus * strain:
         found.append("The specimen stays elastic.")
+    found.extend(history_warnings(
+        setup.ranges, response.time, response.stress, response.strain,
+        response.strain_rate, response.T_star))
     return tuple(found)
 
 
