@@ -27,6 +27,10 @@ Two modules:
   Model Browser's multi-delete when a seed campaign leaves its
   survivors scattered across a sparse range.
 
+- :mod:`.bounds_span` — whether a run's tests reach past the span its
+  bounds card was derived over, and the selection of tests handed to the
+  Bounds Derivation Tool (not re-exported).
+
 Public API
 ----------
 - :class:`CalibrationState`

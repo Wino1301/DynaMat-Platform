@@ -314,6 +314,83 @@ class TestResolveSpecimenSimInputs:
         assert any("hasMaterial" in i for i in out.issues)
 
 
+class TestCardRanges:
+    """The deck's loading signal against the card's ranges (2026-12-27).
+
+    The deck imposes a deformation velocity; its card was trained on strain
+    rate, so the resolver works the rate out and warns (it does not block)
+    when the signal leaves the card's ranges.  The deck's ``$`` header
+    names the card, the ranges and the warning.
+    """
+
+    @pytest.fixture
+    def tree(self, monkeypatch, tmp_path, ontology_manager):
+        import numpy as np
+        import pandas as pd
+
+        from dynamat import config as config_mod
+        from dynamat.models.calibration.io.applicability import ApplicabilityRanges
+
+        ranges = ApplicabilityRanges(strain=(0.002, 0.41), strain_rate=(218.3, 4743.0))
+        root = tmp_path / "specimens"
+        root.mkdir()
+        monkeypatch.setattr(config_mod.config, "resolve_specimen_dir", lambda sid: root / sid)
+
+        def card(om, uri, *, provenance=None, **kwargs):
+            if provenance is not None:
+                provenance.update(card_uri="dyn:JCPINN_A356_001_CalibCard",
+                                  run_name="JCPINN_A356_001", applicability=ranges)
+            return _DUMMY_SPEC
+
+        monkeypatch.setattr(R, "resolve_material_card_spec", card)
+
+        def specimen(velocity):
+            sdir = _make_specimen_tree(root, "DYNML-A356-0001")
+            (sdir / "DYNML-A356-0001_specimen.ttl").write_text(
+                "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+                "@prefix qudt: <http://qudt.org/schema/qudt/> .\n"
+                "dyn:DYNML_A356_0001 dyn:hasMaterial dyn:A356 ;\n"
+                "    dyn:hasOriginalHeight [ a qudt:QuantityValue ; qudt:numericValue 6.5 ] .\n",
+                encoding="utf-8")
+            time_ms = np.linspace(-0.01, 0.2, 421)
+            shape = np.clip(np.minimum(time_ms / 0.02, (0.17 - time_ms) / 0.02), 0.0, 1.0)
+            pd.DataFrame({
+                "time_windowed": time_ms, "deformation_velocity": velocity * shape,
+                "true_stress_1w": 300.0 * shape,
+            }).to_csv(next((sdir / "processed").glob("*.csv")), index=False)
+            return R.resolve_specimen_sim_inputs(ontology_manager, "DYNML-A356-0001")
+
+        return ranges, specimen
+
+    def test_a_signal_inside_the_card_is_quiet(self, tree):
+        ranges, specimen = tree
+        out = specimen(10.0)
+        assert out.is_ready and out.card_ranges is ranges
+        assert out.range_warnings == ()
+
+    def test_a_fast_signal_warns_and_stays_ready(self, tree):
+        _ranges, specimen = tree
+        out = specimen(40.0)
+        assert out.is_ready, out.issues
+        assert [w.split(" reaches")[0] for w in out.range_warnings] == [
+            "The strain", "The strain rate"]
+        assert set(out.range_warnings) <= set(out.warnings)
+
+    def test_the_deck_header_names_the_card_and_the_warning(self, tree, tmp_path, caplog):
+        pytest.importorskip("ansys.dyna.core")
+        from dynamat.mechanical.shpb.sim.runner import prepare_deck
+
+        _ranges, specimen = tree
+        out = specimen(40.0)
+        _mesh, deck = prepare_deck(out, tmp_path / "run")
+        head = deck.read_text(encoding="utf-8").split("*KEYWORD")[0].splitlines()
+        assert head[0] == "$ Material card: JCPINN_A356_001"
+        assert head[1] == "$   dyn:JCPINN_A356_001_CalibCard"
+        assert "$ Outside the card's ranges:" in head
+        assert all(line.startswith("$") and len(line) <= 80 for line in head)
+        assert "The strain rate reaches" in caplog.text
+
+
 class TestExplicitMeshBundle:
     """An explicit mesh_bundle bypasses auto-select; source derives from path."""
 

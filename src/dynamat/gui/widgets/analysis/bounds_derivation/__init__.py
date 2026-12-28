@@ -80,8 +80,33 @@ class BoundsDerivationWidget(QWidget):
             card.target_material_uri, material_name, revise_card=card,
         )
 
+    def derive_on(self, selection, card=None) -> None:
+        """Enter a derivation wizard on a calibration wizard's tests.
+
+        Parameters
+        ----------
+        selection : TestSelection
+            Material, model family, batches, exclusions, trust-card
+            filters and window settings, as the calibration wizard holds
+            them.
+        card : BoundsCardSummary, optional
+            The card this derivation revises: its reference rate and T*
+            slice are kept and the new card supersedes it.
+
+        Notes
+        -----
+        A derivation already open is shown as it is, not replaced (it may
+        hold unsaved work); the user finishes or cancels it first.
+        """
+        if self._wizard is not None:
+            logger.info("A derivation is open; not starting one on the "
+                        "calibration wizard's tests")
+        self._open_wizard(
+            selection.material_uri, selection.material_name,
+            revise_card=card, selection=selection)
+
     def _open_wizard(self, material_uri: str, material_name: str,
-                     revise_card=None) -> None:
+                     revise_card=None, selection=None) -> None:
         from .derivation_wizard import BoundsDerivationWizard
 
         if self._wizard is not None:
@@ -96,6 +121,7 @@ class BoundsDerivationWidget(QWidget):
             material_name,
             main_window=self._main_window,
             revise_card=revise_card,
+            selection=selection,
             parent=self,
         )
         wizard.derivation_completed.connect(self._on_wizard_done)

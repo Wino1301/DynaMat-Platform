@@ -5,8 +5,10 @@ Role
 :class:`MaterialBar` sits above both pages of the shot predictor.  For the
 chosen material it lists the calibration runs (Johnson-Cook, Zerilli-
 Armstrong, any later registry model) and the catalog's power laws, one per
-reference, and says what the choice means.  :class:`FlowChoice` is that
-choice as a value the worker thread can turn into the solver's inputs.
+reference, and says what the choice means, with the ranges a run's card
+was trained over.  :class:`FlowChoice` is that choice as a value the
+worker thread can turn into the solver's inputs; its ``ranges`` are what
+both pages check a shot or a test against.
 
 Ontology Terms
 --------------
@@ -45,6 +47,7 @@ from ..strength_model_calibration.state._run_folder_loader import (
 from .display import describe_error, fill_combo, instance_items
 
 if TYPE_CHECKING:
+    from dynamat.models.calibration.io.applicability import ApplicabilityRanges
     from dynamat.models.calibration.pinn.forward.inputs import MaterialProperties
     from dynamat.models.constitutive import StressSource
 
@@ -80,6 +83,15 @@ class FlowChoice:
     run: "CalibrationRunSummary | None" = None
     network: bool = False
     reference: str | None = None
+
+    @property
+    def ranges(self) -> "ApplicabilityRanges | None":
+        """The ranges the run's card applies over; ``None`` for a power law.
+
+        Also for the network behind the card: it was trained on the same
+        tests.
+        """
+        return None if self.run is None else self.run.applicability
 
     @property
     def name(self) -> str:
@@ -315,6 +327,8 @@ class MaterialBar(QWidget):
         rate = run.reference_strain_rate
         text = f"{values}; reference strain rate " + (
             "missing: this card cannot be used" if rate is None else f"{rate:g} 1/s")
+        if run.applicability:
+            text += f".  Trained over {run.applicability.describe()}"
         if self.network_check.isEnabled() and self.network_check.isChecked():
             text += (".  Solved on the network of the median member, not on these "
                      "values" if run.is_ensemble else ".  Solved on the network the "

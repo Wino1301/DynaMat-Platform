@@ -792,6 +792,28 @@ class TestDetectLoadingWindow:
 # ============================================================================
 # DQV query helpers monkeypatched so we test only the gating logic.
 
+class TestLoaderRulesForOtherReaders:
+    """The window and T* other readers check a card's ranges in (2026-12-27)."""
+
+    def test_the_mask_is_the_detected_window(self):
+        time = np.array([-0.1, 0.0, 0.1, 0.2, 0.3, 0.4])
+        stress = np.array([0.0, 50.0, 100.0, 90.0, 40.0, 10.0])
+        mask = CalibrationExperimentLoader.loading_window_mask(stress, time)
+        i_start, i_end = CalibrationExperimentLoader.detect_loading_window(
+            stress, time, CalibrationExperimentLoader.DEFAULT_STRESS_DROP_FRACTION)
+        assert mask.tolist() == [i_start <= i <= i_end for i in range(6)]
+        # From the first t >= 0 sample to the last at 80 % of the peak or above.
+        assert mask.tolist() == [False, True, True, True, False, False]
+        assert not CalibrationExperimentLoader.loading_window_mask([], []).size
+
+    def test_tstar_from_the_temperature_rise(self):
+        tstar = CalibrationExperimentLoader.homologous_temperature_rise(
+            np.array([-5.0, 0.0, 135.5, 5000.0]), 1648.0, 293.0)
+        assert tstar.tolist() == pytest.approx([0.0, 0.0, 0.1, 1.0])
+        assert CalibrationExperimentLoader.homologous_temperature_rise(
+            np.array([10.0]), 293.0, 293.0).tolist() == [0.0]
+
+
 class TestApplyQualityGateNoCriteria:
     """Empty criteria → short-circuit pass without ever calling the DQV
     query helpers."""

@@ -83,6 +83,8 @@ _VAR_COLS = ["Run", "Model", "Source", "Sets"]
 _V_CHECK, _V_MODEL, _V_SOURCE, _V_SETS = range(4)
 _OK = "✓"   # check mark
 _NO = "✗"   # ballot x
+#: Verdict colours: ready, ready but outside the card's ranges, not ready.
+_READY_COLOR, _CAUTION_COLOR, _BLOCKED_COLOR = "#2e7d32", "#b26a00", "#b00020"
 
 
 class FEABatchRunnerWidget(QWidget):
@@ -340,9 +342,9 @@ class FEABatchRunnerWidget(QWidget):
             self._table.setItem(i, _PROCESSED, self._flag_item(row.has_processed))
 
             verdict = QTableWidgetItem(row.verdict)
-            verdict.setForeground(
-                QColor("#2e7d32") if row.is_ready else QColor("#b00020")
-            )
+            verdict.setForeground(QColor(
+                _BLOCKED_COLOR if not row.is_ready
+                else _CAUTION_COLOR if row.range_warnings else _READY_COLOR))
             if row.warnings and row.is_ready:
                 verdict.setToolTip("\n".join(row.warnings))
             elif row.issues:

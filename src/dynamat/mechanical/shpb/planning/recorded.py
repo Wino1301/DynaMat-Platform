@@ -18,6 +18,13 @@ each next to the measurement:
 Where the last one is off and the one before is not, the launch curve or
 the pulse shape is to blame, not the material law.  Nothing is written.
 
+Given the ranges of the card behind the flow stress, :func:`compare_test`
+also says where the test itself leaves them (:attr:`Comparison.warnings`):
+an error on a test the card was not trained for is not the card's.  The
+check is the planner's (:func:`.shot.history_warnings`), on the measured
+strain, strain rate and T*, T* from the file's adiabatic temperature rise
+as the calibration loader reads it.
+
 :func:`read_recorded_shot` gives a recorded test in the terms of a planned
 :class:`.shot.Shot` (velocity, incident and applied stress, response, bar
 pulses, bar-end travel), to set beside the plans, with the momentum trap
@@ -71,6 +78,7 @@ from scipy.integrate import cumulative_trapezoid
 from dynamat.mechanical.shpb.core.incident_pulse import (
     measure_incident_pulse, striker_velocity, trap_share,
 )
+from dynamat.models.calibration.io.applicability import ApplicabilityRanges
 from dynamat.models.calibration.pinn._elastic import elastic_cap_array
 from dynamat.models.calibration.pinn.forward.inputs import (
     BarConfig, MaterialProperties, MeasuredPulse, SpecimenGeometry,
@@ -84,7 +92,7 @@ from .catalog import read_bar
 from .history import LaunchHistory, RecordedTest
 from .pulse import BarEndTravel, bar_end_travel
 from .setup import prepare_setup
-from .shot import Shot, flowing, mean_flow_rate, plan_shot
+from .shot import Shot, flowing, history_warnings, mean_flow_rate, plan_shot
 from .specimens import read_specimen
 
 if TYPE_CHECKING:
@@ -150,6 +158,9 @@ class Comparison:
         The plan behind ``from_pressure``.
     skipped : dict[Method, str]
         Why a requested method gave nothing, as sentences for the user.
+    warnings : tuple[str, ...]
+        Where the test leaves the ranges of the card behind the flow
+        stress, as sentences for the user; empty without a card.
     """
 
     test: RecordedTest
@@ -158,6 +169,7 @@ class Comparison:
     predictions: dict[Method, Response] = field(default_factory=dict)
     shot: Shot | None = None
     skipped: dict[Method, str] = field(default_factory=dict)
+    warnings: tuple[str, ...] = ()
 
     def strain_error(self, method: Method) -> float | None:
         """Relative error of the peak true strain; ``None`` if not predicted."""
@@ -266,6 +278,11 @@ def read_measured(
     return _read_test(om, test, pulses)[0]
 
 
+def _kept(time: np.ndarray, test: RecordedTest) -> np.ndarray:
+    """The samples of a measurement: from ``t = 0`` to the operator's response end (exclusive)."""
+    return (time >= 0.0) & (np.arange(time.size) < (test.response_end or time.size))
+
+
 def _read_test(
     om: "OntologyManager", test: RecordedTest, pulses: bool,
 ) -> tuple[Trajectory, MeasuredPulse]:
@@ -279,8 +296,7 @@ def _read_test(
             "The processed file cannot be read or lacks the windowed signals: "
             "analyse the test again.") from exc
     loaded = time >= 0.0
-    # The response is the rows before the operator's end (exclusive).
-    kept = loaded & (np.arange(time.size) < (test.response_end or time.size))
+    kept = _kept(time, test)
     strain, rate, stress = (
         np.abs(frame[name].to_numpy()[kept]) for name in (_STRAIN, _RATE, _STRESS))
     if not (strain.size and strain.max() > 0.0 and stress.max() > 0.0):
@@ -361,6 +377,7 @@ def compare_test(
     material: MaterialProperties, source: StressSource,
     methods: Collection[Method] = METHODS,
     specimen_roots: Sequence[Path] | None = None,
+    ranges: ApplicabilityRanges | None = None,
 ) -> Comparison:
     """Predict a recorded test and put it next to the measurement.
 
@@ -379,6 +396,9 @@ def compare_test(
         Which ways.  Default: all four.
     specimen_roots : Sequence of pathlib.Path or None, optional
         Specimen trees.  Default: the configured ones.
+    ranges : ApplicabilityRanges or None, optional
+        The ranges of the card behind *source*: where the test leaves them
+        is in :attr:`Comparison.warnings`.
 
     Raises
     ------
@@ -386,6 +406,9 @@ def compare_test(
         If the test's signals cannot be read.
     """
     measured, loading = _read_test(om, test, pulses=False)
+    warnings = history_warnings(
+        ranges, measured.time, measured.stress, measured.strain,
+        measured.strain_rate, _measured_tstar(om, test, measured, material) if ranges else None)
     predictions: dict[Method, Response] = {}
     skipped: dict[Method, str] = {}
     shot = velocity = None
@@ -422,7 +445,31 @@ def compare_test(
             predictions["from_pressure"] = shot.response
         except ValueError as exc:
             skipped["from_pressure"] = str(exc)
-    return Comparison(test, measured, velocity, predictions, shot, skipped)
+    return Comparison(test, measured, velocity, predictions, shot, skipped, warnings)
+
+
+def _measured_tstar(
+    om: "OntologyManager", test: RecordedTest, measured: Trajectory,
+    material: MaterialProperties,
+) -> np.ndarray | None:
+    """T* of *measured*, as the calibration loader reads it; ``None`` when the file has none.
+
+    From the processed file's adiabatic temperature rise
+    (:meth:`~dynamat.ontology.query.calibration_experiment_loader.CalibrationExperimentLoader.homologous_temperature_rise`),
+    on the samples *measured* kept.  A file without the column (a test
+    processed without the material's thermal values) leaves T* unchecked.
+    """
+    from dynamat.ontology.query.calibration_experiment_loader import (
+        CalibrationExperimentLoader as Loader,
+    )
+    try:
+        time, _incident, frame = test.read_signals(om, [Loader.ATR_COL])
+    except (KeyError, ValueError, OSError) as exc:
+        logger.debug("No temperature rise in %s: %s", test.processed, exc)
+        return None
+    return Loader.homologous_temperature_rise(
+        frame[Loader.ATR_COL].to_numpy()[_kept(time, test)], material.melting_point,
+        material.T_room)
 
 
 def comparison_table(

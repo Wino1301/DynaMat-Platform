@@ -1239,11 +1239,7 @@ class CalibrationExperimentLoader:
                     raise KeyError(
                         f"ATR column '{self.ATR_COL}' not found in CSV"
                     )
-                dT_melt = T_melt_K - T_room_K
-                if dT_melt > 0:
-                    T_star = np.clip(atr_K / dT_melt, 0.0, 1.0)
-                else:
-                    T_star = np.zeros_like(atr_K)
+                T_star = self.homologous_temperature_rise(atr_K, T_melt_K, T_room_K)
 
                 # Detect loading window: START=time≥0, END=last sample at or
                 # above X% of peak, within the response the operator kept (its
@@ -1930,6 +1926,75 @@ class CalibrationExperimentLoader:
             i_end = n - 1
 
         return (i_start, i_end)
+
+    @classmethod
+    def loading_window_mask(
+        cls,
+        stress: np.ndarray,
+        time_s: np.ndarray,
+        stress_drop_fraction: Optional[float] = None,
+    ) -> np.ndarray:
+        """
+        :meth:`detect_loading_window` as a mask over the samples.
+
+        For a history that is not a calibration test (a planned shot, a
+        simulation's boundary signal) checked against a card's ranges over
+        the window a calibration would have trained on.
+
+        Parameters
+        ----------
+        stress, time_s : array-like
+            The history's stress and time (s), the response already cut at
+            its end.
+        stress_drop_fraction : float, optional
+            Defaults to :attr:`DEFAULT_STRESS_DROP_FRACTION`.
+
+        Returns
+        -------
+        numpy.ndarray of bool
+            ``True`` inside the inclusive window; all ``False`` for an
+            empty history.
+        """
+        stress = np.asarray(stress, dtype=np.float64)
+        mask = np.zeros(stress.size, dtype=bool)
+        if not stress.size:
+            return mask
+        fraction = (cls.DEFAULT_STRESS_DROP_FRACTION
+                    if stress_drop_fraction is None else stress_drop_fraction)
+        i_start, i_end = cls.detect_loading_window(
+            stress, np.asarray(time_s, dtype=np.float64), fraction)
+        mask[i_start:i_end + 1] = True
+        return mask
+
+    @staticmethod
+    def homologous_temperature_rise(
+        atr_K: np.ndarray, T_melt_K: float, T_room_K: float,
+    ) -> np.ndarray:
+        """
+        ``T*`` from the processed file's adiabatic temperature rise.
+
+        ``T* = clip(ATR / (T_melt - T_room), 0, 1)``, zero when the melting
+        point is not above room temperature.  The ATR column
+        (:attr:`ATR_COL`) is the SHPB pipeline's ``beta * W / (rho c_p)``
+        of the test's stress-strain work, so this is the T* a card's range
+        was measured in, for every reader that checks against it.
+
+        Parameters
+        ----------
+        atr_K : array-like
+            Adiabatic temperature rise, K.
+        T_melt_K, T_room_K : float
+            Melting point and room temperature, K.
+
+        Returns
+        -------
+        numpy.ndarray
+        """
+        atr_K = np.asarray(atr_K, dtype=np.float64)
+        dT_melt = T_melt_K - T_room_K
+        if dT_melt > 0:
+            return np.clip(atr_K / dT_melt, 0.0, 1.0)
+        return np.zeros_like(atr_K)
 
     @classmethod
     def _loading_window_in_response(

@@ -12,7 +12,7 @@ from pathlib import Path
 from PyQt6.QtWidgets import (
     QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QPushButton,
     QCheckBox, QSpinBox, QPlainTextEdit, QWidget,
-    QStackedWidget, QGroupBox, QSplitter, QScrollArea,
+    QStackedWidget, QGroupBox, QSplitter, QScrollArea, QMessageBox,
 )
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QFont, QTextCursor
@@ -414,6 +414,63 @@ class TrainingConfigPage(BaseWizardPage):
             except Exception as e:
                 logger.debug("Failed to restore SimplifiedFit form data: %s", e)
 
+    def _bounds_card_fits_the_tests(self) -> bool:
+        """Ask before training on tests past the span the bounds card was derived over.
+
+        The card's corridors were fitted to other tests; past their span
+        (by the shared tolerance, :func:`~..state.bounds_span.bounds_span_warnings`)
+        they may not hold these.  Re-deriving is recommended: that button
+        opens the Bounds Derivation Tool on the tests selected here and
+        does not train.  Continuing trains with the card as it is.
+
+        Returns
+        -------
+        bool
+            ``True`` to train.
+        """
+        from ..state.bounds_span import TestSelection, bounds_card_of, bounds_span_warnings
+
+        card = bounds_card_of(self.state.dataset)
+        warnings = bounds_span_warnings(self.state.dataset, card) if card else []
+        if not warnings:
+            return True
+        name = card.card_uri.rsplit("#", 1)[-1]
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Bounds card derived on other tests")
+        box.setText(
+            f"The tests selected reach past the span bounds card {name} was "
+            "derived over:\n\n" + "\n".join(f"- {w}" for w in warnings))
+        box.setInformativeText(
+            "Its corridors may not hold these tests.  Re-deriving the bounds "
+            "on them is recommended: the Bounds Derivation Tool opens on "
+            "these tests, and its card supersedes this one.  Then load the "
+            "data again here, so the new card is used.")
+        rederive_btn = box.addButton(
+            "Re-derive bounds on these tests (recommended)",
+            QMessageBox.ButtonRole.AcceptRole)
+        continue_btn = box.addButton(
+            "Continue with this card", QMessageBox.ButtonRole.DestructiveRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.setDefaultButton(rederive_btn)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is continue_btn:
+            logger.warning("Training on %s past its derivation span (user chose to "
+                           "continue): %s", name, "; ".join(map(str, warnings)))
+            return True
+        if clicked is rederive_btn:
+            wizard = self.wizard()
+            main_window = getattr(wizard, "main_window", None)
+            if main_window is not None and hasattr(main_window, "open_bounds_derivation"):
+                main_window.open_bounds_derivation(TestSelection.of(self.state), card)
+            else:
+                self.show_warning(
+                    "Bounds Derivation Tool unavailable",
+                    "Open Calibration - Material Bounds and revise "
+                    f"{name} on these tests.")
+        return False
+
     def _on_start_training(self) -> None:
         """Build config from form and start training worker."""
         self._save_active_form()
@@ -441,6 +498,9 @@ class TrainingConfigPage(BaseWizardPage):
                 "every calibration activity and card records the user "
                 "who created it.",
             )
+            return
+
+        if not self._bounds_card_fits_the_tests():
             return
 
         # Clear previous results

@@ -23,6 +23,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from dynamat.mechanical.shpb.core.incident_pulse import trap_share
+from dynamat.models.calibration.io.applicability import ApplicabilityRanges
 from dynamat.models.calibration.pinn.forward.inputs import (
     MaterialProperties, SpecimenGeometry,
 )
@@ -47,6 +48,7 @@ def prepare_setup(
     shaper: str | None = None, trap: str | None = None,
     ramps: PulseRamps | None = None,
     on: str | None = None, without: str | None = None,
+    ranges: ApplicabilityRanges | None = None,
 ) -> ShotSetup:
     """Return the setup of a shot.
 
@@ -72,6 +74,9 @@ def prepare_setup(
         ISO date: the gun as it was then (:func:`.launch.fit_launch`).
     without : str or None, optional
         Test ID left out of the recorded shots, for predicting that test.
+    ranges : ApplicabilityRanges or None, optional
+        The ranges of the card behind *source*: a plan that leaves them
+        warns (:attr:`~.shot.ShotSetup.ranges`).
 
     Raises
     ------
@@ -106,4 +111,5 @@ def prepare_setup(
         launch=fit_launch(family, striker, length, on=on),
         bar_yield=read_yield_strength(om, material_of(om, bar)),
         pulse_share=trap_share(trap),
+        ranges=ranges,
     )

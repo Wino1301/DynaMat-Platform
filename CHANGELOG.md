@@ -19,6 +19,7 @@ Preparation of the first public release.
 - A documentation import lint (`tools/check_readme_imports.py`) in CI, and a `tools/README.md` index.
 - SHPB response end (`dyn:hasResponseEndIndex`): the operator marks where the specimen response ends, as a sample on the incident segment, on the alignment page or with `dynamat shpb analyze --response-end N`. The stored series keep the whole segment; the results page, the trust card, the acceptance checks, the run report, the Visualize tab, the PINN calibration loader, the shot predictor's recorded tests, the LS-DYNA boundary curve and run end, and the sim-vs-experiment overlay read the response up to it.
 - SHPB shot predictor (Analysis), in place of the Forward Solver tab: plans a shot from a launch pressure, striker velocity, incident-bar stress, applied specimen stress, peak strain or momentum trap gap, using the gun's recorded shots and a calibration card, its network or a catalog power law; sets a recorded test beside the plans; and predicts a material's recorded tests four ways. Nothing is saved.
+- Out-of-range warnings for calibration cards. The shot predictor (a plan or a recorded test), the FEA Batch Runner (the strain rate from a specimen's deformation velocity, T* from its temperature rise) and the calibration wizard's Forward Predictions say when what they ask of a card leaves the strain, strain-rate or T* range it was trained over; nothing is blocked. A value is out only when it lies more than 10% of the range's width past an edge (strain rate on a log scale), and a history only when more than 5% of its loading window is out. Every LS-DYNA deck opens with `$` comment lines naming its card, the card's ranges and any warning. Before training, the wizard asks to re-derive the bounds card when the selected tests reach past the span it was derived over; leaving a test out never asks.
 
 ### Changed
 
@@ -28,6 +29,7 @@ Preparation of the first public release.
 - Rendered notebook figures are no longer tracked; run the notebook to regenerate them.
 - The aggregate dialog's "Max rows / run" setting is gone: every row of a run is used, and an SHPB test is read up to its own response end.
 - The SHPB alignment form no longer shows the segment length (`dyn:hasCenteredSegmentPoints`); every alignment records the length it used. The editable field could store a value other than the length aligned (twelve Ti Grade 5 records store 15000 beside a 25000-point segment).
+- A bounds corridor (`dyn:BoundsQuantityValue`) is stored in its property's storage unit and quantity kind, and the save gate refuses one that is not.
 
 ### Fixed
 
@@ -36,6 +38,7 @@ Preparation of the first public release.
 - Module READMEs referred to functions that had been renamed (`fit_parameters`, `aggregate_params`, `get_params`, `rebuild_cache`) and to files outside the repository.
 - A conda install on Windows could not open the window ("DLL load failed while importing QtCore" / "QtGui"): pip's PyQt6 from Qt 6.12 on uses Windows' ICU library, and the conda environment's own ICU was loaded in its place. DynaMat now loads Windows' ICU before Qt, so existing environments work after an update. `environment.yml` also takes Qt from pip only (conda's PyQt6, which lacks WebEngine, was replaced by pip's anyway) and uses `matplotlib-base`, which pulls in no PySide6.
 - A Qt that did not load stopped every command, `--check-ontology` and `--set-data-dir` included, because the command line imported the GUI at startup. Only the window launch imports Qt now; it says what failed and exits 1, and `--info` reports PyQt6 as not loadable.
+- Re-saving a stored calibration run wrote the assessment CSV's quality values over the card's and dropped the card's applicability ranges and MAT_224 table links. A re-save, a reopened run and each ensemble member now state what the card states, and every card writer takes its quality values from one shared table.
 
 ### Removed
 

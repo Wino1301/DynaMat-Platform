@@ -22,6 +22,7 @@ from dynamat.mechanical.shpb.planning import (
     ShotSetup, flow_stress, list_specimens, prepare_setup, read_bar,
     read_recorded_shot, read_specimen,
 )
+from dynamat.models.calibration.io.applicability import ApplicabilityRanges
 from dynamat.models.calibration.pinn.forward.inputs import SpecimenGeometry
 from dynamat.models.constitutive import PowerLaw
 
@@ -136,6 +137,39 @@ class TestCompare:
         pd.DataFrame({"time": [0.0], "incident": [0.0]}).to_parquet(test.processed)
         with pytest.raises(ValueError, match="analyse the test again"):
             compare_test(om, history, test, material, law, specimen_roots=[root])
+
+    def test_a_test_outside_the_card_says_so(self, campaign):
+        """``warnings`` holds where the test leaves the card's ranges (2026-12-27)."""
+        om, history, root = campaign
+        material, law = flow_stress(om, "dyn:PT_NoCard")
+        test = _tests(om, history, root)[5]
+        rate = float(np.median(_measured_rate(om, test)))
+
+        def compare(ranges):
+            return compare_test(om, history, test, material, law, ["direct"], [root], ranges=ranges)
+
+        assert compare(None).warnings == ()
+        assert compare(ApplicabilityRanges(strain_rate=(0.5 * rate, 2.0 * rate))).warnings == ()
+        (warning,) = compare(ApplicabilityRanges(strain_rate=(0.05 * rate, 0.1 * rate))).warnings
+        assert warning.startswith("The strain rate reaches") and "above the card's range" in warning
+
+    def test_tstar_comes_from_the_files_temperature_rise(self, campaign):
+        """T* is the loader's, from ``adiabatic_temp_rise_1w``; a file without it leaves T* unchecked."""
+        from dynamat.models.calibration.pinn.forward.inputs import MaterialProperties
+
+        om, history, root = campaign
+        _material, law = flow_stress(om, "dyn:PT_NoCard")
+        material = MaterialProperties(density=7944.0, specific_heat=500.0, melting_point=1648.0)
+        test = _tests(om, history, root)[5]
+        ranges = ApplicabilityRanges(tstar=(0.0, 0.05))
+        assert compare_test(om, history, test, material, law, ["direct"], [root],
+                            ranges=ranges).warnings == ()
+        frame = pd.read_parquet(test.processed)
+        frame["adiabatic_temp_rise_1w"] = 271.0  # T* = 271 / (1648 - 293) = 0.2
+        frame.to_parquet(test.processed)
+        (warning,) = compare_test(om, history, test, material, law, ["direct"], [root],
+                                  ranges=ranges).warnings
+        assert warning.startswith("T* reaches 0.2 on 100% of the loading window")
 
     def test_table(self, campaign):
         om, history, root = campaign
@@ -305,3 +339,8 @@ class TestPrepareSetup:
         om, history, _ = campaign
         with pytest.raises(ValueError, match="differ in material or diameter"):
             self._prepare(om, history, striker="dyn:PT_StrikerThin")
+
+
+def _measured_rate(om, test):
+    from dynamat.mechanical.shpb.planning.recorded import read_measured
+    return read_measured(om, test).strain_rate

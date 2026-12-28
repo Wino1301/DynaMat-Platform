@@ -38,6 +38,9 @@ Public API
 - :class:`DeckBinding`, :func:`deck_binding` — which deck builder a
   calibration model maps to and the parameters that builder requires.
 - :func:`build_deck`, :func:`export_deck` — deck assembly (needs ansys).
+
+:mod:`.applicability` (not re-exported) checks a deck's loading signal
+against its card's ranges and writes the deck's ``$`` comment header.
 """
 from __future__ import annotations
 

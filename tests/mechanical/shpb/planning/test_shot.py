@@ -14,6 +14,8 @@ import pytest
 
 from dynamat.mechanical.shpb.core.incident_pulse import trap_share
 from dynamat.mechanical.shpb.planning import LaunchCurve, PulseRamps, ShotSetup, plan_shot
+from dynamat.mechanical.shpb.planning.shot import history_warnings
+from dynamat.models.calibration.io.applicability import ApplicabilityRanges
 from dynamat.models.calibration.pinn.forward.inputs import (
     BarConfig, MaterialProperties, SpecimenGeometry,
 )
@@ -140,6 +142,39 @@ class TestWarnings:
     def test_each(self, changes, velocity, words):
         shot = plan_shot(replace(SETUP, **changes), "velocity", velocity)
         assert [words in w for w in shot.warnings].count(True) == 1, shot.warnings
+
+
+#: The SS316 cards' ranges.
+_SS316 = ApplicabilityRanges(
+    strain=(0.002000946, 0.4096731), strain_rate=(218.3141, 4743.475), tstar=(6.368e-05, 0.0799448))
+
+
+class TestCardRanges:
+    """A plan says where it leaves the card's ranges (2026-12-27)."""
+
+    @staticmethod
+    def _card_warnings(shot):
+        return [w for w in shot.warnings if "card's range" in w]
+
+    def test_without_ranges_nothing_is_checked(self):
+        assert not self._card_warnings(plan_shot(SETUP, "velocity", 60.0))
+
+    @pytest.mark.parametrize("velocity", [15.0, 25.0, 35.0])
+    def test_a_shot_inside_the_card_is_quiet(self, velocity):
+        """The pulse's rise is not counted: the loader's window starts where a recorded test's does."""
+        assert not self._card_warnings(plan_shot(replace(SETUP, ranges=_SS316), "velocity", velocity))
+
+    def test_a_shot_past_the_card_names_each_quantity(self):
+        warnings = self._card_warnings(plan_shot(replace(SETUP, ranges=_SS316), "velocity", 60.0))
+        assert [w.split(" reaches")[0] for w in warnings] == ["The strain", "The strain rate", "T*"]
+
+    def test_the_rise_of_a_pulse_is_not_flow(self):
+        time = np.linspace(0.0, 1.0e-4, 1001)
+        rate = np.where(time < 3.0e-5, 1.0e8 * time, 3000.0)  # 30 us ramp to 3000 /s
+        strain = np.cumsum(rate) * (time[1] - time[0])
+        stress = np.where(time < 3.0e-5, 1.0e7 * time, 300.0)
+        assert history_warnings(_SS316, time, stress, strain, rate, None) == ()
+        assert history_warnings(None, time, stress, strain, rate, None) == ()
 
 
 def test_imports_cold_without_qt():

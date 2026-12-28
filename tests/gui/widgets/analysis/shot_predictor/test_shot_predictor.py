@@ -24,6 +24,10 @@ from dynamat.gui.widgets.analysis.shot_predictor.display import (
 from dynamat.gui.widgets.analysis.shot_predictor.plan_page import _COLUMNS
 from dynamat.gui.widgets.analysis.shot_predictor.tests_page import _HEADERS, _NOTES
 from dynamat.mechanical.shpb.planning import MissingCatalogValue
+from dynamat.models.calibration.io.applicability import ApplicabilityRanges
+
+#: A card trained far below the campaign's rates: every shot of it leaves it.
+_SLOW_CARD = ApplicabilityRanges(strain_rate=(1.0, 2.0))
 
 DYN = "https://dynamat.utep.edu/ontology#"
 
@@ -131,7 +135,8 @@ class TestMaterialBar:
                 "run_name": name, "run_dir": name, "model_label": "JC", "n_seeds": 1,
                 "is_active": False, "is_ensemble": False, "timestamp": "2026-01-01",
                 "metrics": {"CCC": 0.95}, "param_units": {"A": "MPa"},
-                "jc_params": {"A": 300.0}, "reference_strain_rate": 1.0, **changes})
+                "jc_params": {"A": 300.0}, "reference_strain_rate": 1.0,
+                "applicability": None, **changes})
 
         runs = [run("old"), run("new", timestamp="2026-02-01"),
                 run("mean", is_ensemble=True, n_seeds=8), run("chosen", is_active=True)]
@@ -188,6 +193,38 @@ class TestMaterialBar:
         assert material == "steel" and isinstance(source, NetworkStress)
         assert source.box == box
         assert loaded == [("new.pt", {"model": "JC", "ctx": "context"})]
+
+
+class TestCardRanges:
+    """Both pages check against the ranges of the run's card (2026-12-27)."""
+
+    def test_a_choice_carries_its_runs_ranges(self):
+        run = SimpleNamespace(applicability=_SLOW_CARD)
+        assert bar_module.FlowChoice("dyn:X", run).ranges is _SLOW_CARD
+        assert bar_module.FlowChoice("dyn:X", run, network=True).ranges is _SLOW_CARD
+        assert bar_module.FlowChoice("dyn:X").ranges is None
+
+    def test_a_plan_off_the_card_says_so(self, tab, finish, monkeypatch):
+        monkeypatch.setattr(bar_module.FlowChoice, "ranges", property(lambda self: _SLOW_CARD))
+        _predict(tab, finish, "Launch pressure", 40.0)
+        notes = _cell(tab.plan_page.table, 0, "Notes", [c[0] for c in _COLUMNS])
+        assert "The strain rate reaches" in notes and "card's range of 1-2 /s" in notes
+
+    def test_a_test_off_the_card_says_so(self, tab, finish, monkeypatch):
+        monkeypatch.setattr(bar_module.FlowChoice, "ranges", property(lambda self: _SLOW_CARD))
+        page = tab.tests_page
+        page.method_checks["from_pressure"].setChecked(False)
+        page.compare(page.tests()[:1])
+        finish(tab.runner)
+        notes = _cell(page.table, 0, "Notes", _HEADERS)
+        assert notes.startswith("The strain rate reaches") and "card's range of 1-2 /s" in notes
+
+    def test_the_description_names_the_ranges(self, tab):
+        run = SimpleNamespace(
+            jc_params={"A": 300.0}, param_units={"A": "MPa"}, reference_strain_rate=1700.0,
+            applicability=_SLOW_CARD, is_ensemble=False)
+        tab.material_bar.flow_combo.addItem("card", run)
+        assert "Trained over strain rate 1-2 /s" in tab.material_bar._describe(run)
 
 
 def _only_new_has_a_network(run_dir, *, is_ensemble):

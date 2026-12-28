@@ -409,6 +409,11 @@ def prepare_deck(
     MAT_065) the mesh copy also gets its ``*PART`` ``EOSID`` stamped, to
     match the ``*EOS_*`` card the deck assembler emits beside the material.
 
+    The deck opens with ``$`` comment lines naming the card, the ranges it
+    was trained over and where this deck's loading signal leaves them
+    (:func:`~.applicability.deck_comment`, from the resolver's
+    ``range_warnings``); each warning is also logged, for headless runs.
+
     Parameters
     ----------
     resolved : ResolvedSimInputs
@@ -434,6 +439,7 @@ def prepare_deck(
     ValueError
         When a required resolved input is missing.
     """
+    from .applicability import deck_comment
     from .deck_builder import build_deck, export_deck
     from .ic import read_incident_velocity
     from .material_cards import eos_ids_for_specs
@@ -469,6 +475,13 @@ def prepare_deck(
         config=deck_config,
         title=f"DynaMat SHPB Simulation - {resolved.specimen_id}",
     )
+    # Which card the deck holds, what it was trained over, and where this
+    # deck's signal leaves it, for whoever opens the deck.
+    deck.comment_header = deck_comment(
+        resolved.card_run_name, resolved.jc_card_uri, resolved.card_ranges,
+        resolved.range_warnings)
+    for warning in resolved.range_warnings:
+        logger.warning("%s: %s", resolved.specimen_id, warning)
     deck_path = export_deck(deck, run_dir / (deck_filename or "deck.k"))
     return mesh_path, deck_path
 

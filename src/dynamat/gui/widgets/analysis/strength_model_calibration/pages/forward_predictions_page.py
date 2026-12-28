@@ -217,7 +217,9 @@ class ForwardPredictionsPage(BaseWizardPage):
         than the historical hardcoded ``best_data``, so the surrogate
         and the parameter card default to one network.
     _rate_range_label : QLabel
-        Read-only echo of the detected rates list after Compute.
+        Read-only echo of the detected rates list after Compute, and of
+        where the sweep's end rates or T0 leave the card's ranges
+        (:meth:`_grid_range_notes`; it warns, the sweep still runs).
     _compute_btn : QPushButton
         Compute predictions (synchronous; ~seconds for ~7 rates).
         Spans the left pane — the page's one action.
@@ -284,6 +286,7 @@ class ForwardPredictionsPage(BaseWizardPage):
         self._forward_per_test_rates: Any = None
         self._forward_rates: list[int] = []
         self._forward_target_strain: float = 0.0
+        self._forward_range_notes: list[str] = []
         # Diagnostics widgets + the network the last sweep ran
         # against (kept so the post-sweep monotonicity / attribution
         # pass doesn't re-load the checkpoint from disk).
@@ -627,6 +630,7 @@ class ForwardPredictionsPage(BaseWizardPage):
         device_str = "cpu"
 
         material = material_from_dataset(self.state.dataset)
+        range_notes = self._grid_range_notes(rates, T0)
 
         # Modal progress dialog driven by the worker's ``progress``
         # signal — no ``processEvents`` pump because the worker runs
@@ -665,6 +669,7 @@ class ForwardPredictionsPage(BaseWizardPage):
         self._forward_rates = rates
         self._forward_target_strain = target_strain
         self._forward_network = representative
+        self._forward_range_notes = range_notes
 
         progress.canceled.connect(worker.cancel)
         worker.progress.connect(self._on_forward_progress)
@@ -759,17 +764,63 @@ class ForwardPredictionsPage(BaseWizardPage):
         # can pick it up at write time without re-running the ODE.
         self.state.forward_predictions = dict(self._predictions)
 
+        notes = self._forward_range_notes
         self._rate_range_label.setText(
             f"Dataset rates: {per_test_rates.min():.0f} – "
             f"{per_test_rates.max():.0f} /s\n"
             f"Prediction rates: {sorted(self._predictions.keys())} /s"
+            + "".join(f"\nOutside the card's ranges: {note}" for note in notes)
         )
         self._render_plots()
         self._render_diagnostics()
         self.set_status(
             f"Solved {len(self._predictions)} / {len(rates)} rates "
             f"to ε={target_strain:.3f}"
+            + (" (outside the card's ranges: see above)" if notes else "")
         )
+
+    def _grid_range_notes(self, rates: list[int], T0: float) -> list[str]:
+        """Where the sweep's end rates or its start temperature leave the card's ranges.
+
+        The ranges are the dataset's (``strain_range``, ``strain_rate_range``,
+        ``T_star_range``): what the card is written with, and the box the
+        network was trained in.  The rule is every card consumer's
+        (:func:`~dynamat.models.calibration.io.applicability.check_value`).
+        T0 is read as T* with the calibration loader's room temperature.
+        The target strain is not checked: the MAT_224 tables are meant to
+        reach past the tests' strain.
+
+        Parameters
+        ----------
+        rates : list of int
+            The sweep's rates, 1/s.
+        T0 : float
+            Its start temperature, K.
+
+        Returns
+        -------
+        list of str
+            One sentence per end rate or T0 out of range.
+        """
+        from dynamat.models.calibration.io.applicability import (
+            ApplicabilityRanges,
+            check_value,
+        )
+        from dynamat.ontology.query.calibration_experiment_loader import (
+            CalibrationExperimentLoader as Loader,
+        )
+
+        dataset = self.state.dataset
+        ranges = ApplicabilityRanges(
+            strain=dataset.strain_range, strain_rate=dataset.strain_rate_range,
+            tstar=dataset.T_star_range)
+        notes = [str(warning) for rate in dict.fromkeys((min(rates), max(rates)))
+                 if (warning := check_value(ranges, "strain_rate", float(rate)))]
+        T_room = Loader.DEFAULT_T_ROOM
+        tstar = (T0 - T_room) / (dataset.melting_point - T_room)
+        if warning := check_value(ranges, "tstar", tstar):
+            notes.append(f"{warning} (T0 = {T0:g} K)")
+        return notes
 
     def _resolve_sweep_networks(self):
         """Networks the sweep runs over + the diagnostics representative.
