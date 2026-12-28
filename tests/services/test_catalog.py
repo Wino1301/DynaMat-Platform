@@ -12,6 +12,8 @@ identity fields and a duplicate is refused; one bounds card per material
 and model; export-controlled entries go to the restricted file and an
 edit that flips the flag moves them; an update keeps what the editor
 does not govern and the creation stamps; ``dry_run`` writes nothing.
+A bounds card carries the checksum of its values, stamped on every save
+(2026-12-28).
 Every test runs against the temporary data tree of ``conftest.py``.
 """
 
@@ -32,7 +34,9 @@ from rdflib.namespace import RDF, RDFS
 
 import dynamat.config as _cfg
 from dynamat.mechanical.shpb.planning import power_law
+from dynamat.ontology.card_digest import card_value_digest
 from dynamat.ontology.consensus.consensus_runner import _add_block, _consensus_run
+from dynamat.ontology.payload_checksum import VALUE_DIGEST, read_checksums
 from dynamat.ontology.provenance import (
     HAS_CREATED_BY,
     HAS_CREATED_DATE,
@@ -490,6 +494,118 @@ class TestUpdate:
         shipped = _save(om, None, {"uri": "dyn:Machining", "rdfs:label": "Machining"},
                         mode="update")
         assert any("not in the user catalog" in e for e in shipped.errors), shipped.errors
+
+
+# ============================================================================
+# A bounds card's value checksum
+# ============================================================================
+
+def _jc_corridors() -> dict:
+    """A complete JC corridor set, in the properties' storage units."""
+    return {
+        "hasReferenceStrainRate": {"value": 1000, "unit": "unit:PER-SEC"},
+        "hasJCYieldStrength": {"lower_bound": 100, "upper_bound": 500},
+        "hasHardeningConstant": {"lower_bound": 100, "upper_bound": 800},
+        "hasJCHardeningExponent": {"lower_bound": 0.05, "upper_bound": 0.6},
+        "hasStrainRateCoefficient": {"lower_bound": 0.001, "upper_bound": 0.3},
+        "hasThermalSofteningCoefficient": {"lower_bound": 0.8, "upper_bound": 1.5},
+    }
+
+
+def _za_corridors() -> dict:
+    """A complete FCC ZA corridor set (no C6), in the properties' storage units."""
+    return {
+        "hasCrystalStructure": "dyn:FCC",
+        "hasReferenceStrainRate": {"value": 1, "unit": "unit:PER-SEC"},
+        "hasZAYieldStrength": {"lower_bound": 50, "upper_bound": 300},
+        "hasZA_C2": {"lower_bound": 500, "upper_bound": 5000},
+        "hasZA_C3": {"lower_bound": 0.001, "upper_bound": 0.01},
+        "hasZA_C4": {"lower_bound": 0.00001, "upper_bound": 0.001},
+        "hasZA_C5": {"lower_bound": 100, "upper_bound": 3000},
+        "hasZAHardeningExponent": {"lower_bound": 0.2, "upper_bound": 0.8},
+    }
+
+
+class TestBoundsCardChecksum:
+    """A bounds card saved from the catalog carries the checksum of its values.
+
+    Every other card writer stamps one (run, ensemble and derived bounds
+    cards); a run records the checksum of the bounds card it read and
+    compares it with the card's now.  The catalog save stamps it on every
+    save, create or update, open or restricted, from the values saved; the
+    form has no field for it.
+    """
+
+    @staticmethod
+    def _stamp(graph: Graph, uri: str) -> str:
+        """The card's one checksum, asserted to be that of its values in *graph*."""
+        node = URIRef(uri)
+        assert len(list(graph.objects(node, URIRef(DYN + "hasChecksum")))) == 1
+        stamp = read_checksums(graph, node, VALUE_DIGEST)
+        assert stamp == {card_value_digest(graph, node)}, stamp
+        return next(iter(stamp))
+
+    @pytest.mark.parametrize("cls, corridors, edited", [
+        ("dyn:JCParameterBounds", _jc_corridors, "dyn:hasHardeningConstant"),
+        ("dyn:ZAParameterBounds", _za_corridors, "dyn:hasZA_C2"),
+    ], ids=["JC", "ZA"])
+    def test_create_and_update_stamp_the_values(self, om, cls, corridors, edited):
+        code = f"SVCCK{cls[4:6]}"
+        _created(om, _steel(code))
+        created = _created(om, {"hasTargetMaterial": f"dyn:{code}",
+                                "rdfs:label": f"{code} bounds", **corridors()}, cls=cls)
+        assert created.gate.conforms and not created.restricted
+        uri = created.individual_uri
+        first = self._stamp(_entry(created.ttl_path, uri), uri)
+        assert self._stamp(created.graph, uri) == first          # the graph the gate saw
+
+        values = individual_values(uri, ontology_manager=om)
+        assert not any("Checksum" in key for key in values)    # not a form field
+        same = _save(om, None, values, mode="update", dry_run=False)
+        assert same.written, (same.errors, same.gate_violations)
+        assert self._stamp(_entry(same.ttl_path, uri), uri) == first
+        om.reload_ontology()
+
+        values = individual_values(uri, ontology_manager=om)
+        values[edited] = {**values[edited], "upper_bound": values[edited]["upper_bound"] * 2}
+        changed = _save(om, None, values, mode="update", dry_run=False)
+        assert changed.written, (changed.errors, changed.gate_violations)
+        assert self._stamp(_entry(changed.ttl_path, uri), uri) != first
+        om.reload_ontology()
+
+    def test_a_restricted_card_is_stamped(self, om):
+        _created(om, _steel("SVCCKRX", isExportControlled=True))
+        created = _created(om, {"hasTargetMaterial": "dyn:SVCCKRX",
+                                "rdfs:label": "SVCCKRX bounds", **_jc_corridors()},
+                           cls="dyn:JCParameterBounds")
+        assert created.restricted
+        self._stamp(_entry(created.ttl_path, created.individual_uri), created.individual_uri)
+
+    def test_the_gate_checks_the_stamp(self, om):
+        """A dry run shows the stamp; the gate holds it to dyn:ChecksumShape."""
+        from dynamat.gui.parsers import IndividualWriter
+
+        _created(om, _steel("SVCCKDRY"))
+        result = _save(om, "dyn:JCParameterBounds", {
+            "hasTargetMaterial": "dyn:SVCCKDRY", "rdfs:label": "SVCCKDRY bounds",
+            **_jc_corridors()})
+        assert result.ok and not result.written, (result.errors, result.gate_violations)
+        self._stamp(result.graph, result.individual_uri)
+        result.graph.set((URIRef(result.individual_uri), URIRef(DYN + "hasChecksum"),
+                          Literal("not a checksum")))
+        gate = IndividualWriter(om).validate_individual_graph(result.graph)
+        assert any("SHA-256" in str(issue) for issue in gate.violations), gate.violations
+
+    def test_the_stamp_is_not_input(self, om):
+        result = _save(om, "dyn:JCParameterBounds", {
+            "hasTargetMaterial": "dyn:SvcAlloy", "dyn:hasChecksum": "ab" * 32})
+        assert any("hasChecksum" in e and "not a catalog form field" in e
+                   for e in result.errors), result.errors
+
+    def test_other_classes_are_not_stamped(self, om):
+        result = _save(om, "dyn:Material", _steel("SVCCKMAT"))
+        assert result.ok, (result.errors, result.gate_violations)
+        assert (None, URIRef(DYN + "hasChecksum"), None) not in result.graph
 
 
 def test_import_loads_no_qt():

@@ -394,8 +394,9 @@ def write_used_values(
     Record the cards *activity* read, each with the checksum of its values then.
 
     Only the usage is written: the link itself is the caller's, because it
-    is ``prov:used`` for a simulation and a sub-property of it
-    (``dyn:usedJCBounds`` / ``dyn:usedZABounds``) for a calibration run.
+    is ``prov:used`` for a simulation and for the card a bounds derivation
+    started from, and a sub-property of it (``dyn:usedJCBounds`` /
+    ``dyn:usedZABounds``) for a calibration run.
 
     Parameters
     ----------

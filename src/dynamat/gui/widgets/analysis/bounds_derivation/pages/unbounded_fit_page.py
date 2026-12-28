@@ -403,6 +403,7 @@ class UnboundedFitPage(BaseWizardPage):
         self._pred_label = card.card_uri.rsplit("#", 1)[-1]
         self.state.predecessor_uri = card.card_uri
         self.state.predecessor_folder = card.folder
+        self.state.predecessor_digest = card.value_digest or None
         try:
             model = self._resolve_model()
             prop_to_param = {
@@ -435,6 +436,7 @@ class UnboundedFitPage(BaseWizardPage):
         self._pred_label = None
         self.state.predecessor_uri = None
         self.state.predecessor_folder = None
+        self.state.predecessor_digest = None
         pred_edot: float | None = None
         pred_tstar: float | None = None
 
@@ -477,6 +479,8 @@ class UnboundedFitPage(BaseWizardPage):
                     self._pred_corridors[name] = rng
             self.state.predecessor_uri = card.card_uri
             self.state.predecessor_folder = card.folder
+            # Of the card file the corridors above were parsed from.
+            self.state.predecessor_digest = card.value_digest or None
             self._pred_label = card.card_uri.rsplit("#", 1)[-1]
             return card.edot_ref, card.surface_tstar_ref
 
@@ -494,6 +498,8 @@ class UnboundedFitPage(BaseWizardPage):
             self._pred_corridors[name] = bounds[name]
         if bounds.level >= 2:
             self.state.predecessor_uri = bounds.source_uri
+            # Of the graph the loader read the corridors above from.
+            self.state.predecessor_digest = bounds.value_digest or None
             self._pred_label = bounds.source_uri.rsplit("#", 1)[-1]
         try:
             pred_edot = loader._extract_reference_strain_rate(
