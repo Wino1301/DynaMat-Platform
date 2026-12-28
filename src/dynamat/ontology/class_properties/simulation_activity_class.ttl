@@ -29,7 +29,9 @@
 #     prov:wasInformedBy → the source SHPB test, and the
 #                         dyn:SHPBAnalysisActivity that made that file
 #     prov:generated    → SHPBSimulationResult (the post-processed output)
-#     dyn:hasSoftwareModel → dyn:SoftwareModel (reuse dyn:LSDYNA_R14)
+#     dyn:hasSoftwareModel → dyn:SoftwareModel (dyn:LSDYNA_Solver), and
+#     the build it ran as: dyn:hasSolverVersion / hasSolverRevision /
+#     hasSolverPrecision, read from the solver's banner
 #     dyn:hasMaterialModel → dyn:MaterialModel (selects the card builder)
 #     dyn:hasSimulationStatus (reuse legacy enum string)
 #     dyn:hasProcessorCount (reuse legacy), dyn:hasMemoryAllocation (new),
@@ -52,7 +54,8 @@
 #
 # Predicates defined elsewhere, used here on the activity:
 #   dyn:hasSoftwareModel, dyn:hasMaterialModel, dyn:hasSimulationStatus,
-#   dyn:hasProcessorCount (simulation_class.ttl — rdfs:domain
+#   dyn:hasProcessorCount, dyn:hasSolverVersion / hasSolverRevision /
+#   hasSolverPrecision (simulation_class.ttl — rdfs:domain
 #   dyn:SHPBSimulationActivity since 2026-09-22, when the legacy
 #   dyn:Simulation domain was removed); prov:used / generated /
 #   wasInformedBy / wasGeneratedBy / startedAtTime / endedAtTime;

@@ -65,6 +65,10 @@ Ontology Terms
   ``dyn:hasSimulationStatus`` / ``dyn:hasProcessorCount`` /
   ``dyn:hasMemoryAllocation`` / ``dyn:hasSimRunDuration`` —
   activity settings + status.
+- ``dyn:hasSolverVersion`` / ``dyn:hasSolverRevision`` /
+  ``dyn:hasSolverPrecision`` — the solver build that ran, as the runner
+  read it from the solver's banner; the solver individual
+  (``dyn:LSDYNA_Solver``) names the program only.
 - ``dyn:hasUser`` — the operator (required on every activity by
   ``dyn:ActivityShape``).
 - ``prov:used`` / ``prov:generated`` / ``prov:wasInformedBy`` /
@@ -116,8 +120,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-#: Solver individual reused from the legacy simulation vocabulary.
-_DEFAULT_SOLVER_URI = "dyn:LSDYNA_R14"
+#: The solver individual: the program, not its build (each run states that).
+_DEFAULT_SOLVER_URI = "dyn:LSDYNA_Solver"
 #: Valid dyn:hasSimulationStatus literals (mirrors the SHACL sh:in list).
 _VALID_STATUS = ("Planned", "Running", "Completed", "Failed", "Cancelled")
 
@@ -332,7 +336,13 @@ class SimRunRecord:
         Material-model individual (``dyn:hasMaterialModel``).
     solver_uri : str
         Solver individual (``dyn:hasSoftwareModel``); defaults to
-        ``dyn:LSDYNA_R14``.
+        ``dyn:LSDYNA_Solver``.
+    solver_version, solver_revision, solver_precision : str or None
+        The build that solved, as the solver printed it
+        (``dyn:hasSolverVersion`` / ``hasSolverRevision`` /
+        ``hasSolverPrecision``); the runner reads them from the run's logs
+        (:func:`~dynamat.mechanical.shpb.sim.runner.read_solver_build`).
+        ``None``: not written (no solve, or no log printed the banner).
     status : str
         ``dyn:hasSimulationStatus`` — one of :data:`_VALID_STATUS`.
     ncpu : int or None
@@ -386,6 +396,9 @@ class SimRunRecord:
     created_date: str | None = None
     app_version: str | None = None
     code: CodeState | None = None
+    solver_version: str | None = None
+    solver_revision: str | None = None
+    solver_precision: str | None = None
     artifacts: list[SimArtifact] = field(default_factory=list)
 
 
@@ -492,6 +505,11 @@ def build_sim_run_graph(
     )
 
     add(activity_ref, "dyn:hasSoftwareModel", record.solver_uri)
+    for predicate, text in (("dyn:hasSolverVersion", record.solver_version),
+                            ("dyn:hasSolverRevision", record.solver_revision),
+                            ("dyn:hasSolverPrecision", record.solver_precision)):
+        if text:
+            add(activity_ref, predicate, text)
     if record.material_model_uri:
         add(activity_ref, "dyn:hasMaterialModel", record.material_model_uri)
     # Status enum uses PLAIN literals in the SHACL sh:in list — a plain

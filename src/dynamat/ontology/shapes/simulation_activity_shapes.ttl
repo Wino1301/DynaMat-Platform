@@ -58,7 +58,28 @@ dyn:SHPBSimulationActivityShape a sh:NodeShape ;
         sh:nodeKind sh:IRI ;
         sh:maxCount 1 ;
         sh:name "Solver" ;
-        sh:description "The solver individual (dyn:LSDYNA_R14)." ;
+        sh:description "The solver individual (dyn:LSDYNA_Solver)." ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasSolverVersion ;
+        sh:datatype xsd:string ;
+        sh:maxCount 1 ;
+        sh:name "Solver Version" ;
+        sh:description "The solver's version line as printed in its banner." ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasSolverRevision ;
+        sh:datatype xsd:string ;
+        sh:maxCount 1 ;
+        sh:name "Solver Revision" ;
+        sh:description "The solver's revision (its exact build) as printed in its banner." ;
+    ] ;
+    sh:property [
+        sh:path dyn:hasSolverPrecision ;
+        sh:datatype xsd:string ;
+        sh:maxCount 1 ;
+        sh:name "Solver Precision" ;
+        sh:description "The solver's floating-point precision as printed in its banner." ;
     ] ;
     sh:property [
         sh:path dyn:hasMaterialModel ;

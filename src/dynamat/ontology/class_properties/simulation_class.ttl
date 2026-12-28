@@ -48,7 +48,7 @@ dyn:hasSoftwareModel rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     gui:hasFormGroup "Solver" ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 1 ;
-    rdfs:comment "Solver package used for the run (reuses dyn:LSDYNA_R14)."@en .
+    rdfs:comment "Solver package used for the run (dyn:LSDYNA_Solver). The build that ran is the run's own dyn:hasSolverVersion / hasSolverRevision / hasSolverPrecision."@en .
 
 dyn:hasMaterialModel rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SHPBSimulationActivity ;
@@ -69,6 +69,41 @@ dyn:hasProcessorCount rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 4 ;
     rdfs:comment "Number of CPU cores the solve was launched with."@en .
+
+# The solver build a run used, as the solver printed it in its banner
+# (messag / lsrun.out.txt / d3hsp). Stated per run, like dyn:hasAppCommit
+# for DynaMat: the dyn:SoftwareModel individual names the program, not
+# its version. Absent when the run kept no log that prints the banner.
+
+dyn:hasSolverVersion rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SHPBSimulationActivity ;
+    rdfs:range xsd:string ;
+    rdfs:label "Solver Version"@en ;
+    gui:hasDisplayName "Solver Version" ;
+    gui:hasFormGroup "Solver" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 5 ;
+    rdfs:comment "The solver's version line as it printed it, e.g. 'smp d R14' for LS-DYNA (shared-memory, double precision, release R14)."@en .
+
+dyn:hasSolverRevision rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SHPBSimulationActivity ;
+    rdfs:range xsd:string ;
+    rdfs:label "Solver Revision"@en ;
+    gui:hasDisplayName "Solver Revision" ;
+    gui:hasFormGroup "Solver" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 6 ;
+    rdfs:comment "The solver's revision as it printed it, e.g. 'R14.1.1-8-g2ef819c24f' for LS-DYNA: the exact build."@en .
+
+dyn:hasSolverPrecision rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:SHPBSimulationActivity ;
+    rdfs:range xsd:string ;
+    rdfs:label "Solver Precision"@en ;
+    gui:hasDisplayName "Solver Precision" ;
+    gui:hasFormGroup "Solver" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 7 ;
+    rdfs:comment "The solver's floating-point precision as it printed it, e.g. 'Double precision (I8R8)' for LS-DYNA."@en .
 
 dyn:hasSimulationStatus rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:SHPBSimulationActivity ;

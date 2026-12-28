@@ -130,7 +130,10 @@ class TestSHPBSimulationActivityShape:
         g.add((result, RDF.type, DYN.SHPBSimulationResult))
         g.add((s, PROV.generated, result))
         g.add((s, DYN.hasAnalysisFile, _artifact(g, "SimRun_full_KFile")))
-        g.add((s, DYN.hasSoftwareModel, DYN.LSDYNA_R14))
+        g.add((s, DYN.hasSoftwareModel, DYN.LSDYNA_Solver))
+        g.add((s, DYN.hasSolverVersion, Literal("smp d R14", datatype=XSD.string)))
+        g.add((s, DYN.hasSolverRevision, Literal("R14.1.1-8-g2ef819c24f", datatype=XSD.string)))
+        g.add((s, DYN.hasSolverPrecision, Literal("Double precision (I8R8)", datatype=XSD.string)))
         g.add((s, DYN.hasMaterialModel, DYN.JohnsonCook_SS316L))
         g.add((s, DYN.hasProcessorCount, Literal(24, datatype=XSD.integer)))
         g.add((s, DYN.hasSimulationStatus, Literal("Completed")))
@@ -152,6 +155,16 @@ class TestSHPBSimulationActivityShape:
 
     def test_zero_processors_violates(self, shapes_graph):
         assert _validate(_activity(processor_count=0), shapes_graph) is False
+
+    @pytest.mark.parametrize("pred", [DYN.hasSolverVersion, DYN.hasSolverRevision,
+                                      DYN.hasSolverPrecision])
+    def test_one_solver_build_per_run(self, shapes_graph, pred):
+        g = _activity()
+        s = next(g.subjects(RDF.type, DYN.SHPBSimulationActivity))
+        g.add((s, pred, Literal("R14", datatype=XSD.string)))
+        assert _validate(g, shapes_graph) is True
+        g.add((s, pred, Literal("R15", datatype=XSD.string)))
+        assert _validate(g, shapes_graph) is False
 
     def test_generated_must_be_result(self, shapes_graph):
         # prov:generated pointing at a non-SHPBSimulationResult node fails

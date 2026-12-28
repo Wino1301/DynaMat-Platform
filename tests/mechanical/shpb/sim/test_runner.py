@@ -179,6 +179,49 @@ class TestScanSolverOutput:
         assert len(errors) == 2
 
 
+# The head of a real messag (DYNML-SS316-0039 SimRun_001, 2026-08-28), banner only.
+_BANNER = """\
+     |  LS-DYNA, A Program for Nonlinear Dynamic         |
+     |  Analysis of Structures in Three Dimensions       |
+     |  Version : smp d R14                              |
+     |  Revision: R14.1.1-8-g2ef819c24f                  |
+     |                                                   |
+     |  Features enabled in this version:                |
+     |    Shared Memory Parallel (SMP)                   |
+     |  Platform   : WINDOWS X64 SSE2                    |
+     |  OS Level   : Windows 10/11                       |
+     |  Compiler   : Intel Fortran Compiler 19.0 SSE2    |
+     |  Precision  : Double precision (I8R8)             |
+"""
+
+
+class TestSolverBanner:
+    """H35: the run states the solver build, read from the banner LS-DYNA prints."""
+
+    def test_reads_version_revision_precision(self):
+        assert R.parse_solver_banner(_BANNER) == R.SolverBuild(
+            "smp d R14", "R14.1.1-8-g2ef819c24f", "Double precision (I8R8)")
+
+    def test_no_banner_is_none(self):
+        assert R.parse_solver_banner(_NORMAL_LOG) is None
+
+    def test_a_field_not_printed_is_none(self):
+        text = "\n".join(line for line in _BANNER.splitlines() if "Precision" not in line)
+        assert R.parse_solver_banner(text).precision is None
+
+    def test_reads_the_first_log_that_prints_it(self, tmp_path):
+        (tmp_path / "messag").write_text(_NORMAL_LOG, encoding="utf-8")
+        (tmp_path / "d3hsp").write_text(_BANNER + _NORMAL_LOG, encoding="utf-8")
+        assert R.read_solver_build(tmp_path).revision == "R14.1.1-8-g2ef819c24f"
+
+    def test_no_logs_is_none(self, tmp_path):
+        assert R.read_solver_build(tmp_path) is None
+
+    def test_reads_only_the_head_of_a_log(self, tmp_path):
+        (tmp_path / "d3hsp").write_text("x\n" * R._BANNER_LINES + _BANNER, encoding="utf-8")
+        assert R.read_solver_build(tmp_path) is None
+
+
 class TestCheckErrorTermination:
 
     def test_raises_with_solver_diagnostic(self, tmp_path):
@@ -333,6 +376,47 @@ class TestRunOperatorAndVersion:
         assert rec.code == Config.CODE  # the code the run is built with
         assert rec.operator_uri == "dyn:User_Test"
         assert rec.created_by_uri == "dyn:User_Test"
+        assert (rec.solver_version, rec.solver_revision) == (None, None)  # no solve, no build
+
+    @pytest.mark.parametrize("banner", [True, False])
+    def test_a_solve_records_the_build_or_warns(self, monkeypatch, tmp_path, ontology_manager, banner):
+        from dynamat.gui.parsers import simulation_writer as W
+
+        resolved = self._ready(monkeypatch, tmp_path)
+        deck = tmp_path / "deck.k"
+        deck.write_text("*KEYWORD\n*END\n", encoding="utf-8")
+        monkeypatch.setattr(R, "prepare_deck", lambda *a, **k: (None, deck))
+        from dynamat.config import config as cfg
+        monkeypatch.setattr(cfg, "lsdyna_exe", lambda: "lsdyna.exe")
+        monkeypatch.setattr(cfg, "sim_cpu_affinity", lambda: None)
+        run_dir = resolved.specimen_dir / W.simrun_local_name("DYNML-X-0001", 1)
+
+        def _fake_solve(deck_path, **kwargs):
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "messag").write_text((_BANNER if banner else "") + _NORMAL_LOG, encoding="utf-8")
+
+        monkeypatch.setattr(R, "solve_lsdyna", _fake_solve)
+        monkeypatch.setattr(R, "postprocess_run", lambda *a, **k: None)
+        captured = {}
+
+        def _fake_write(om, record, **kwargs):
+            captured["record"] = record
+            from types import SimpleNamespace
+            return SimpleNamespace(ttl_path=None)
+
+        monkeypatch.setattr(W, "write_sim_run_bundle", _fake_write)
+        monkeypatch.setattr("dynamat.ontology.kept_analyses.unkept_note", lambda folder: "")
+        out = R.run_specimen_simulation(
+            ontology_manager, "DYNML-X-0001", solve=True, operator_uri="dyn:User_Test",
+        )
+        rec = captured["record"]
+        if banner:
+            assert (rec.solver_version, rec.solver_revision, rec.solver_precision) == (
+                "smp d R14", "R14.1.1-8-g2ef819c24f", "Double precision (I8R8)")
+            assert not any("version banner" in w for w in out.warnings)
+        else:
+            assert rec.solver_revision is None
+            assert any("version banner" in w for w in out.warnings)
 
 
 class TestBuildRunPlan:

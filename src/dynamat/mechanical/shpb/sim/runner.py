@@ -12,7 +12,9 @@ The consumer half of the SHPB-sim pipeline. For each specimen it:
    time" decision — a duplicate ``mid`` in both the ``*INCLUDE``'d mesh
    and the deck would error in LS-DYNA);
 4. assembles the deck (:func:`...sim.deck_builder.build_deck`);
-5. solves with LS-DYNA (``run_dyna``) — **gated**, workstation-only;
+5. solves with LS-DYNA (``run_dyna``) — **gated**, workstation-only —
+   and reads the build that solved from the solver's banner
+   (:func:`read_solver_build`);
 6. post-processes the ``binout`` into a stress-strain CSV (:mod:`...sim.
    postprocess`) — **gated**, needs ``ansys.dpf.core``;
 7. writes the SimRun bundle TTL (:func:`...gui.parsers.simulation_writer`).
@@ -33,6 +35,9 @@ Ontology Terms
   :func:`specimen_geometry` for the stress-strain reduction
 - ``dyn:SHPBSimulationActivity`` — the run record written per solve via
   :mod:`dynamat.gui.parsers.simulation_writer`
+- ``dyn:hasSolverVersion`` / ``dyn:hasSolverRevision`` /
+  ``dyn:hasSolverPrecision`` — the solver build, as
+  :func:`read_solver_build` reads it from the run's logs
 
 Related Modules
 ---------------
@@ -50,7 +55,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from ._rdf import DYN, parse_ttl, qv_numeric
 from .resolver import (
@@ -92,6 +97,10 @@ _SOLVER_ERROR = re.compile(r"^\s*\*\*\*\s+Error\s+\d+", re.IGNORECASE)
 _SOLVER_LOGS: tuple[str, ...] = ("messag", "lsrun.out.txt", "d3hsp")
 #: Cap on solver-error lines quoted into the raised message.
 _MAX_REPORTED_ERROR_LINES = 12
+#: One field of LS-DYNA's start-up banner, e.g. "|  Revision: R14.1.1-8-g2ef819c24f   |".
+_BANNER_FIELD = re.compile(r"^\s*\|\s*(Version|Revision|Precision)\s*:\s*(.*?)\s*\|\s*$")
+#: Lines read from the top of a log for the banner (it ends near line 75; d3hsp runs to MBs).
+_BANNER_LINES = 200
 
 #: Whether this platform can pin the solver to a CPU set. The
 #: sched_*affinity pair is Linux-only — absent on Windows and macOS.
@@ -267,6 +276,69 @@ def scan_solver_output(text: str) -> tuple[bool, list[str]]:
         else:
             i += 1
     return bool(_ERROR_TERMINATION.search(text)), errors
+
+
+class SolverBuild(NamedTuple):
+    """The solver build a run used, each field as the solver printed it (``None``: not printed)."""
+
+    version: str | None
+    revision: str | None
+    precision: str | None
+
+
+def parse_solver_banner(text: str) -> SolverBuild | None:
+    """
+    Read the version, revision and precision from LS-DYNA's start-up banner.
+
+    Parameters
+    ----------
+    text : str
+        The top of a solver log (``messag``, ``lsrun.out.txt``, ``d3hsp``).
+
+    Returns
+    -------
+    SolverBuild or None
+        The first ``Version :``, ``Revision:`` and ``Precision :`` fields
+        of the banner, whitespace-trimmed; ``None`` when the text prints
+        none of them.
+    """
+    found: dict[str, str] = {}
+    for line in text.splitlines():
+        match = _BANNER_FIELD.match(line)
+        if match:
+            found.setdefault(match.group(1).lower(), match.group(2))
+    if not found:
+        return None
+    return SolverBuild(found.get("version"), found.get("revision"), found.get("precision"))
+
+
+def read_solver_build(work_dir: Path) -> SolverBuild | None:
+    """
+    Read the build that solved in *work_dir* from the first log that prints the banner.
+
+    Scans :data:`_SOLVER_LOGS` in order, the first :data:`_BANNER_LINES`
+    lines of each.
+
+    Parameters
+    ----------
+    work_dir : pathlib.Path
+        The run folder the solver wrote into.
+
+    Returns
+    -------
+    SolverBuild or None
+        ``None`` when no log exists or none prints the banner.
+    """
+    for name in _SOLVER_LOGS:
+        log = Path(work_dir) / name
+        if not log.is_file():
+            continue
+        with log.open(encoding="utf-8", errors="ignore") as handle:
+            head = "".join(line for _, line in zip(range(_BANNER_LINES), handle))
+        build = parse_solver_banner(head)
+        if build is not None:
+            return build
+    return None
 
 
 def check_error_termination(work_dir: Path) -> None:
@@ -765,6 +837,8 @@ def run_specimen_simulation(
         )
 
     exe = config.lsdyna_exe()
+    warnings = list(resolved.warnings)
+    build: SolverBuild | None = None
     if solve and not exe:
         message = "LS-DYNA executable not configured (paths.json lsdyna_exe); deck assembled only"
         logger.warning(message)
@@ -782,6 +856,12 @@ def run_specimen_simulation(
             message = f"LS-DYNA solve failed: {exc}"
             logger.exception("Solve failed for %s", specimen_id)
         duration_s = _time.perf_counter() - t0
+        build = read_solver_build(run_dir)
+        if build is None:
+            warnings.append(
+                f"LS-DYNA printed no version banner in {', '.join(_SOLVER_LOGS)}: "
+                "the record states no solver version"
+            )
 
         if status == "Completed":
             binout = next(run_dir.glob("binout*"), run_dir / "binout")
@@ -827,6 +907,9 @@ def run_specimen_simulation(
         created_date=ended.isoformat(),
         app_version=app_version,
         code=running_code(),
+        solver_version=build.version if build else None,
+        solver_revision=build.revision if build else None,
+        solver_precision=build.precision if build else None,
         artifacts=artifacts,
     )
     write_result = write_sim_run_bundle(
@@ -840,7 +923,7 @@ def run_specimen_simulation(
         run_number=n, deck_path=deck_path, csv_path=csv_path,
         ttl_path=write_result.ttl_path,
         message=". ".join(part for part in (message or f"{status} (SimRun_{n:03d})", note) if part),
-        warnings=list(resolved.warnings),
+        warnings=warnings,
     )
 
 
