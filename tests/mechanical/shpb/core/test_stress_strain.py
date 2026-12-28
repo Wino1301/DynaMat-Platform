@@ -437,10 +437,59 @@ class TestThreeWaveMethods:
         )
 
     def test_particle_velocity_3w(self, calc):
-        inc = np.array([0.001, 0.002])
+        # v_1 = c(ε_i - ε_r).  Signs as the processed files store them:
+        # the incident pulse compressive (negative), the reflected one
+        # tensile (positive).
+        inc = np.array([-0.001, -0.002])
         ref = np.array([0.0005, 0.001])
         v = calc.particle_velocity_3w(inc, ref)
-        np.testing.assert_allclose(v, np.abs(_BAR_C * (inc + ref)))
+        np.testing.assert_allclose(v, np.abs(_BAR_C * (inc - ref)))
+        np.testing.assert_array_equal(v, calc.input_face_velocity(inc, ref))
+
+    def test_particle_velocity_3w_at_equilibrium_is_not_the_output_face(self, calc):
+        # At equilibrium ε_i + ε_r = ε_t, so the sum the method used to
+        # take gave the output-face velocity and lay on the 1-wave
+        # curve.  DYNML-SS316-0016 at 60 µs: input face 26.4 m/s,
+        # output face 11.8 m/s.
+        inc, ref = np.array([-3.852e-3]), np.array([1.470e-3])
+        trs = inc + ref
+        assert calc.particle_velocity_3w(inc, ref)[0] == pytest.approx(26.36, abs=0.01)
+        assert calc.output_face_velocity(trs)[0] == pytest.approx(11.80, abs=0.01)
+
+    def test_bar_displacement_3w(self, calc):
+        # u_1 = c ∫(ε_i - ε_r) dt: constant pulses give a straight line,
+        # the running integral of the 3-wave velocity.
+        n, dt = 101, 1e-7
+        inc = np.full(n, -2e-3)
+        ref = np.full(n, 1e-3)
+        u = calc.bar_displacement_3w(inc, ref, dt=dt)
+        np.testing.assert_allclose(u, _BAR_C * 3e-3 * np.arange(n) * dt)
+        np.testing.assert_allclose(
+            u,
+            cumulative_trapezoid(calc.particle_velocity_3w(inc, ref), dx=dt, initial=0),
+        )
+
+    def test_calculate_writes_the_input_face_columns(self):
+        # The orchestrator's 3-wave velocity column is the input-face
+        # column, and its displacement integrates it.
+        calc = StressStrainCalculator(
+            bar_area=_BAR_AREA, bar_wave_speed=_BAR_C,
+            bar_elastic_modulus=_BAR_E,
+            specimen_area=_SPEC_AREA, specimen_height=_SPEC_H,
+            strain_scale_factor=1.0,
+        )
+        n, front, dt = 200, 50, 1e-7
+        t = (np.arange(n) - front) * dt
+        inc = np.where(t >= 0, -2e-3, 0.0)
+        ref = np.where(t >= 0, 0.8e-3, 0.0)
+        results = calc.calculate(inc, inc + ref, ref, t)
+        np.testing.assert_array_equal(
+            results['particle_velocity_3w'], results['input_face_velocity'],
+        )
+        np.testing.assert_allclose(
+            results['bar_displacement_3w'],
+            cumulative_trapezoid(results['input_face_velocity'], dx=dt, initial=0),
+        )
 
     def test_bar_force_3w(self, calc):
         inc = np.array([0.001])

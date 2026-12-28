@@ -1138,13 +1138,25 @@ class StressStrainCalculator:
     # ==================== INDIVIDUAL 3-WAVE METHODS ====================
 
     def particle_velocity_3w(self, incident_norm: np.ndarray, reflected_norm: np.ndarray) -> np.ndarray:
-        """Particle velocity at input bar face (3-wave). SI unit: m/s."""
-        return np.abs(self.bar_wave_speed * (incident_norm + reflected_norm))
+        """Particle velocity at the input bar face (3-wave), v₁ = c_b(ε_i − ε_r). SI unit: m/s.
+
+        The incident and reflected waves travel in opposite directions,
+        so their particle velocities subtract at the face; the sum
+        ε_i + ε_r is the combination for force (:meth:`bar_force_3w`).
+        The same quantity as :meth:`input_face_velocity`, which it
+        returns, so the formula lives in one place.
+        """
+        return self.input_face_velocity(incident_norm, reflected_norm)
 
     def bar_displacement_3w(self, incident_norm: np.ndarray, reflected_norm: np.ndarray, dt: float = 1e-6) -> np.ndarray:
-        """Bar displacement at input face via time integration (3-wave). SI unit: m."""
+        """Input bar face displacement (3-wave), u₁ = c_b ∫(ε_i − ε_r) dt. SI unit: m.
+
+        The time integral of :meth:`particle_velocity_3w`, from the
+        first sample, as :meth:`bar_displacement_1w` integrates the
+        transmitted pulse.
+        """
         return np.abs(self.bar_wave_speed * cumulative_trapezoid(
-            incident_norm + reflected_norm, dx=dt, initial=0
+            incident_norm - reflected_norm, dx=dt, initial=0
         ))
 
     def bar_force_3w(self, incident_norm: np.ndarray, reflected_norm: np.ndarray) -> np.ndarray:
@@ -1174,7 +1186,7 @@ class StressStrainCalculator:
         )
 
     def stress_3w(self, incident_norm: np.ndarray, reflected_norm: np.ndarray) -> np.ndarray:
-        """Engineering stress (3-wave). Unit: MPa."""
+        """Engineering stress (3-wave). SI unit: Pa."""
         return np.abs(self.bar_elastic_modulus * self.area_ratio * (incident_norm + reflected_norm))
 
     def true_strain_3w(self, strain_3w_arr: np.ndarray) -> np.ndarray:
@@ -1182,7 +1194,7 @@ class StressStrainCalculator:
         return -np.log(1 - strain_3w_arr)
 
     def true_stress_3w(self, stress_3w_arr: np.ndarray, strain_3w_arr: np.ndarray) -> np.ndarray:
-        """True stress from engineering stress and strain magnitude (3-wave, compression). Unit: MPa."""
+        """True stress from engineering stress and strain magnitude (3-wave, compression). SI unit: Pa."""
         return stress_3w_arr * (1 - strain_3w_arr)
 
     def true_strain_rate_3w(self, strain_rate_3w_arr: np.ndarray, strain_3w_arr: np.ndarray) -> np.ndarray:
