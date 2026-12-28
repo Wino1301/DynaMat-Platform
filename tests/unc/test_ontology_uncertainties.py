@@ -5,12 +5,17 @@ Validates that:
 - Bar individuals have QV BNodes with uncertainties
 - Strain gauge individuals have gauge factor uncertainty
 - Uncertainty values match the expected relative budgets
-- A material wave speed carries the budget of its origin: 1 % for a
-  literature value, or the GUM propagation of the record's own E and
-  density budgets when the value was derived as sqrt(E/rho)
+- Every wave speed of every catalog material carries the budget of its
+  origin: the GUM propagation of the record's own E and density when it
+  was derived as sqrt(E/rho), the spread of the tests it names when it is
+  a consensus
 - Every measured property of every catalog material carries a plausible
-  uncertainty, and a coverage guard fails when the catalog gains a
-  material these lists do not name
+  uncertainty; only a cited literature yield strength, K or n may have
+  none, when its source states none
+
+The catalog-wide checks take their materials from the catalog itself, so
+a new material is checked without an edit here.  A failure names every
+material and value at fault.
 
 A material a lab's catalog does not hold is skipped, not failed.
 """
@@ -18,7 +23,7 @@ A material a lab's catalog does not hold is skipped, not failed.
 import math
 
 import pytest
-from rdflib import Namespace, URIRef
+from rdflib import DCTERMS, PROV, RDF, Graph, Namespace, URIRef
 
 from dynamat.ontology.qudt.qudt_converter import QUDTConverter
 
@@ -42,12 +47,35 @@ def _require_material(graph, mat_uri):
         pytest.skip(f"{str(mat_uri).split('#')[1]} is not in this catalog")
 
 
-def _qv_properties(graph, subject):
-    """Return ``{property: qv_node}`` for every QuantityValue on ``subject``."""
-    return {
-        p: o for p, o in graph.predicate_objects(subject)
+def _catalog_materials(ontology_manager):
+    """Return every material URI of the loaded catalog, sorted."""
+    return sorted({
+        URIRef(m["material"])
+        for m in ontology_manager.domain_queries.get_available_materials()
+    })
+
+
+def _qv_nodes(graph, subject):
+    """Return ``(property, qv_node)`` for every QuantityValue on ``subject``.
+
+    A property may hold several values (one per reference, or an entered
+    value beside a consensus); each is returned.
+    """
+    return sorted(
+        (p, o) for p, o in graph.predicate_objects(subject)
         if graph.value(o, QUDT.numericValue) is not None
-    }
+    )
+
+
+def _is_consensus(graph, node):
+    """Whether a QV node was written by the ConsensusRunner."""
+    return str(graph.value(node, DCTERMS.source)) == "Consensus"
+
+
+def _entered(graph, subject, prop):
+    """Return the QV nodes of ``prop`` that a person entered (no consensus)."""
+    return [o for p, o in _qv_nodes(graph, subject)
+            if p == prop and not _is_consensus(graph, o)]
 
 
 def _get_qv_uncertainty(graph, subject_uri, property_uri):
@@ -73,6 +101,9 @@ def _get_qv_uncertainty(graph, subject_uri, property_uri):
 # Material property uncertainties
 # ============================================================================
 
+# The flat schedule assigned on 2026-03-25 (4e482ba9) to the literature
+# values of that day.  It pins those entries only; a later material carries
+# the budget of its own source and needs no line here.
 # (material_uri, property_name, expected_rel_percent)
 _MATERIAL_BUDGET = [
     # Al6061-T6
@@ -97,6 +128,12 @@ _MATERIAL_BUDGET = [
     # CU101
     (DYN.CU101, DYN.hasElasticModulus, 3.0),
     (DYN.CU101, DYN.hasDensity, 0.5),
+    # Entered wave speeds of the same schedule
+    (DYN.Al6061_T6, DYN.hasWaveSpeed, 1.0),
+    (DYN.A356, DYN.hasWaveSpeed, 1.0),
+    (DYN.SS316, DYN.hasWaveSpeed, 1.0),
+    (DYN.C350_Maraging, DYN.hasWaveSpeed, 1.0),
+    (DYN.CU101, DYN.hasWaveSpeed, 1.0),
 ]
 
 
@@ -107,44 +144,36 @@ class TestMaterialUncertainties:
                              ids=[f"{str(m).split('#')[1]}_{str(p).split('#')[1]}"
                                   for m, p, _ in _MATERIAL_BUDGET])
     def test_material_uncertainty_budget(self, ontology_manager, mat_uri, prop_uri, expected_pct):
-        _require_material(ontology_manager.graph, mat_uri)
-        val, unc = _get_qv_uncertainty(ontology_manager.graph, str(mat_uri), str(prop_uri))
-        assert val is not None, f"Missing numeric value for {prop_uri}"
-        assert unc is not None, f"Missing standardUncertainty for {prop_uri}"
-        assert unc > 0, f"Uncertainty must be positive"
-        actual_pct = (unc / abs(val)) * 100
-        assert actual_pct == pytest.approx(expected_pct, abs=0.1), \
-            f"Expected {expected_pct}% rel unc, got {actual_pct:.2f}%"
+        graph = ontology_manager.graph
+        _require_material(graph, mat_uri)
+        nodes = _entered(graph, mat_uri, prop_uri)
+        assert nodes, f"Missing numeric value for {prop_uri}"
+        for node in nodes:
+            val, unc, _ = _read_qv(graph, node)
+            assert unc is not None, f"Missing standardUncertainty for {prop_uri}"
+            assert unc > 0, "Uncertainty must be positive"
+            actual_pct = (unc / abs(val)) * 100
+            assert actual_pct == pytest.approx(expected_pct, abs=0.1), \
+                f"Expected {expected_pct}% rel unc, got {actual_pct:.2f}%"
 
 
 # ============================================================================
-# Material wave speed: literature budget or propagated from E and density
+# Wave speed: each value carries the budget of its origin
 # ============================================================================
 
-# The flat budgets above were assigned on 2026-03-25 (4e482ba9) when every
-# catalog material carried literature values: E 3 %, wave speed 1 %,
-# density 0.5 %.  A wave speed the lab derives from the record's own
-# entries, c = sqrt(E / rho), cannot be that certain: to first order with
-# E and rho uncorrelated, u_c / c = 1/2 * sqrt((u_E / E)**2 + (u_rho / rho)**2),
-# which is 1.52 % on the 3 % / 0.5 % schedule.  Al7075-T6 was re-entered
-# that way on 2026-10-07 (data repo 91d9739db: 5051.3 +/- 76.8 m/s,
-# replacing the literature 5047 +/- 50.47 m/s), and a flat 1 % pin would
-# demand an understated uncertainty.  The rule below accepts each origin
-# with its own budget and still fails a derived value whose uncertainty
-# was not propagated.
-_WAVE_SPEED_MATERIALS = [
-    DYN.Al6061_T6,
-    DYN.Al7075_T6,
-    DYN.A356,
-    DYN.SS316,
-    DYN.C350_Maraging,
-    DYN.CU101,
-    DYN.Al2024_T4,
-    DYN.ST4140,
-]
+# A material may hold several wave speeds: one a person set (literature or a
+# derivation) and one determined by the consensus of the lab's tests.  Each
+# is checked by its own origin:
+# - derived from the record's own entries, c = sqrt(E / rho): to first order
+#   with E and rho uncorrelated,
+#   u_c / c = 1/2 * sqrt((u_E / E)**2 + (u_rho / rho)**2);
+# - consensus: it must name the tests it was computed from.  Its uncertainty
+#   is their scaled MAD, so no fixed percentage applies;
+# - any other set value: the plausibility check below, and the 2026-03-25
+#   schedule above where it applies.
 
-# Relative budget (%) of a literature wave speed (2026-03-25 schedule).
-_LITERATURE_WAVE_SPEED_PCT = 1.0
+# What the citation of a derived wave speed states.
+_DERIVED_CITATION = "sqrt(E/rho)"
 
 # A stored wave speed within this relative distance of sqrt(E/rho) was
 # derived from the record's E and density.  Derived entries are stored
@@ -154,78 +183,133 @@ _LITERATURE_WAVE_SPEED_PCT = 1.0
 _DERIVED_REL_TOL = 1e-4
 
 
-def _get_qv(graph, subject, prop):
-    """Return ``(value, uncertainty, unit_uri)`` of a QV node, or Nones."""
-    node = graph.value(subject, prop)
-    if node is None:
-        return None, None, None
-    val = graph.value(node, QUDT.numericValue)
+def _read_qv(graph, node):
+    """Return ``(value, uncertainty, unit_uri)`` of a QV node."""
     unc = graph.value(node, QUDT.standardUncertainty)
     unit = graph.value(node, QUDT.unit)
     return (
-        float(val) if val is not None else None,
+        float(graph.value(node, QUDT.numericValue)),
         float(unc) if unc is not None else None,
         str(unit) if unit is not None else None,
     )
 
 
+def _derived_wave_speeds(graph, converter, subject):
+    """Return ``(sqrt(E/rho) in m/s, propagated relative uncertainty in %)``.
+
+    One entry per pair of an entered elastic modulus and density.
+    """
+    derived = []
+    for e_node in _entered(graph, subject, DYN.hasElasticModulus):
+        for rho_node in _entered(graph, subject, DYN.hasDensity):
+            e, u_e, e_unit = _read_qv(graph, e_node)
+            rho, u_rho, rho_unit = _read_qv(graph, rho_node)
+            if u_e is None or u_rho is None:
+                continue
+            derived.append((
+                math.sqrt(converter.to_si(e, e_unit) / converter.to_si(rho, rho_unit)),
+                50 * math.hypot(u_e / e, u_rho / rho),
+            ))
+    return derived
+
+
+def _wave_speed_problem(graph, converter, subject, node):
+    """Return why a wave speed does not fit its origin, or ``None``."""
+    c, u_c, unit = _read_qv(graph, node)
+    if u_c is None or u_c <= 0:
+        return f"{c} has no positive standardUncertainty"
+
+    if _is_consensus(graph, node):
+        activity = graph.value(node, PROV.wasGeneratedBy)
+        if (activity, RDF.type, DYN.ConsensusActivity) not in graph:
+            return f"consensus {c} names no ConsensusActivity"
+        if (activity, PROV.wasInformedBy, None) not in graph:
+            return f"consensus {c} names no contributing test"
+        return None
+
+    c_si = converter.to_si(c, unit)
+    matching = [pct for speed, pct in _derived_wave_speeds(graph, converter, subject)
+                if abs(c_si - speed) / speed <= _DERIVED_REL_TOL]
+    if not matching:
+        if _DERIVED_CITATION in str(graph.value(node, DCTERMS.bibliographicCitation)):
+            return f"{c} is cited as {_DERIVED_CITATION} but the entered E and density give another value"
+        return None
+    actual_pct = u_c / abs(c) * 100
+    if not any(actual_pct == pytest.approx(pct, abs=0.1) for pct in matching):
+        return (f"{c} is {_DERIVED_CITATION}: expected {matching[0]:.2f}% rel unc, "
+                f"got {actual_pct:.2f}%")
+    return None
+
+
 class TestWaveSpeedUncertainty:
-    """A wave speed carries the budget of its origin (see block comment)."""
+    """Every wave speed, set or determined, carries the budget of its origin."""
 
-    @pytest.mark.parametrize("mat_uri", _WAVE_SPEED_MATERIALS,
-                             ids=[str(m).split('#')[1] for m in _WAVE_SPEED_MATERIALS])
-    def test_wave_speed_budget(self, ontology_manager, mat_uri):
+    def test_every_wave_speed_fits_its_origin(self, ontology_manager):
         graph = ontology_manager.graph
-        _require_material(graph, mat_uri)
-        c, u_c, c_unit = _get_qv(graph, mat_uri, DYN.hasWaveSpeed)
-        e, u_e, e_unit = _get_qv(graph, mat_uri, DYN.hasElasticModulus)
-        rho, u_rho, rho_unit = _get_qv(graph, mat_uri, DYN.hasDensity)
-        assert c is not None and u_c is not None and u_c > 0
-        assert e is not None and u_e is not None
-        assert rho is not None and u_rho is not None
-
         converter = QUDTConverter(ontology_manager.qudt_manager)
-        c_si = converter.to_si(c, c_unit)
-        c_from_e_rho = math.sqrt(converter.to_si(e, e_unit)
-                                 / converter.to_si(rho, rho_unit))
+        checked, problems = 0, []
+        for material in _catalog_materials(ontology_manager):
+            for prop, node in _qv_nodes(graph, material):
+                if prop != DYN.hasWaveSpeed:
+                    continue
+                checked += 1
+                problem = _wave_speed_problem(graph, converter, material, node)
+                if problem:
+                    problems.append(f"{material.split('#')[-1]}: {problem}")
+        if not checked:
+            pytest.skip("no material of this catalog has a wave speed")
+        assert not problems, "\n".join(problems)
 
-        actual_pct = u_c / abs(c) * 100
-        if abs(c_si - c_from_e_rho) / c_from_e_rho <= _DERIVED_REL_TOL:
-            expected_pct = 50 * math.hypot(u_e / e, u_rho / rho)
-            origin = "derived sqrt(E/rho)"
-        else:
-            expected_pct = _LITERATURE_WAVE_SPEED_PCT
-            origin = "literature"
-        assert actual_pct == pytest.approx(expected_pct, abs=0.1), (
-            f"{origin} wave speed: expected {expected_pct:.2f}% rel unc, "
-            f"got {actual_pct:.2f}%"
-        )
+    # E = 200 GPa +/- 3 %, rho = 8000 kg/m3 +/- 0.5 %: c = 5000 m/s +/- 1.52 %
+    @pytest.mark.parametrize("wave_speed,expected", [
+        ('"5000"^^xsd:double ; qudt:standardUncertainty 76.0', None),
+        ('"5000"^^xsd:double ; qudt:standardUncertainty 50.0', "expected 1.52%"),
+        ('"5000"^^xsd:double', "no positive standardUncertainty"),
+        ('"5100"^^xsd:double ; qudt:standardUncertainty 77.0 ; '
+         'dc:bibliographicCitation "Derived: sqrt(E/rho)"', "give another value"),
+        ('"5100"^^xsd:double ; qudt:standardUncertainty 100.0 ; dc:source "Literature"', None),
+        ('"5090"^^xsd:double ; qudt:standardUncertainty 7.0 ; dc:source "Consensus" ; '
+         'prov:wasGeneratedBy [ a dyn:ConsensusActivity ; prov:wasInformedBy dyn:T1 ]', None),
+        ('"5090"^^xsd:double ; qudt:standardUncertainty 7.0 ; dc:source "Consensus" ; '
+         'prov:wasGeneratedBy [ a dyn:ConsensusActivity ]', "no contributing test"),
+    ], ids=["derived", "derived_understated", "no_uncertainty", "derived_stale",
+            "literature", "consensus", "consensus_without_tests"])
+    def test_the_rule_itself(self, ontology_manager, wave_speed, expected):
+        graph = Graph().parse(format="turtle", data=f"""
+            @prefix dyn: <{DYN}> . @prefix qudt: <{QUDT}> . @prefix prov: <{PROV}> .
+            @prefix dc: <{DCTERMS}> .
+            @prefix unit: <http://qudt.org/vocab/unit/> .
+            @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+            dyn:M dyn:hasElasticModulus [ qudt:numericValue 200000.0 ;
+                    qudt:standardUncertainty 6000.0 ; qudt:unit unit:MegaPA ] ;
+                dyn:hasDensity [ qudt:numericValue 8.0 ;
+                    qudt:standardUncertainty 0.04 ; qudt:unit unit:GM-PER-CentiM3 ] ;
+                dyn:hasWaveSpeed [ qudt:unit unit:M-PER-SEC ; qudt:numericValue {wave_speed} ] .
+        """)
+        problem = _wave_speed_problem(
+            graph, QUDTConverter(ontology_manager.qudt_manager), DYN.M,
+            graph.value(DYN.M, DYN.hasWaveSpeed))
+        assert problem is None if expected is None else expected in problem
 
 
 # ============================================================================
 # Every catalog material: plausible uncertainty on every measured property
 # ============================================================================
 
-# Every catalog material these tests know.  The flat 2026-03-25 schedule
-# above covers only the first six; the later entries carry per-source
-# budgets, so for them this checks presence and plausibility only.
-# SS316_A356 is a composite with no measured properties of its own.
-_CATALOG_MATERIALS = [
-    DYN.Al6061_T6,
-    DYN.Al7075_T6,
-    DYN.A356,
-    DYN.SS316,
-    DYN.C350_Maraging,
-    DYN.CU101,
-    DYN.Al2024_T4,
-    DYN.ST1018,
-    DYN.ST4140,
-]
-
 # Smallest plausible relative uncertainty (%).  The tightest real entries
 # are densities at ~0.13 %; an uncertainty entered in a unit 1000x larger
 # than the value's (e.g. GPa against an MPa value) lands near 0.001 %.
 _MIN_REL_UNC_PCT = 0.05
+
+# The power law of a material (sigma_y, K, n), quoted from papers and data
+# sheets that mostly state no uncertainty.  The shot predictor reads the
+# values alone and no uncertainty budget uses them, so a cited literature
+# value may leave it out: an invented one would be worse than none.
+_UNCERTAINTY_OPTIONAL = {
+    DYN.hasYieldStrength,
+    DYN.hasHardeningConstant,
+    DYN.hasHardeningExponent,
+}
 
 # Known catalog entries to revise (data repo, not platform code), keyed by
 # (material, property).  The test ignores these but fails once one of
@@ -240,11 +324,15 @@ _KNOWN_CATALOG_ISSUES: dict = {
 }
 
 
-def _uncertainty_problem(graph, node):
-    """Return why a QV node's uncertainty is implausible, or ``None``."""
+def _uncertainty_problem(graph, prop, node):
+    """Return why the uncertainty of a value of ``prop`` is implausible, or ``None``."""
     val = float(graph.value(node, QUDT.numericValue))
     unc = graph.value(node, QUDT.standardUncertainty)
     if unc is None:
+        if (prop in _UNCERTAINTY_OPTIONAL
+                and str(graph.value(node, DCTERMS.source)) == "Literature"
+                and graph.value(node, DCTERMS.bibliographicCitation) is not None):
+            return None
         return "no standardUncertainty"
     if not float(unc) > 0:
         return f"uncertainty {float(unc)} is not positive"
@@ -256,50 +344,41 @@ def _uncertainty_problem(graph, node):
 
 
 class TestCatalogMaterialUncertainties:
-    """Every measured property of a catalog material carries a plausible uncertainty."""
+    """Every measured value of every catalog material carries a plausible uncertainty."""
 
-    @pytest.mark.parametrize("mat_uri", _CATALOG_MATERIALS,
-                             ids=[str(m).split("#")[1] for m in _CATALOG_MATERIALS])
-    def test_every_property_has_plausible_uncertainty(self, ontology_manager, mat_uri):
+    def test_every_value_has_plausible_uncertainty(self, ontology_manager):
         graph = ontology_manager.graph
-        _require_material(graph, mat_uri)
-        qvs = _qv_properties(graph, mat_uri)
-        assert qvs, "material carries no measured properties"
-        problems, fixed = [], []
-        for prop, node in sorted(qvs.items()):
-            name = str(prop).split("#")[-1]
-            problem = _uncertainty_problem(graph, node)
-            known = (mat_uri, prop) in _KNOWN_CATALOG_ISSUES
-            if problem and not known:
-                problems.append(f"{name}: {problem}")
-            elif known and not problem:
-                fixed.append(name)
-        assert not problems, "; ".join(problems)
+        problems, still_open = [], set()
+        for material in _catalog_materials(ontology_manager):
+            for prop, node in _qv_nodes(graph, material):
+                problem = _uncertainty_problem(graph, prop, node)
+                if not problem:
+                    continue
+                if (material, prop) in _KNOWN_CATALOG_ISSUES:
+                    still_open.add((material, prop))
+                else:
+                    problems.append(f"{material.split('#')[-1]} {prop.split('#')[-1]}: {problem}")
+        assert not problems, f"{len(problems)} values:\n" + "\n".join(problems)
+        fixed = set(_KNOWN_CATALOG_ISSUES) - still_open
         assert not fixed, f"corrected, remove from _KNOWN_CATALOG_ISSUES: {fixed}"
 
-
-class TestCatalogCoverage:
-    """Fail when the catalog holds a material the lists above do not name."""
-
-    def test_every_measured_material_is_listed(self, ontology_manager):
-        graph = ontology_manager.graph
-        catalog = {
-            URIRef(m["material"])
-            for m in ontology_manager.domain_queries.get_available_materials()
-        }
-        measured = {m for m in catalog if _qv_properties(graph, m)}
-        missing = sorted(str(m).split("#")[1] for m in measured - set(_CATALOG_MATERIALS))
-        assert not missing, f"add to _CATALOG_MATERIALS: {missing}"
-
-    def test_every_wave_speed_is_listed(self, ontology_manager):
-        graph = ontology_manager.graph
-        with_c = {
-            URIRef(m["material"])
-            for m in ontology_manager.domain_queries.get_available_materials()
-            if graph.value(URIRef(m["material"]), DYN.hasWaveSpeed) is not None
-        }
-        missing = sorted(str(m).split("#")[1] for m in with_c - set(_WAVE_SPEED_MATERIALS))
-        assert not missing, f"add to _WAVE_SPEED_MATERIALS: {missing}"
+    @pytest.mark.parametrize("prop,rest,expected", [
+        (DYN.hasHardeningConstant, 'dc:source "Literature" ; dc:bibliographicCitation "A paper"', None),
+        (DYN.hasHardeningConstant, 'dc:source "Literature"', "no standardUncertainty"),
+        (DYN.hasHardeningConstant, 'dc:source "User" ; dc:bibliographicCitation "A note"',
+         "no standardUncertainty"),
+        (DYN.hasDensity, 'dc:source "Literature" ; dc:bibliographicCitation "A paper"',
+         "no standardUncertainty"),
+        (DYN.hasHardeningConstant, 'dc:source "Literature" ; dc:bibliographicCitation "A paper" ; '
+         'qudt:standardUncertainty 0.001', "plausibility floor"),
+    ], ids=["cited_literature", "uncited", "user", "budgeted_property", "unit_slip"])
+    def test_the_rule_itself(self, prop, rest, expected):
+        graph = Graph().parse(format="turtle", data=f"""
+            @prefix qudt: <{QUDT}> . @prefix dc: <{DCTERMS}> .
+            <{DYN.M}> <{prop}> [ qudt:numericValue 400.0 ; {rest} ] .
+        """)
+        problem = _uncertainty_problem(graph, prop, graph.value(DYN.M, prop))
+        assert problem is None if expected is None else expected in problem
 
 
 # ============================================================================
