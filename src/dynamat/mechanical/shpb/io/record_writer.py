@@ -132,6 +132,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from rdflib import BNode, Graph, Literal as RDFLiteral, Namespace, URIRef
 from rdflib.namespace import RDF, XSD
 
+from dynamat.file_moves import move_when_free
+
 from . import processed_files
 from .record_setup import TEST_PLACEHOLDER
 
@@ -1357,7 +1359,7 @@ def promote_staging(staging_dir: Path, save_dir: Path) -> list[Path]:
         dst.parent.mkdir(parents=True, exist_ok=True)
         if dst.exists():
             dst.unlink()
-        shutil.move(str(src), str(dst))
+        move_when_free(src, dst)
         moved.append(dst)
     shutil.rmtree(staging_dir, ignore_errors=True)
     return moved

@@ -10,8 +10,9 @@ Validates that:
   records, the test stays, and the run says so; nothing else changes;
 - a kept copy is never touched by a later analysis, and a failed copy leaves
   no partial folder;
-- a copy waits for a program that has one of its files open, and the user is
-  told when it fails all the same;
+- a copy waits for a program that has one of its files open (the shared
+  :func:`dynamat.file_moves.rename_when_free`), and the user is told when it
+  fails all the same;
 - a new record describes the kept versions, so a run's link to a replaced
   file resolves, while the test still names only its current file;
 - the shared walk leaves the copies out, and so do the reference index, the
@@ -38,6 +39,7 @@ from kept_analysis_helpers import (
     CSV_NAME, SPECIMEN_ID as ID, TEST, V1, V2, analyse, run_record, save_run,
 )
 
+from dynamat import file_moves
 from dynamat.config import config
 from dynamat.ontology import kept_analyses as KA
 from dynamat.ontology.payload_checksum import DYN, check_saved_file, recorded_checksums
@@ -132,7 +134,7 @@ class TestACopyThatIsRefused:
                 return rename(path, target)
 
             monkeypatch.setattr(KA.Path, "rename", refused)
-            monkeypatch.setattr(KA, "_RENAME_PAUSE", 0.0)
+            monkeypatch.setattr(file_moves, "_PAUSE", 0.0)
             return tries
 
         return arrange
@@ -147,7 +149,7 @@ class TestACopyThatIsRefused:
 
     @pytest.mark.skipif(sys.platform != "win32", reason="other systems rename a folder that is in use")
     def test_a_file_that_another_program_reads(self, specimens, tmp_path, monkeypatch):
-        files, rename, held = analyse(specimens, V1), KA._rename_when_free, []
+        files, rename, held = analyse(specimens, V1), KA.rename_when_free, []
 
         def while_it_is_read(source, target):
             reader = open(source / "processed" / CSV_NAME, "rb")
@@ -157,13 +159,13 @@ class TestACopyThatIsRefused:
             threading.Timer(0.3, reader.close).start()
             rename(source, target)
 
-        monkeypatch.setattr(KA, "_rename_when_free", while_it_is_read)
+        monkeypatch.setattr(KA, "rename_when_free", while_it_is_read)
         folder, = KA.keep_run_inputs(save_run(tmp_path, files)).folders
         assert held and (folder / "processed" / CSV_NAME).read_bytes() == V1
 
     def test_the_user_is_told_when_it_stays_refused(self, specimens, tmp_path, monkeypatch, refuse, caplog):
         files = analyse(specimens, V1) | analyse(specimens, V1, specimen_id="DYNML-SS316-0041")
-        monkeypatch.setattr(KA, "_RENAME_PATIENCE", 0.0)
+        monkeypatch.setattr(file_moves, "_PATIENCE", 0.0)
         refuse(times=1)
         run = save_run(tmp_path, files)
         before = run_record(run)
@@ -189,7 +191,7 @@ class TestACopyThatIsRefused:
                 path.rename(target / path.name) if path.is_file() else KA.shutil.copytree(path, target / path.name)
             raise PermissionError(13, "Access is denied", str(source))
 
-        monkeypatch.setattr(KA, "_rename_when_free", overtaken)
+        monkeypatch.setattr(KA, "rename_when_free", overtaken)
         kept = KA.keep_run_inputs(save_run(tmp_path, files))
         assert len(kept.folders) == 1 and kept.missing == ()
         assert list(kept.folders[0].parent.iterdir()) == list(kept.folders)
@@ -200,7 +202,7 @@ class TestACopyThatIsRefused:
         current = {}
         for n in (41, 42):
             current |= analyse(specimens, V1, specimen_id=f"DYNML-SS316-00{n}")
-        monkeypatch.setattr(KA, "_RENAME_PATIENCE", 0.0)
+        monkeypatch.setattr(file_moves, "_PATIENCE", 0.0)
         refuse(times=2)
         run = save_run(tmp_path, replaced | current)
         KA.keep_run_inputs(run)

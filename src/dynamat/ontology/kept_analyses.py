@@ -49,6 +49,8 @@ Related Modules
 - :mod:`dynamat.ontology.run_inputs` -- the links a run writes
 - :mod:`dynamat.mechanical.shpb.io.record_writer` -- carries the kept
   versions into a new record
+- :mod:`dynamat.file_moves` -- the rename of a new copy into place, which
+  waits for a program that has one of its files open
 - ``tools/gitea/data-repo/.gitattributes.template`` -- the copied CSVs go
   to Git LFS
 
@@ -73,7 +75,6 @@ import fnmatch
 import logging
 import os
 import shutil
-import time
 import uuid
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass
@@ -81,6 +82,8 @@ from pathlib import Path
 
 from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import PROV, RDF, XSD
+
+from dynamat.file_moves import rename_when_free
 
 from .payload_checksum import (
     DYN,
@@ -101,12 +104,6 @@ logger = logging.getLogger(__name__)
 KEPT_DIR = "analyses"
 
 _PROCESSED_DIR = "processed"
-
-#: Seconds to keep trying to rename a new copy, and between two tries.  Windows
-#: refuses it while another program (a virus scanner, a backup) has one of the
-#: files just written open: about 1 copy in 50, for a fraction of a second.
-_RENAME_PATIENCE = 5.0
-_RENAME_PAUSE = 0.1
 
 
 # ----------------------------------------------------------------------
@@ -431,34 +428,12 @@ def _write_copy(target: Path, files: dict[Path, bytes]) -> None:
             path = staging / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(content)
-        _rename_when_free(staging, target)
+        rename_when_free(staging, target)
     except OSError:
         if not target.is_dir():
             raise
     finally:
         shutil.rmtree(staging, ignore_errors=True)
-
-
-def _rename_when_free(source: Path, target: Path) -> None:
-    """
-    Rename the folder *source*, waiting for a program that still has a file in it open.
-
-    Raises
-    ------
-    PermissionError
-        Still refused after ``_RENAME_PATIENCE`` seconds, or *target*
-        appeared meanwhile.
-    """
-    deadline = time.monotonic() + _RENAME_PATIENCE
-    while True:
-        try:
-            source.rename(target)
-            return
-        except PermissionError as exc:
-            if target.is_dir() or time.monotonic() >= deadline:
-                raise
-            logger.debug("%s is in use, trying again: %s", source, exc)
-            time.sleep(_RENAME_PAUSE)
 
 
 # ----------------------------------------------------------------------
