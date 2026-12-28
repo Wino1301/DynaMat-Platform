@@ -1741,7 +1741,15 @@ class ExportPage(BaseWizardPage):
                 f"\n\nThe rebuilt '{self._derived_stage}' cards are "
                 "written into the new slot as part of this move."
             )
-        if not self.confirm_action("Renumber Run", body):
+        if verdict.referrers:
+            # Every record the move rewrites, behind Show Details: a run
+            # the FEA matrix ran on is named by hundreds of simulations.
+            if not self.confirm_action(
+                "Renumber Run", body,
+                details="\n".join(str(p) for p in verdict.referrers),
+            ):
+                return False
+        elif not self.confirm_action("Renumber Run", body):
             return False
 
         if verdict.occupant is None:
@@ -1804,19 +1812,22 @@ class ExportPage(BaseWizardPage):
         )
         self.set_status(self._last_export_status)
 
-        if result.residual:
+        if result.residual or result.stale:
             self.show_warning(
                 "Renumber Incomplete",
                 f"{len(result.residual)} path(s) under {result.new_name} "
-                f"still mention {result.old_name}.  The run's identity is "
-                "inconsistent — inspect it before relying on the graph.",
-                details="\n".join(result.residual),
+                f"and {len(result.stale)} record(s) outside it still "
+                f"mention {result.old_name}.  The run's identity is "
+                "inconsistent — inspect them before relying on the graph.",
+                details="\n".join([*result.residual, *map(str, result.stale)]),
             )
 
+        # The rewritten records go with the run: a simulation or a fork
+        # left uncommitted would reach the hub only with the exit commit.
         push_saved_paths(
             self.get_main_window(),
             f"calibration: renumber {result.old_name} -> {result.new_name}",
-            [result.old_dir, result.new_dir],
+            [result.old_dir, result.new_dir, *result.referrers],
         )
 
         if reexport:

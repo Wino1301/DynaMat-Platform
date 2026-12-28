@@ -290,6 +290,25 @@ class TestBlockers:
         assert verdict.ok is False
         assert "the parent link of JCPINN_SS316_040_CalibCard" in verdict.blockers[0]
 
+    def test_a_slot_held_by_an_activity_link_only_is_refused(self, tree, om):
+        """Held as the allocator holds it: the activity counts, not the card alone."""
+        fork = _make_run(tree, "JCPINN_SS316_037")
+        informed = fork / "informed_by.ttl"
+        informed.write_text(
+            f"@prefix dyn: <{DYN}> .\n@prefix prov: <{PROV}> .\n\n"
+            "dyn:JCPINN_SS316_037_CalibActivity prov:wasInformedBy "
+            "dyn:JCPINN_SS316_029_CalibActivity .\n",
+            encoding="utf-8",
+        )
+        run = _make_run(tree, "JCPINN_SS316_287")
+
+        verdict = RR.check_renumberable(run, 29, om)
+        assert verdict.ok is False
+        assert verdict.blockers[0].startswith(
+            "JCPINN_SS316_029 is gone, but it is still named by "
+            "1 record (JCPINN_SS316_037/informed_by.ttl)."
+        )
+
     @pytest.mark.parametrize(("count", "listed"), [
         (1, "1 run that used it (DYNML_SS316_0040_SimRun_001)"),
         (7, "7 runs that used it (DYNML_SS316_0040_SimRun_001, "
@@ -364,6 +383,23 @@ class TestWarnings:
         assert verdict.member_of == ["JCPINN_SS316_Ensemble_001_CalibCard"]
         assert "retargeted" in verdict.warnings[0]
 
+    def test_every_record_naming_the_run_is_listed(self, tree, om, tmp_path):
+        run = _make_run(tree, "JCPINN_SS316_287")
+        _make_simulations(tmp_path, "JCPINN_SS316_287", 7)
+        fork = _make_run(tree, "JCPINN_SS316_300")
+        _set_parent(fork, "JCPINN_SS316_287")
+
+        verdict = RR.check_renumberable(run, 3, om)
+        assert verdict.ok is True
+        assert len(verdict.referrers) == 8
+        assert fork / "JCPINN_SS316_300_parameter_card.ttl" in verdict.referrers
+        warning, = verdict.warnings
+        assert warning.startswith(
+            "Records outside JCPINN_SS316_287 that name it, each rewritten "
+            "to name JCPINN_SS316_003: 8 records ("
+        )
+        assert warning.endswith(" and 3 more).")
+
 
 # ----------------------------------------------------------------------
 # The move
@@ -402,6 +438,24 @@ class TestRenumberRun:
         card = (fork / "JCPINN_SS316_300_parameter_card.ttl").read_text()
         assert "prov:wasDerivedFrom dyn:JCPINN_SS316_003_CalibCard" in card
         assert "287" not in card
+
+    def test_a_record_left_naming_the_old_run_is_reported(
+        self, tree, om, tmp_path, monkeypatch,
+    ):
+        run = _make_run(tree, "JCPINN_SS316_287")
+        _make_simulations(tmp_path, "JCPINN_SS316_287", 1)
+        verdict = RR.check_renumberable(run, 3, om)
+        monkeypatch.setattr("dynamat.sync.reconcile.rewrite_referrers", lambda *a, **k: [])
+
+        result = RR.renumber_run(run, 3, om, verdict=verdict)
+        assert result.stale == verdict.referrers
+        assert result.residual == []
+
+    def test_nothing_left_naming_the_old_run(self, tree, om, tmp_path):
+        run = _make_run(tree, "JCPINN_SS316_287")
+        _make_simulations(tmp_path, "JCPINN_SS316_287", 2)
+        result = RR.renumber_run(run, 3, om)
+        assert len(result.referrers) == 2 and result.stale == []
 
     def test_ensemble_member_link_is_retargeted(self, tree, om):
         run = _make_run(tree, "JCPINN_SS316_287")

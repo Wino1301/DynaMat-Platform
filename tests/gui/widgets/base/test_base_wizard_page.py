@@ -10,7 +10,8 @@ on the tractable surface:
 - Status / progress UI (``set_status``, ``show_progress``,
   ``hide_progress``).
 - Message-box dispatch (``show_warning``, ``show_error``,
-  ``confirm_action`` — all patched to no-ops in tests).
+  ``confirm_action`` — all patched to no-ops in tests); a ``details``
+  text goes behind the dialog's Show Details pane.
 - ``guarded_slot``: return value passes through untouched on
   success; an ``Exception`` becomes a ``show_error`` dialog with the
   traceback in ``details`` instead of the ``qFatal`` abort PyQt
@@ -344,6 +345,37 @@ class TestMessageBoxDispatch:
             lambda *a, **kw: QMessageBox.StandardButton.No,
         )
         assert page.confirm_action("T", "M") is False
+
+    @staticmethod
+    def _spy_box(monkeypatch, answer):
+        """A QMessageBox whose exec records the text and details shown."""
+        shown: list = []
+
+        class _SpyMsgBox(QMessageBox):
+            def exec(self):
+                shown.append((self.windowTitle(), self.text(), self.detailedText()))
+                return answer
+
+        monkeypatch.setattr(
+            "dynamat.gui.widgets.base.base_wizard_page.QMessageBox", _SpyMsgBox,
+        )
+        return shown
+
+    def test_show_warning_with_details_has_a_details_pane(self, page, monkeypatch):
+        shown = self._spy_box(monkeypatch, 0)
+        page.show_warning("T", "M", details="every record")
+        assert shown == [("T", "M", "every record")]
+
+    @pytest.mark.parametrize(("answer", "expected"), [
+        (QMessageBox.StandardButton.Yes, True),
+        (QMessageBox.StandardButton.No, False),
+    ])
+    def test_confirm_action_with_details_has_a_details_pane(
+        self, page, monkeypatch, answer, expected,
+    ):
+        shown = self._spy_box(monkeypatch, answer)
+        assert page.confirm_action("T", "M", details="a\nb") is expected
+        assert shown == [("T", "M", "a\nb")]
 
 
 # ============================================================================

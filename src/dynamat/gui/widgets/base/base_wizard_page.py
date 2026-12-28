@@ -772,30 +772,48 @@ class BaseWizardPage(QWizardPage):
 
         msg_box.exec()
 
-    def show_warning(self, title: str, message: str) -> None:
+    def show_warning(self, title: str, message: str, details: str | None = None) -> None:
         """Show warning message dialog.
 
         Args:
             title: Dialog title
             message: Warning message
+            details: Optional text behind the dialog's Show Details button
         """
-        QMessageBox.warning(self, title, message)
+        if not details:
+            QMessageBox.warning(self, title, message)
+            return
+        msg_box = QMessageBox(self)
+        msg_box.setIcon(QMessageBox.Icon.Warning)
+        msg_box.setWindowTitle(title)
+        msg_box.setText(message)
+        msg_box.setDetailedText(details)
+        msg_box.exec()
 
-    def confirm_action(self, title: str, message: str) -> bool:
+    def confirm_action(self, title: str, message: str, details: str | None = None) -> bool:
         """Show confirmation dialog.
 
         Args:
             title: Dialog title
             message: Confirmation message
+            details: Optional text behind the dialog's Show Details button
+                (a list too long for the message, such as every record
+                a rename rewrites)
 
         Returns:
             True if user confirmed, False otherwise
         """
-        reply = QMessageBox.question(
-            self, title, message,
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-        )
-        return reply == QMessageBox.StandardButton.Yes
+        buttons = QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        if not details:
+            reply = QMessageBox.question(self, title, message, buttons)
+            return reply == QMessageBox.StandardButton.Yes
+        msg_box = QMessageBox(self)
+        msg_box.setIcon(QMessageBox.Icon.Question)
+        msg_box.setWindowTitle(title)
+        msg_box.setText(message)
+        msg_box.setDetailedText(details)
+        msg_box.setStandardButtons(buttons)
+        return msg_box.exec() == QMessageBox.StandardButton.Yes
 
     # ==================== INSTANCE WRITER HELPERS ====================
 

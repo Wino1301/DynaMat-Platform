@@ -1485,7 +1485,7 @@ class TestRenumberAction:
 
         log = SimpleNamespace(
             errors=[], warnings=[], status=[], confirms=[], boxes=[],
-            pushes=[], bumped=0, exports=[],
+            pushes=[], bumped=0, exports=[], details=[],
         )
         monkeypatch.setattr(
             page, "show_error", lambda t, m, **k: log.errors.append((t, m)),
@@ -1498,7 +1498,8 @@ class TestRenumberAction:
         )
         monkeypatch.setattr(
             page, "confirm_action",
-            lambda t, m: log.confirms.append((t, m)) or True,
+            lambda t, m, details=None: log.confirms.append((t, m))
+            or log.details.append(details) or True,
         )
         monkeypatch.setattr(
             QMessageBox, "exec",
@@ -1685,6 +1686,47 @@ class TestRenumberAction:
         monkeypatch.setattr(page, "_attempt_run_claim", claims.append)
         page._on_renumber_clicked()
         assert claims == []
+
+    def test_every_record_the_move_rewrites_is_behind_show_details(
+        self, page, tmp_path, monkeypatch,
+    ):
+        _run, log = self._wire(page, tmp_path, monkeypatch)
+        records = [tmp_path / f"S{n}" / "sim.ttl" for n in range(12)]
+        self._stub_engine(
+            monkeypatch, self._verdict(referrers=records), self._result(tmp_path),
+        )
+        page._on_renumber_clicked()
+        assert log.details == ["\n".join(str(p) for p in records)]
+
+    def test_no_records_no_details(self, page, tmp_path, monkeypatch):
+        _run, log = self._wire(page, tmp_path, monkeypatch)
+        self._stub_engine(monkeypatch, self._verdict(), self._result(tmp_path))
+        page._on_renumber_clicked()
+        assert log.details == [None]
+
+    def test_push_carries_the_rewritten_records(self, page, tmp_path, monkeypatch):
+        _run, log = self._wire(page, tmp_path, monkeypatch)
+        sim = tmp_path / "specimens" / "S1" / "sim.ttl"
+        self._stub_engine(
+            monkeypatch, self._verdict(), self._result(tmp_path, referrers=[sim]),
+        )
+        page._on_renumber_clicked()
+        _msg, paths = log.pushes[0]
+        assert paths == [
+            tmp_path / "JCPINN_SS316_287", tmp_path / "JCPINN_SS316_003", sim,
+        ]
+
+    def test_a_record_still_naming_the_old_run_is_surfaced(
+        self, page, tmp_path, monkeypatch,
+    ):
+        _run, log = self._wire(page, tmp_path, monkeypatch)
+        sim = tmp_path / "specimens" / "S1" / "sim.ttl"
+        self._stub_engine(
+            monkeypatch, self._verdict(), self._result(tmp_path, stale=[sim]),
+        )
+        page._on_renumber_clicked()
+        (title, text), = log.warnings
+        assert title == "Renumber Incomplete" and "1 record(s) outside it" in text
 
     def test_residual_token_is_surfaced(self, page, tmp_path, monkeypatch):
         _run, log = self._wire(page, tmp_path, monkeypatch)
