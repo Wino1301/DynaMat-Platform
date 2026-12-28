@@ -162,7 +162,7 @@ class TestPropertyMappings:
 
     def test_software_is_an_agent(self, graph):
         assert PROV.Agent in _sides(graph, DYN.SoftwareModel)
-        for program in (DYN.DynaMat_Platform, DYN.LSDYNA_R14):
+        for program in (DYN.DynaMat_Platform, DYN.LSDYNA_Solver):
             assert (program, RDF.type, DYN.SoftwareModel) in graph
 
 

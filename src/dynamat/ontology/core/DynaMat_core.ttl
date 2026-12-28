@@ -665,7 +665,7 @@ dyn:SHPBCompression rdf:type owl:Class ;
 ###  https://dynamat.utep.edu/ontology#SoftwareModel
 dyn:SoftwareModel rdf:type owl:Class ;
                   rdfs:subClassOf dyn:InformationObject , prov:SoftwareAgent ;
-                  rdfs:comment "A program that runs activities: the DynaMat Platform (dyn:DynaMat_Platform), the LS-DYNA solver (dyn:LSDYNA_R14). A W3C PROV-O prov:SoftwareAgent, and an information object too (PROV-O lets an agent be an entity). One individual per program, not per version of it: the DynaMat code a run used is the run's dyn:hasAppCommit."@en ;
+                  rdfs:comment "A program that runs activities: the DynaMat Platform (dyn:DynaMat_Platform), the LS-DYNA solver (dyn:LSDYNA_Solver). A W3C PROV-O prov:SoftwareAgent, and an information object too (PROV-O lets an agent be an entity). One individual per program, not per version of it: the DynaMat code a run used is the run's dyn:hasAppCommit, the solver build a simulation used its dyn:hasSolverVersion / hasSolverRevision / hasSolverPrecision."@en ;
                   rdfs:label "Software Model"@en .
 
 

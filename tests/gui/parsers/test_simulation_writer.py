@@ -256,6 +256,36 @@ class TestBuildSimRunGraph:
         )
         assert list(g.triples((None, DYN.hasSimulation, None))) == []
 
+    def test_solver_is_the_program_and_the_build_is_the_runs(self, ontology_manager, tmp_path):
+        """H35: one solver individual; each run states the build that solved, as printed."""
+        from dataclasses import replace
+
+        rec = replace(_record(tmp_path / "f"), solver_version="smp d R14",
+                      solver_revision="R14.1.1-8-g2ef819c24f",
+                      solver_precision="Double precision (I8R8)")
+        g = W.build_sim_run_graph(
+            ontology_manager, rec,
+            activity_local="DYNML-A356-0001_SimRun_001",
+            result_local="DYNML-A356-0001_SimResult_001",
+            activity_folder=tmp_path / "f",
+        )
+        act = next(g.subjects(RDF.type, DYN.SHPBSimulationActivity))
+        assert list(g.objects(act, DYN.hasSoftwareModel)) == [DYN.LSDYNA_Solver]
+        for pred, text in ((DYN.hasSolverVersion, "smp d R14"),
+                           (DYN.hasSolverRevision, "R14.1.1-8-g2ef819c24f"),
+                           (DYN.hasSolverPrecision, "Double precision (I8R8)")):
+            assert list(g.objects(act, pred)) == [Literal(text, datatype=XSD.string)], pred
+
+    def test_no_build_read_writes_none(self, ontology_manager, tmp_path):
+        g = W.build_sim_run_graph(
+            ontology_manager, _record(tmp_path / "f"),
+            activity_local="DYNML-A356-0001_SimRun_001",
+            result_local="DYNML-A356-0001_SimResult_001",
+            activity_folder=tmp_path / "f",
+        )
+        for pred in (DYN.hasSolverVersion, DYN.hasSolverRevision, DYN.hasSolverPrecision):
+            assert list(g.triples((None, pred, None))) == [], pred
+
 
 @pytest.mark.usefixtures("catalog_test_users")  # hasCreatedBy -> dyn:User (H8)
 class TestWriteSimRunBundle:
@@ -275,6 +305,18 @@ class TestWriteSimRunBundle:
         acts = list(g.subjects(RDF.type, DYN.SHPBSimulationActivity))
         assert len(acts) == 1
         assert (acts[0], PROV.generated, None) in g
+
+    def test_the_solver_build_passes_the_gate(self, ontology_manager, patched_specimen_dir):
+        from dataclasses import replace
+
+        folder = patched_specimen_dir / "DYNML-A356-0001" / "DYNML-A356-0001_SimRun_001"
+        rec = replace(_record(folder), solver_version="smp d R14",
+                      solver_revision="R14.1.1-8-g2ef819c24f",
+                      solver_precision="Double precision (I8R8)")
+        res = W.write_sim_run_bundle(ontology_manager, rec, run_number=1)
+        g = Graph().parse(res.ttl_path, format="turtle")
+        assert list(g.objects(None, DYN.hasSolverRevision)) == [
+            Literal("R14.1.1-8-g2ef819c24f", datatype=XSD.string)]
 
     def test_auto_run_number_increments(
         self, ontology_manager, patched_specimen_dir, tmp_path,

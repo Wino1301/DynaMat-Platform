@@ -17,8 +17,9 @@
 #
 # SCOPE (trimmed 2026-06-17): only the individuals the live FEA pipeline
 # (dyn:SHPBSimulationActivity, simulation_activity_class.ttl) still reuses:
-#   - dyn:LSDYNA_R14 (SoftwareModel)  — the runner's default solver URI
-#     (mechanical/shpb/sim + gui/parsers/simulation_writer.py).
+#   - dyn:LSDYNA_Solver (SoftwareModel) — the runner's solver URI
+#     (mechanical/shpb/sim + gui/parsers/simulation_writer.py); named
+#     dyn:LSDYNA_R14, with a version of its own, until 2026-12-28.
 #   - dyn:MaterialModel individuals   — written onto the activity via
 #     dyn:hasMaterialModel as a model selector/label (calibration values
 #     now flow from the dyn:JCParameterCard, not the JC_* literals here).
@@ -50,12 +51,14 @@ dyn:DynaMat_Platform rdf:type owl:NamedIndividual, dyn:SoftwareModel ;
     dyn:hasSoftwareType "Data management and analysis"@en ;
     dyn:hasDescription "This platform: the program behind the SHPB analyses, calibrations, bounds derivations, model generations and simulation decks recorded with it"@en .
 
-dyn:LSDYNA_R14 rdf:type owl:NamedIndividual, dyn:SoftwareModel ;
-    rdfs:label "LS-DYNA R14"@en ;
-    dyn:hasName "LS-DYNA R14.0.0"@en ;
-    dyn:hasVersion "R14.0.0"@en ;
+# No dyn:hasVersion either: the build can differ from run to run and each
+# run states the one it used, as the solver printed it
+# (dyn:hasSolverVersion / hasSolverRevision / hasSolverPrecision).
+dyn:LSDYNA_Solver rdf:type owl:NamedIndividual, dyn:SoftwareModel ;
+    rdfs:label "LS-DYNA"@en ;
+    dyn:hasName "LS-DYNA"@en ;
     dyn:hasSoftwareType "Explicit FEA"@en ;
-    dyn:hasDescription "Latest LS-DYNA explicit finite element analysis software for dynamic simulations"@en .
+    dyn:hasDescription "The LS-DYNA explicit finite element solver the SHPB simulations run on"@en .
 
 
 #################################################################
