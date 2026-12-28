@@ -81,7 +81,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtGui import QFont
@@ -99,6 +99,9 @@ from PyQt6.QtWidgets import (
 )
 
 from .._table_items import NumericTableItem
+
+if TYPE_CHECKING:
+    from dynamat.models.calibration.io.applicability import ApplicabilityRanges
 
 logger = logging.getLogger(__name__)
 
@@ -268,6 +271,13 @@ class CalibrationRunSummary:
         (:func:`~dynamat.ontology.card_digest.card_value_digest`); a
         simulation records it with the card, and a fork or continuation
         with its parent card.  ``""`` when the card holds no value.
+    applicability : ApplicabilityRanges or None
+        The strain, strain-rate and T* ranges the card applies over
+        (``dyn:hasApplicable*Range``), as
+        :func:`~dynamat.models.calibration.io.applicability.read_ranges`
+        reads them; ``None`` when the card states none.  The Shot Predictor
+        and the FEA Batch Runner check what they ask of the card against
+        them.
     """
 
     run_dir: Path
@@ -289,6 +299,7 @@ class CalibrationRunSummary:
     activity_uri: str = ""
     reference_strain_rate: float | None = None
     card_digest: str = ""
+    applicability: "ApplicabilityRanges | None" = None
 
 
 class _ParameterTable(QWidget):

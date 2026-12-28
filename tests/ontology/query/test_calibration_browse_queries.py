@@ -26,6 +26,8 @@ Validates that:
   including ``dyn:ZAEnsembleParameterCard`` -- the class whose omission
   from a downstream card-class list silently shipped FEA decks at the
   1.0 /s default.
+- The summary carries the card's checksum and the ranges it applies over
+  (``None`` when it states none).
 """
 
 from __future__ import annotations
@@ -291,3 +293,35 @@ class TestCardDigest:
         assert summary is not None
         expected = card_value_digest(Graph().parse(card), DYN.JCFIT_SS316_001_CalibCard)
         assert summary.card_digest == expected and len(expected) == 64
+
+    def test_the_card_ranges_come_with_it(self, tmp_path):
+        """``applicability`` holds the card's three ranges; ``None`` without them (2026-12-27)."""
+        from dynamat.models.calibration.io.applicability import ApplicabilityRanges
+        from dynamat.ontology.query.calibration_browse_queries import _parse_run
+
+        run_dir = tmp_path / "JCFIT_SS316_002"
+        run_dir.mkdir()
+        prefixes = (
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix qudt: <http://qudt.org/schema/qudt/> .\n"
+        )
+        (run_dir / "JCFIT_SS316_002_calibration_activity.ttl").write_text(
+            prefixes + "dyn:JCFIT_SS316_002_CalibActivity a dyn:JCCalibrationActivity .\n",
+            encoding="utf-8",
+        )
+        card = run_dir / "JCFIT_SS316_002_parameter_card.ttl"
+        body = (
+            "dyn:JCFIT_SS316_002_CalibCard a dyn:JCParameterCard ;\n"
+            "    dyn:forMaterial dyn:SS316 ;\n"
+            "    dyn:hasApplicableStrainRange [ qudt:lowerBound 0.002 ; qudt:upperBound 0.41 ] ;\n"
+            "    dyn:hasApplicableStrainRateRange [ qudt:lowerBound 218.3 ; qudt:upperBound 4743.5 ] ;\n"
+            "    dyn:hasApplicableTstarRange [ qudt:lowerBound 0.0 ; qudt:upperBound 0.08 ] .\n"
+        )
+        card.write_text(prefixes + body, encoding="utf-8")
+        summary = _parse_run(run_dir, str(DYN.SS316), is_ensemble=False)
+        assert summary.applicability == ApplicabilityRanges(
+            strain=(0.002, 0.41), strain_rate=(218.3, 4743.5), tstar=(0.0, 0.08))
+
+        card.write_text(prefixes + body.split(" ;\n")[0] + " ;\n    dyn:forMaterial dyn:SS316 .\n",
+                        encoding="utf-8")
+        assert _parse_run(run_dir, str(DYN.SS316), is_ensemble=False).applicability is None

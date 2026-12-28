@@ -30,7 +30,10 @@ for the calibration RDF schema (Decision 6 of the doc pass).
   specific code is the two ``write_ensemble_*`` driver methods.
 - :mod:`dynamat.models.calibration.io.applicability` —
   :func:`applicability_conditions` reads the strain / strain-rate / T*
-  ranges a card applies over off its dataset, for every card producer.
+  ranges a card applies over off its dataset, for every card producer;
+  ``read_ranges`` reads them back off a card and ``check_history`` /
+  ``check_value`` / ``check_span`` warn when a consumer asks the card for
+  more, for every card consumer.
 - :mod:`dynamat.models.calibration.io.quality_metrics` — the one table from
   assessment-summary keys to the card's ``dqv:QualityMeasurement`` metrics,
   used by every card writer and by the run-folder loader.

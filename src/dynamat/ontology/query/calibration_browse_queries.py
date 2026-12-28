@@ -38,6 +38,10 @@ Ontology Terms
 - ``dyn:isActive`` — active-flag glyph in the Active column.
 - ``dyn:SHA256_ValueDigest`` — the checksum of the card's values, computed
   from the card as parsed here (:mod:`dynamat.ontology.card_digest`).
+- ``dyn:hasApplicableStrainRange`` / ``dyn:hasApplicableStrainRateRange`` /
+  ``dyn:hasApplicableTstarRange`` — the ranges the card applies over,
+  read by :func:`~dynamat.models.calibration.io.applicability.read_ranges`
+  into ``applicability``.
 - ``dyn:hasSeed`` — seed integer on single-seed cards
   (informational; not surfaced in the table).
 - the resolved model's parameter predicates — JC
@@ -388,6 +392,7 @@ def _parse_run(
         BASIS_NN_SURFACE,
         CalibrationRunSummary,
     )
+    from ...models.calibration.io.applicability import read_ranges
 
     # Both single-seed and ensemble runs use ``*_calibration_activity.ttl``
     # on disk — the ensemble runner emits ``calibration_activity.ttl``
@@ -528,6 +533,7 @@ def _parse_run(
         activity_uri=str(activity_uri) if activity_uri is not None else "",
         reference_strain_rate=reference_strain_rate,
         card_digest=card_value_digest(card_graph, card_uri) or "",
+        applicability=read_ranges(card_graph, card_uri) or None,
     )
 
 
