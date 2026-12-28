@@ -28,6 +28,10 @@ Validates that:
 - slot allocation counts per family and never reuses an occupied slot;
 - every window setting reaches the activity TTL, the equilibrium switch
   included;
+- the card a derivation started from is recorded with the checksum of
+  its values as read (a ``prov:qualifiedUsage``, as a calibration run
+  records its bounds card); nothing more without a starting card or a
+  checksum;
 - the writer rejects partial and inverted corridors before touching disk;
 - ``mark_superseded`` flips a folder card out of active selection.
 """
@@ -365,6 +369,47 @@ class TestRoundTrip:
             URIRef(file_uri), URIRef(f"{DYN}SS316_JCBounds")}
         assert set(graph.objects(activity, PROV.wasInformedBy)) == {
             URIRef("http://x/T0"), URIRef("http://x/A0")}
+
+    def test_the_starting_card_is_recorded_with_its_values(self, tmp_path):
+        """As a calibration run records its bounds card: a usage with the card's checksum as read."""
+        from importlib.resources import files
+
+        from pyshacl import validate
+        from rdflib import Graph, URIRef
+        from rdflib.namespace import PROV
+
+        from dynamat.ontology.payload_checksum import read_used_files, read_used_values
+        from dynamat.ontology.query.bounds_card_index import list_bounds_cards
+
+        self._write(tmp_path)
+        [start] = list_bounds_cards([tmp_path], "SS316", SS316)   # as the wizard reads it
+        assert start.value_digest
+        folder = self._write(tmp_path, predecessor_uri=start.card_uri,
+                             predecessor_digest=start.value_digest)
+        g = Graph().parse(folder / "JCBOUNDS_SS316_002_derivation_activity.ttl", format="turtle")
+        activity = URIRef(f"{DYN}JCBOUNDS_SS316_002_Derivation")
+        assert (activity, PROV.used, URIRef(start.card_uri)) in g
+        assert read_used_values(g, activity) == {start.card_uri: start.value_digest}
+        assert read_used_files(g, activity) == {}          # a card, not a test file
+        shapes = Graph().parse(
+            files("dynamat.ontology") / "shapes" / "information_object_shapes.ttl", format="turtle")
+        conforms, _, text = validate(g, shacl_graph=shapes, inference="none")
+        assert conforms, text                               # dyn:UsageShape, dyn:ChecksumShape
+
+    @pytest.mark.parametrize("predecessor, digest", [
+        (None, "ab" * 32),                  # no starting card: the checksum is ignored
+        (f"{DYN}SS316_JCBounds", None),     # a starting card read without one: the link alone
+    ], ids=["no predecessor", "no checksum"])
+    def test_no_usage_without_both(self, tmp_path, predecessor, digest):
+        from rdflib import Graph, URIRef
+        from rdflib.namespace import PROV
+
+        folder = self._write(tmp_path, predecessor_uri=predecessor, predecessor_digest=digest)
+        g = Graph().parse(folder / "JCBOUNDS_SS316_001_derivation_activity.ttl", format="turtle")
+        activity = URIRef(f"{DYN}JCBOUNDS_SS316_001_Derivation")
+        assert (activity, PROV.qualifiedUsage, None) not in g
+        expected = {URIRef(predecessor)} if predecessor else set()
+        assert set(g.objects(activity, PROV.used)) == expected
 
     def test_card_carries_the_checksum_of_its_values(self, tmp_path):
         # Stamped by the writer; what discovery computes on reading it.
