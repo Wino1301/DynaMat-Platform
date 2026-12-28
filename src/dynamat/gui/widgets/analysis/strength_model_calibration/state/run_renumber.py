@@ -181,6 +181,12 @@ class RenumberVerdict:
     member_of : list of str
         Local names of the ensembles that aggregate the run being moved.
         Their links are retargeted, not broken — informational.
+    referrers : list of pathlib.Path
+        Every record outside the run that names it (forks, simulations,
+        ensembles; :func:`~dynamat.sync.reconcile.find_referrers` over
+        :func:`~dynamat.sync.reconcile.referrer_roots`): what the move
+        rewrites besides the run.  Counted in ``warnings``; the caller
+        lists them all.
     """
 
     ok: bool
@@ -192,6 +198,7 @@ class RenumberVerdict:
     occupant: Path | None = None
     occupant_is_active: bool = False
     member_of: list[str] = field(default_factory=list)
+    referrers: list[Path] = field(default_factory=list)
 
 
 @dataclass
@@ -215,6 +222,10 @@ class RenumberResult:
         Run-relative paths that still mention the old token after the
         rewrite.  Expected empty; a non-empty list is a defect the
         caller should surface rather than swallow.
+    stale : list of pathlib.Path
+        Records outside the run that still name the old token after the
+        rewrite: the retargeted ones and the ones the pre-flight listed,
+        read again.  Expected empty; surfaced like ``residual``.
     """
 
     old_dir: Path
@@ -224,6 +235,7 @@ class RenumberResult:
     referrers: list[Path] = field(default_factory=list)
     replaced: Path | None = None
     residual: list[str] = field(default_factory=list)
+    stale: list[Path] = field(default_factory=list)
 
 
 class RenumberBlocked(RuntimeError):
@@ -338,6 +350,9 @@ def check_renumberable(
     handler surfaces an ensemble contest instead of auto-renumbering it.
     """
     from dynamat.ontology.query import ensembles_referencing_any
+    from dynamat.sync.reconcile import find_referrers, referrer_roots
+
+    from .calibration_writer import records_holding_runs
 
     path = Path(run_dir)
     old_name = path.name
@@ -419,18 +434,30 @@ def check_renumberable(
         )
         return verdict
 
-    named_by = _records_naming(ontology_manager, card_local_name(new_name), old_name)
-    if named_by:
-        held = (
-            f"Slot {sequence:03d} holds {new_name}, whose card"
-            if occupant is not None
-            else f"{new_name} is gone, but its card"
-        )
+    # Held is decided as the allocator decides it (any record outside
+    # the slot naming the card or the activity); the reference index is
+    # asked only for the wording, and only once the slot is held.
+    held_by = records_holding_runs([new_dir]).get(new_name)
+    if held_by:
+        named_by = _records_naming(ontology_manager, card_local_name(new_name), old_name)
+        if named_by:
+            held = (
+                f"Slot {sequence:03d} holds {new_name}, whose card"
+                if occupant is not None
+                else f"{new_name} is gone, but its card"
+            )
+            what = "; ".join(named_by)
+        else:
+            held = (
+                f"Slot {sequence:03d} holds {new_name}, which"
+                if occupant is not None
+                else f"{new_name} is gone, but it"
+            )
+            what = _record_list(held_by)
         verdict.blockers.append(
-            f"{held} is still named by " + "; ".join(named_by)
-            + f".  Moving {old_name} there would give its card that name, "
-            "and every such link would then point at it instead.  Pick "
-            "another slot."
+            f"{held} is still named by {what}.  Moving {old_name} there "
+            "would give its card that name, and every such link would "
+            "then point at it instead.  Pick another slot."
         )
         return verdict
 
@@ -457,8 +484,23 @@ def check_renumberable(
             f"{new_name} in the same pass — nothing is left dangling."
         )
 
+    verdict.referrers = find_referrers(old_name, referrer_roots(), skip_dir=path)
+    if verdict.referrers:
+        verdict.warnings.append(
+            f"Records outside {old_name} that name it, each rewritten to "
+            f"name {new_name}: {_record_list(verdict.referrers)}."
+        )
+
     verdict.ok = True
     return verdict
+
+
+def _record_list(paths: list[Path]) -> str:
+    """``"2 records (a/x.ttl, b/y.ttl)"``, the first :data:`_MAX_NAMED` named."""
+    shown = ", ".join(f"{p.parent.name}/{p.name}" for p in paths[:_MAX_NAMED])
+    if len(paths) > _MAX_NAMED:
+        shown += f" and {len(paths) - _MAX_NAMED} more"
+    return f"{len(paths)} record{'' if len(paths) == 1 else 's'} ({shown})"
 
 
 def _residual_token_hits(root: Path, token: str) -> list[str]:
@@ -504,12 +546,15 @@ def renumber_run(
     3. Rename the run (:func:`~dynamat.sync.reconcile.rename_calibration_run`).
     4. Delete the moved-aside occupant through
        :func:`~dynamat.gui.parsers.rdf_core.safe_delete_path`.
-    5. Retarget external referrers across the specimen, calibration and
-       batch roots — not calibration alone.  An FEA ``SimRun`` bundle
+    5. Retarget external referrers across every root a record may name
+       the run from (:func:`~dynamat.sync.reconcile.referrer_roots`) —
+       not calibration alone.  An FEA ``SimRun`` bundle
        records ``prov:used <card_uri>`` under ``batches/``, and
        :func:`~dynamat.models.calibration.io.run_names.run_name_from_card_uri`
        exists precisely because that link carries the run identity.
-    6. Sweep the renamed folder for surviving mentions of the old token.
+    6. Sweep the renamed folder for surviving mentions of the old token,
+       and read again every record outside it that was retargeted or
+       that the pre-flight listed: none may still name the old token.
 
     Parameters
     ----------
@@ -539,7 +584,9 @@ def renumber_run(
         completes — the engine is idempotent.
     """
     from dynamat.gui.parsers import rdf_core
-    from dynamat.sync.reconcile import rename_calibration_run, rewrite_referrers
+    from dynamat.sync.reconcile import (
+        find_referrers, referrer_roots, rename_calibration_run, rewrite_referrers,
+    )
 
     path = Path(run_dir)
     if verdict is None:
@@ -580,16 +627,20 @@ def renumber_run(
         logger.info("Deleted the run replaced at slot %s", new_name)
 
     referrers = rewrite_referrers(
-        old_name, new_name,
-        (*config.calibration_roots(), *config.specimen_roots(),
-         *config.batches_roots()),
-        skip_dir=new_dir,
+        old_name, new_name, referrer_roots(), skip_dir=new_dir,
     )
     residual = _residual_token_hits(new_dir, old_name)
     if residual:
         logger.error(
             "Renumber %s -> %s left %d path(s) mentioning the old token: %s",
             old_name, new_name, len(residual), ", ".join(residual[:5]),
+        )
+    stale = find_referrers(old_name, (*referrers, *verdict.referrers))
+    if stale:
+        logger.error(
+            "Renumber %s -> %s: %d record(s) still name %s: %s",
+            old_name, new_name, len(stale), old_name,
+            ", ".join(str(p) for p in stale[:5]),
         )
     logger.info(
         "Renumbered calibration run %s -> %s (%d referrer(s) retargeted)",
@@ -603,4 +654,5 @@ def renumber_run(
         referrers=referrers,
         replaced=verdict.occupant,
         residual=residual,
+        stale=stale,
     )

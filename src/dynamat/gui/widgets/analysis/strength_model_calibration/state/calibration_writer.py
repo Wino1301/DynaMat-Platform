@@ -79,6 +79,8 @@ Public API
 - :func:`prepare_calibration_artefacts`
 - :func:`finalize_calibration_export`
 - :func:`resolve_calibration_destination`
+- :func:`records_holding_runs`
+- :func:`describe_holding_records`
 - :func:`rewrite_ensemble_artefacts`
 - :func:`set_run_active`
 """
@@ -92,6 +94,7 @@ import time
 from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Iterator
 
 from rdflib import BNode, Graph, URIRef
@@ -100,7 +103,7 @@ from rdflib.namespace import PROV, RDFS
 from dynamat.file_moves import rename_when_free
 from dynamat.models.calibration.io.applicability import applicability_conditions
 from dynamat.models.calibration.io.quality_metrics import quality_measurements
-from dynamat.models.calibration.io.run_names import RUN_NAME_RE
+from dynamat.models.calibration.io.run_names import RUN_NAME_RE, parse_run_name
 from dynamat.ontology.card_digest import card_value_digest
 from dynamat.ontology.core.namespace_manager import (
     DYN_NAMESPACE_URI,
@@ -225,6 +228,20 @@ _RUN_NAME_RE = RUN_NAME_RE
 _SINGLE_SEED_SUBDIR = "single_seed"
 _ENSEMBLE_SUBDIR = "ensemble"
 
+# A run's URIs that other records name: its parameter card (a fork's
+# prov:wasDerivedFrom / prov:used, a simulation's prov:used, an
+# ensemble's prov:hadMember) and its activity (a fork's
+# prov:wasInformedBy).  Matched in the file text, prefixed, full or
+# literal; the run name is the captured group.
+#: The most records a held-number message names one by one; the rest
+#: are counted.  The card the FEA matrix ran on is named by hundreds of
+#: simulations.
+_MAX_NAMED_RECORDS = 5
+
+_NAMED_RUN_RE = re.compile(
+    rb"(?<![A-Za-z0-9_-])([A-Z]+_[A-Za-z0-9_-]+?_\d{3})_Calib(?:Card|Activity)\b"
+)
+
 
 def resolve_calibration_destination(
     state: "CalibrationState",
@@ -253,7 +270,8 @@ def resolve_calibration_destination(
 
     Per-material counters are independent across run types — a fresh
     A356 ensemble at index 001 doesn't collide with single-seed runs
-    at 001-005.  Counters scan the relevant sub-directory only.
+    at 001-005.  Each counter takes the sub-directory's folders and the
+    numbers records still hold (:func:`_next_run_sequence`).
 
     Parameters
     ----------
@@ -274,8 +292,9 @@ def resolve_calibration_destination(
         ``None`` (legacy callers), the open root is used unchanged.
     sequence : int or None, default None
         Explicit run sequence override (the Export page's Run # spin
-        box).  When ``None``, the next free sequence is auto-allocated
-        from the local directory scan (:func:`_next_run_sequence`) —
+        box), taken as given: the page refuses a held one before it
+        writes (:func:`_records_naming_runs`).  When ``None``, the next
+        free sequence is auto-allocated (:func:`_next_run_sequence`) —
         the multi-writer collision window this override exists to
         escape: two workstations can auto-allocate the same slot, and
         the manual override (or the contested auto-renumber) picks a
@@ -361,14 +380,178 @@ def _run_prefix(state: "CalibrationState") -> str:
     return f"{_model_abbrev(state)}{method}"
 
 
-def _next_run_sequence(
-    run_dir: Path, prefix: str, material_slug: str, *, ensemble: bool,
-) -> int:
-    """Smallest 3-digit sequence not yet used in ``run_dir``.
+def _records_naming_runs(
+    roots: Iterable[Path], *, skip: Iterable[Path] = (),
+) -> dict[str, list[Path]]:
+    """Run names whose card or activity a record names, with the records.
 
-    Scans ``run_dir`` for entries matching the active naming pattern
-    and returns ``max(NNN) + 1``; returns ``1`` when the directory
-    doesn't exist or has no matching entries.
+    A run's number is held while any record names its parameter card
+    or its activity: a fork's parent link, a simulation's card, an
+    ensemble's member.  Deleting the run does not delete those records,
+    so a new run given the number would take over their links. This
+    is the one answer to "which numbers are held" for the allocator
+    (:func:`_next_run_sequence`) and, through
+    :func:`records_holding_runs`, for the Export page's check on a
+    number chosen by hand and the delete warning in the Model Browser.
+
+    Parameters
+    ----------
+    roots : Iterable of pathlib.Path
+        Directories searched recursively for ``*.ttl``; missing ones are
+        skipped, overlapping ones read once.
+    skip : Iterable of pathlib.Path, default ()
+        Folders whose records are not counted: the run being checked
+        (its own files name its card) or the runs about to be deleted.
+
+    Returns
+    -------
+    dict[str, list[pathlib.Path]]
+        Run name -> the records naming its card or activity, sorted.
+
+    Notes
+    -----
+    A text scan, not the reference index: it reads every TTL under the
+    roots (about 1100 files, 0.5 s on the lab tree, 2026-12-28) where a
+    cold index parse takes 45 s, and it is run on the GUI thread at
+    allocation time.  A mention in a literal (a note naming
+    ``JCPINN_SS316_003_CalibCard``) holds the number too; holding one
+    too many is harmless, reusing one a record names is not.
+    """
+    skipped = [Path(s).resolve() for s in skip]
+    seen: set[Path] = set()
+    named: dict[str, list[Path]] = {}
+    for root in roots:
+        root = Path(root)
+        if not root.is_dir():
+            continue
+        for ttl in root.rglob("*.ttl"):
+            resolved = ttl.resolve()
+            if resolved in seen or any(resolved.is_relative_to(s) for s in skipped):
+                continue
+            seen.add(resolved)
+            data = ttl.read_bytes()
+            if b"_Calib" not in data:
+                continue
+            for name in {m.decode("ascii") for m in _NAMED_RUN_RE.findall(data)}:
+                named.setdefault(name, []).append(ttl)
+    return {name: sorted(paths) for name, paths in named.items()}
+
+
+def _held_roots(run_dir: Path) -> tuple[Path, ...]:
+    """The roots whose records may name a run allocated in *run_dir*.
+
+    *run_dir* is ``<calibration root>/<material>/<single_seed|ensemble>``.
+    A configured calibration root gives every configured data root
+    (:func:`~dynamat.sync.reconcile.referrer_roots`: a simulation in the
+    restricted tree may name an open run); any other root gives its own
+    data tree only, so an allocation in a scratch tree never reads the
+    lab's records.  A folder outside that layout gives no roots: its
+    calibration root cannot be told, and a guess could be a drive root.
+    """
+    from dynamat.config import config
+    from dynamat.sync.reconcile import referrer_roots
+
+    run_dir = Path(run_dir)
+    if run_dir.name not in (_SINGLE_SEED_SUBDIR, _ENSEMBLE_SUBDIR):
+        return ()
+    base = run_dir.parent.parent
+    configured = {Path(r).resolve() for r in config.calibration_roots()}
+    if base.resolve() in configured:
+        return referrer_roots()
+    return tuple(dict.fromkeys((base, *referrer_roots(base.parent))))
+
+
+def records_holding_runs(run_dirs: Iterable[Path]) -> dict[str, list[Path]]:
+    """The records outside *run_dirs* that name one of these runs.
+
+    Parameters
+    ----------
+    run_dirs : Iterable of pathlib.Path
+        Run folders (existing or not) under
+        ``<calibration root>/<material>/<single_seed|ensemble>/``: a
+        destination about to be written, or runs about to be deleted.
+
+    Returns
+    -------
+    dict[str, list[pathlib.Path]]
+        Run name -> the records naming its card or activity, for the
+        runs some record names; records inside *run_dirs* do not count.
+        A run listed here holds its number.
+    """
+    run_dirs = [Path(d) for d in run_dirs]
+    roots = dict.fromkeys(root for d in run_dirs for root in _held_roots(d.parent))
+    named = _records_naming_runs(roots, skip=run_dirs)
+    return {d.name: named[d.name] for d in run_dirs if d.name in named}
+
+
+def describe_holding_records(holders: dict[str, list[Path]]) -> list[str]:
+    """One line per held run, for a dialog.
+
+    Parameters
+    ----------
+    holders : dict[str, list[pathlib.Path]]
+        As returned by :func:`records_holding_runs`.
+
+    Returns
+    -------
+    list[str]
+        ``"<run> — N records: <folder>/<file>, ... and M more"``, the
+        first :data:`_MAX_NAMED_RECORDS` records named.
+    """
+    lines = []
+    for name, paths in holders.items():
+        shown = ", ".join(f"{p.parent.name}/{p.name}" for p in paths[:_MAX_NAMED_RECORDS])
+        if len(paths) > _MAX_NAMED_RECORDS:
+            shown += f" and {len(paths) - _MAX_NAMED_RECORDS} more"
+        noun = "record" if len(paths) == 1 else "records"
+        lines.append(f"{name} — {len(paths)} {noun}: {shown}")
+    return lines
+
+
+def _held_run_sequences(
+    run_dir: Path, prefix: str, material_slug: str, *, ensemble: bool,
+) -> frozenset[int]:
+    """The numbers of this counter that records still hold.
+
+    Parameters
+    ----------
+    run_dir, prefix, material_slug, ensemble
+        As for :func:`_next_run_sequence`: the counter's folder and the
+        name pattern it allocates.
+
+    Returns
+    -------
+    frozenset[int]
+        Sequences whose run's card or activity some record names
+        (:func:`_records_naming_runs` over :func:`_held_roots`), whether
+        or not the run's folder still exists.
+    """
+    sequences = set()
+    for name in _records_naming_runs(_held_roots(run_dir)):
+        parsed = parse_run_name(name)
+        if (
+            parsed is not None
+            and parsed.prefix == prefix
+            and parsed.material == material_slug
+            and parsed.is_ensemble == ensemble
+        ):
+            sequences.add(parsed.sequence)
+    return frozenset(sequences)
+
+
+def _next_run_sequence(
+    run_dir: Path,
+    prefix: str,
+    material_slug: str,
+    *,
+    ensemble: bool,
+    held: Iterable[int] | None = None,
+) -> int:
+    """Next 3-digit sequence: one past every number in use or held.
+
+    Returns ``max(NNN) + 1`` over the run folders in ``run_dir`` and
+    the numbers records still hold (:func:`_held_run_sequences`); ``1``
+    when there are none.
 
     Parameters
     ----------
@@ -384,35 +567,46 @@ def _next_run_sequence(
     ensemble : bool
         ``True`` to match ``{prefix}_{material}_Ensemble_NNN`` style
         names; ``False`` to match ``{prefix}_{material}_NNN``.
+    held : Iterable of int or None, default None
+        The held numbers, when the caller already has them (a loop
+        allocating several slots scans once); ``None`` scans.
 
     Notes
     -----
+    A number is held while a record names its run's card or activity,
+    folder or no folder: a deleted run's number used to be handed out
+    again when it was the highest, and the new run then took over the
+    links of every fork and simulation that named the old one.  It
+    frees itself once no record names the card any more.
+
     The 999-run ceiling is intentional — the format reserves three
     digits so the directory listing stays aligned.  Independent
     allocation per the user's explicit preference: a new ensemble run
     doesn't need to coordinate with any concurrent single-seed run
     (single-process wizard, no race window).
     """
-    if not run_dir.exists():
-        return 1
-    used: set[int] = set()
-    for entry in run_dir.iterdir():
-        if not entry.is_dir():
-            continue
-        m = _RUN_NAME_RE.match(entry.name)
-        if m is None:
-            continue
-        if m.group("prefix") != prefix:
-            continue
-        if m.group("material") != material_slug:
-            continue
-        # An ``_Ensemble`` segment is allowed only for ensemble scans
-        # and required only there.  The two scopes use independent
-        # counters and must not bleed across.
-        has_ensemble = m.group("ensemble") is not None
-        if has_ensemble != ensemble:
-            continue
-        used.add(int(m.group("seq")))
+    used: set[int] = set(
+        _held_run_sequences(run_dir, prefix, material_slug, ensemble=ensemble)
+        if held is None else held
+    )
+    if run_dir.exists():
+        for entry in run_dir.iterdir():
+            if not entry.is_dir():
+                continue
+            m = _RUN_NAME_RE.match(entry.name)
+            if m is None:
+                continue
+            if m.group("prefix") != prefix:
+                continue
+            if m.group("material") != material_slug:
+                continue
+            # An ``_Ensemble`` segment is allowed only for ensemble scans
+            # and required only there.  The two scopes use independent
+            # counters and must not bleed across.
+            has_ensemble = m.group("ensemble") is not None
+            if has_ensemble != ensemble:
+                continue
+            used.add(int(m.group("seq")))
     return (max(used) + 1) if used else 1
 
 
@@ -1919,6 +2113,11 @@ def _finalize_ensemble_export(
 
     uri_map: dict[str, str] = {}
     seed_slots: list[tuple[Path, Path, str, int]] = []
+    # One scan for the loop: each reserved slot below is a folder, so
+    # the next call counts it without scanning again.
+    held = _held_run_sequences(
+        single_seed_dir, method_prefix, material_slug, ensemble=False,
+    )
     # ``seed_slots`` tracks (src_seed_dir, dst_seed_dir, seed_run_name,
     # seed_index).  Materialised before any copy so we can build the
     # URI map up front and then iterate the copy + rewrite in one
@@ -1931,6 +2130,7 @@ def _finalize_ensemble_export(
         seed_index = int(match.group("idx"))
         seq = _next_run_sequence(
             single_seed_dir, method_prefix, material_slug, ensemble=False,
+            held=held,
         )
         seed_run_name = f"{method_prefix}_{material_slug}_{seq:03d}"
         dst_seed_dir = single_seed_dir / seed_run_name

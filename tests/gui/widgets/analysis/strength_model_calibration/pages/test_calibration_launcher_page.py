@@ -480,6 +480,22 @@ class TestMergeIntoEnsemble:
         assert errors and "reconstructed" in errors[0][1]
 
 
+def _held_tree(tmp_path: Path, names: list[str]) -> Path:
+    """A scratch data tree with a simulation naming each run in *names*."""
+    for n, name in enumerate(names):
+        sim = tmp_path / "specimens" / f"S{n}_SimRun_1" / "sim.ttl"
+        sim.parent.mkdir(parents=True)
+        sim.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+            f"dyn:SIM_{n} prov:used dyn:{name}_CalibCard .\n",
+            encoding="utf-8",
+        )
+    single = tmp_path / "calibration" / "SS316" / "single_seed"
+    single.mkdir(parents=True, exist_ok=True)
+    return single
+
+
 class TestDeleteRuns:
     """Delete is the launcher's second multi-row action (2026-08-11).
 
@@ -585,6 +601,53 @@ class TestDeleteRuns:
     ):
         p = self._page_with_selection(qtbot, state, stub_om, self._runs(4))
         assert p._btn_delete.text() == "Delete 4 Runs"
+
+    # -- records that still name a doomed run -------------------------
+
+    @staticmethod
+    def _named_runs(tmp_path, names, *, named):
+        single = _held_tree(tmp_path, named)
+        return [
+            replace(_make_summary(name), run_dir=single / name, is_active=False)
+            for name in names
+        ]
+
+    def test_the_dialog_names_the_records_and_the_held_number(
+        self, qtbot, state, stub_om, monkeypatch, tmp_path,
+    ):
+        runs = self._named_runs(tmp_path, ["JCPINN_SS316_003"], named=["JCPINN_SS316_003"])
+        p = self._page_with_selection(qtbot, state, stub_om, runs)
+        self._stub_blockers(monkeypatch, [])
+        texts = []
+        monkeypatch.setattr(
+            CLP.QMessageBox, "question",
+            staticmethod(lambda *a, **kw: texts.append(a[2]) or CLP.QMessageBox.StandardButton.Yes),
+        )
+        calls = self._capture_deletes(monkeypatch)
+        monkeypatch.setattr(CLP, "push_saved_paths", MagicMock())
+        p._on_delete_clicked()
+        text, = texts
+        assert "JCPINN_SS316_003 — 1 record: S0_SimRun_1/sim.ttl" in text
+        assert "stays held" in text
+        assert calls == [runs[0].run_dir]  # a warning, not a block
+
+    def test_a_link_inside_the_selection_is_not_named(
+        self, qtbot, state, stub_om, monkeypatch, tmp_path,
+    ):
+        runs = self._named_runs(
+            tmp_path, ["JCPINN_SS316_003", "JCPINN_SS316_004"], named=[],
+        )
+        fork = runs[1].run_dir
+        fork.mkdir()
+        (fork / "card.ttl").write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+            "dyn:JCPINN_SS316_004_CalibCard prov:wasDerivedFrom dyn:JCPINN_SS316_003_CalibCard .\n",
+            encoding="utf-8",
+        )
+        p = self._page_with_selection(qtbot, state, stub_om, runs)
+        assert p._held_numbers_note(runs) == ""
+        assert "JCPINN_SS316_003" in p._held_numbers_note(runs[:1])
 
     # -- the delete itself --------------------------------------------
 

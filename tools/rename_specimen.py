@@ -9,8 +9,13 @@ whole tree consistent:
   rewritten via :func:`dynamat.sync.reconcile.rename_specimen`;
 - **everywhere else** — every TTL that references one of the specimen's
   tests (most commonly a ``dyn:JCCalibrationActivity`` that rests on
-  a ``dyn:SHPBCompression`` test, or a manufacturing/FEA model) is
-  retargeted via :func:`dynamat.sync.reconcile.rewrite_referrers`.
+  a ``dyn:SHPBCompression`` test, a manufacturing/FEA model, or a
+  catalog consensus value computed from the test) is retargeted via
+  :func:`dynamat.sync.reconcile.rewrite_referrers`.  Each file keeps
+  every byte but the ID.
+
+After ``--apply`` the renamed bundle and the rewritten records are read
+again: one that still names the old ID is listed and the tool exits 1.
 
 This is the operational counterpart to the in-app "contested ID"
 re-claim: when the lab book forces a specimen to a different number after
@@ -35,8 +40,10 @@ Usage
     python tools/rename_specimen.py OLD NEW --data-root D:/dynamat-data/data --apply
 
 With ``--data-root`` the tool operates on that tree's ``specimens/``,
-``calibration/`` and ``batches/`` subfolders; without it, it uses the
-application's configured (and restricted) data roots via ``dynamat.config``.
+``calibration/``, ``batches/`` and ``individuals/`` subfolders; without it,
+it uses the application's configured (and restricted) data roots via
+``dynamat.config``.  Both lists come from
+:func:`dynamat.sync.reconcile.referrer_roots`.
 """
 
 from __future__ import annotations
@@ -50,6 +57,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from dynamat.sync.reconcile import (  # noqa: E402
+    find_referrers,
+    referrer_roots,
     rename_specimen,
     rewrite_referrers,
 )
@@ -63,22 +72,14 @@ def _resolve_roots(data_root: Path | None) -> tuple[list[Path], Path]:
     """
     Return ``(search_roots, specimens_root)`` for the chosen tree.
 
-    With *data_root*, derive the three sub-roots from it; otherwise fall
-    back to the application's configured roots (open + restricted) via
-    :mod:`dynamat.config`.
+    The search roots are :func:`dynamat.sync.reconcile.referrer_roots`:
+    with *data_root*, its four sub-roots; otherwise the application's
+    configured roots (open + restricted).
     """
+    roots = list(referrer_roots(data_root))
     if data_root is not None:
-        specimens = data_root / "specimens"
-        roots = [specimens, data_root / "calibration", data_root / "batches"]
-        return roots, specimens
-
+        return roots, data_root / "specimens"
     from dynamat.config import config  # lazy: only when no explicit tree
-
-    roots = [
-        *config.specimen_roots(),
-        *config.calibration_roots(),
-        *config.batches_roots(),
-    ]
     return roots, config.specimen_roots()[0]
 
 
@@ -94,31 +95,6 @@ def _find_bundle(old_id: str, data_root: Path | None) -> Path | None:
     return resolved if resolved.exists() else None
 
 
-def _scan_referrers(old_id: str, search_roots: list[Path], skip_dir: Path) -> list[Path]:
-    """Read-only preview: TTLs outside *skip_dir* that mention the specimen token."""
-    # Both spellings of the identity token: underscore (URIs) + hyphen
-    # (literals / filenames) — mirrors rewrite_referrers' substring gate.
-    needles = (old_id.replace("-", "_"), old_id)
-    skip = skip_dir.resolve()
-    found: list[Path] = []
-    seen: set[Path] = set()
-    for root in search_roots:
-        if not root.exists():
-            continue
-        for ttl in root.rglob("*.ttl"):
-            resolved = ttl.resolve()
-            if resolved in seen or skip in resolved.parents:
-                continue
-            seen.add(resolved)
-            try:
-                text = ttl.read_text(encoding="utf-8")
-            except OSError:
-                continue
-            if any(n in text for n in needles):
-                found.append(ttl)
-    return found
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Renumber a specimen within one data tree and fix cross-bundle referrers.",
@@ -128,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("new_id", help="Target specimen ID, e.g. DYNML-SS316-0099.")
     parser.add_argument(
         "--data-root", type=Path, default=None,
-        help="Tree to operate on (its specimens/calibration/batches). "
+        help="Tree to operate on (its specimens/calibration/batches/individuals). "
              "Default: the application's configured data roots.",
     )
     parser.add_argument("--apply", action="store_true", help="Execute (default: dry-run).")
@@ -155,7 +131,7 @@ def main(argv: list[str] | None = None) -> int:
     if new_bundle.exists():
         parser.error(f"target bundle already exists: {new_bundle}")
 
-    referrers = _scan_referrers(args.old_id, search_roots, bundle.resolve())
+    referrers = find_referrers(args.old_id, search_roots, skip_dir=bundle)
 
     print(f"Rename {args.old_id} -> {args.new_id}")
     print(f"  bundle: {bundle}")
@@ -170,9 +146,15 @@ def main(argv: list[str] | None = None) -> int:
 
     new_folder = rename_specimen(bundle, args.old_id, args.new_id)
     rewritten = rewrite_referrers(
-        args.old_id, args.new_id, search_roots, skip_dir=new_folder,
+        args.old_id, args.new_id, search_roots, skip_dir=new_folder, files=referrers,
     )
     print(f"\nApplied: bundle renamed, {len(rewritten)} referrer file(s) rewritten.")
+    stale = find_referrers(args.old_id, [new_folder, *rewritten])
+    if stale:
+        print(f"\n{len(stale)} record(s) still name {args.old_id}:")
+        for ttl in stale:
+            print(f"    ! {ttl}")
+        return 1
     return 0
 
 

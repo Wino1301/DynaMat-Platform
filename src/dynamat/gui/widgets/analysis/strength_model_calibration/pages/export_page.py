@@ -1741,7 +1741,15 @@ class ExportPage(BaseWizardPage):
                 f"\n\nThe rebuilt '{self._derived_stage}' cards are "
                 "written into the new slot as part of this move."
             )
-        if not self.confirm_action("Renumber Run", body):
+        if verdict.referrers:
+            # Every record the move rewrites, behind Show Details: a run
+            # the FEA matrix ran on is named by hundreds of simulations.
+            if not self.confirm_action(
+                "Renumber Run", body,
+                details="\n".join(str(p) for p in verdict.referrers),
+            ):
+                return False
+        elif not self.confirm_action("Renumber Run", body):
             return False
 
         if verdict.occupant is None:
@@ -1804,19 +1812,22 @@ class ExportPage(BaseWizardPage):
         )
         self.set_status(self._last_export_status)
 
-        if result.residual:
+        if result.residual or result.stale:
             self.show_warning(
                 "Renumber Incomplete",
                 f"{len(result.residual)} path(s) under {result.new_name} "
-                f"still mention {result.old_name}.  The run's identity is "
-                "inconsistent — inspect it before relying on the graph.",
-                details="\n".join(result.residual),
+                f"and {len(result.stale)} record(s) outside it still "
+                f"mention {result.old_name}.  The run's identity is "
+                "inconsistent — inspect them before relying on the graph.",
+                details="\n".join([*result.residual, *map(str, result.stale)]),
             )
 
+        # The rewritten records go with the run: a simulation or a fork
+        # left uncommitted would reach the hub only with the exit commit.
         push_saved_paths(
             self.get_main_window(),
             f"calibration: renumber {result.old_name} -> {result.new_name}",
-            [result.old_dir, result.new_dir],
+            [result.old_dir, result.new_dir, *result.referrers],
         )
 
         if reexport:
@@ -1848,6 +1859,37 @@ class ExportPage(BaseWizardPage):
             self.state, ontology_manager=self.ontology_manager,
             sequence=sequence,
         )
+
+    def _refuse_held_number(self, destination: Path) -> bool:
+        """Refuse a run number that records outside its folder still name.
+
+        The auto slot is never held (the allocator skips held numbers);
+        a number typed into the Run # control can be: a gap left by a
+        deleted run whose card a fork or a simulation still names, or
+        another run's folder.  Exporting there would hand the new run
+        every link that named the old one.
+
+        Returns
+        -------
+        bool
+            ``True`` when the export was refused (a warning was shown).
+        """
+        from ..state.calibration_writer import (
+            describe_holding_records, records_holding_runs,
+        )
+
+        holders = records_holding_runs([destination])
+        if not holders:
+            return False
+        self.show_warning(
+            "Run Number Held",
+            "Records still name this run's card or activity:\n\n"
+            + "\n".join(f"  • {line}" for line in describe_holding_records(holders))
+            + "\n\nA new run under this number would take over their links. "
+              "Pick another Run #: a number frees itself once no record "
+              "names it.",
+        )
+        return True
 
     def _resolve_auto_destination(self) -> Path:
         """Auto-allocated destination (local next-free scan, no override)."""
@@ -2143,6 +2185,9 @@ class ExportPage(BaseWizardPage):
             )
         except Exception as e:
             self.show_error("Destination Unresolvable", str(e))
+            return
+
+        if not in_place and self._refuse_held_number(destination):
             return
 
         if not in_place and destination.exists() and any(destination.iterdir()):
@@ -2709,13 +2754,13 @@ class ExportPage(BaseWizardPage):
         The rename engine (:func:`dynamat.sync.reconcile.
         rename_calibration_run`) rewrites the run-name token through
         every TTL URI/literal, JSON, filename, and the folder itself;
-        :func:`rewrite_referrers` then sweeps the calibration roots as
-        a safety net (a freshly exported single-seed run normally has
-        no external referrers).
+        :func:`rewrite_referrers` then sweeps every data root
+        (:func:`~dynamat.sync.reconcile.referrer_roots`) as a safety net
+        (a freshly exported single-seed run normally has no external
+        referrers).
         """
-        from dynamat.config import config
         from dynamat.sync.reconcile import (
-            rename_calibration_run, rewrite_referrers,
+            referrer_roots, rename_calibration_run, rewrite_referrers,
         )
         from ..state.calibration_writer import (
             _material_slug, _next_run_sequence, _run_prefix,
@@ -2741,8 +2786,7 @@ class ExportPage(BaseWizardPage):
         try:
             new_dir = rename_calibration_run(exported, old_name, new_name)
             referrers = rewrite_referrers(
-                old_name, new_name, config.calibration_roots(),
-                skip_dir=new_dir,
+                old_name, new_name, referrer_roots(), skip_dir=new_dir,
             )
         except Exception as e:
             logger.error(
