@@ -307,6 +307,7 @@ class BoundsExportPage(BaseWizardPage):
             test_manifest=ds.manifest_records() if ds is not None else None,
             created_by_uri=current_user,
             predecessor_uri=s.predecessor_uri,
+            predecessor_digest=s.predecessor_digest,
         )
         s.written_folder = folder
 

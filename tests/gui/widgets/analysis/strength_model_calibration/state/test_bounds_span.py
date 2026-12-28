@@ -120,7 +120,7 @@ class TestDerivationOnTheSelection:
             batch_uris=[f"{_DYN}Batch_A"], excluded_test_uris=[f"{_DYN}T1"])
         card = SimpleNamespace(
             model_family="johnson_cook", card_uri=f"{_DYN}JCBOUNDS_SS316_001_Card",
-            folder=tmp_path, edot_ref=1700.0, surface_tstar_ref=0.02)
+            folder=tmp_path, edot_ref=1700.0, surface_tstar_ref=0.02, value_digest="ab" * 32)
         wizard = BoundsDerivationWizard(
             ontology_manager, selection.material_uri, selection.material_name,
             revise_card=card, selection=selection)

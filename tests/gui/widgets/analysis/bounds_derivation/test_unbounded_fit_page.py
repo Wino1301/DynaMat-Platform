@@ -11,7 +11,11 @@ Validates that:
 - a fit belongs to the dataset it ran on, the one loaded when Run was
   clicked: after a new load it blocks Next, and re-entering the page does
   not draw it over the new data;
-- Revise restores every window setting of the card's record.
+- Revise restores every window setting of the card's record;
+- the card a derivation starts from (a revised card, the newest folder
+  card, a material's catalog card; not a class fallback) is kept with
+  the checksum of its values as read, and the export page hands both to
+  the writer.
 """
 
 from __future__ import annotations
@@ -135,7 +139,83 @@ class TestReviseSeed:
         (tmp_path / "X_derivation_card.json").write_text(json.dumps({"window_settings": window}))
         wizard = SimpleNamespace(state=BoundsState())
         card = SimpleNamespace(model_family="johnson_cook", card_uri="http://x#Card",
-                               folder=tmp_path, edot_ref=None, surface_tstar_ref=None)
+                               folder=tmp_path, edot_ref=None, surface_tstar_ref=None,
+                               value_digest="ab" * 32)
         BoundsDerivationWizard._seed_from_card(wizard, card)
         request = wizard.state.dataset_request()
         assert {key: request[key] for key in window} == window
+        # The revised card is the predecessor, with the checksum of its values as read.
+        assert (wizard.state.predecessor_uri, wizard.state.predecessor_digest) == (
+            card.card_uri, "ab" * 32)
+
+
+class TestPredecessorValues:
+    """The card a derivation starts from goes to the writer with the checksum of its values.
+
+    The checksum comes with the corridors carried over: the folder card
+    summary's or the resolved ``ParameterBounds``' ``value_digest``, both
+    computed from the graph those corridors were read from.
+    """
+
+    MATERIAL = "https://dynamat.utep.edu/ontology#SS316"
+    CORRIDORS = {"A": (500.0, 700.0), "B": (1000.0, 2000.0), "n": (0.5, 0.9),
+                 "C": (0.01, 0.1), "m": (0.8, 1.2)}
+
+    def _resolve(self, page, monkeypatch, *, folder_card=None, bounds=None) -> BoundsState:
+        page.state.material_uri, page.state.material_name = self.MATERIAL, "SS316"
+        monkeypatch.setattr(page, "_resolve_model", lambda: JOHNSON_COOK)
+        monkeypatch.setattr("dynamat.ontology.query.bounds_card_index.resolve_active_card",
+                            lambda *_a: folder_card)
+        loader = SimpleNamespace(_resolve_bounds=lambda *_a: bounds,
+                                 _extract_reference_strain_rate=lambda _uri: 1000.0)
+        monkeypatch.setattr("dynamat.ontology.query.CalibrationExperimentLoader",
+                            lambda _om: loader)
+        page._resolve_predecessor()
+        return page.state
+
+    def test_a_folder_card(self, page, monkeypatch, tmp_path):
+        card = SimpleNamespace(
+            card_uri="https://dynamat.utep.edu/ontology#SS316_JCBounds_001", folder=tmp_path,
+            bounds={"hasJCYieldStrength": (500.0, 700.0)}, edot_ref=1000.0,
+            surface_tstar_ref=None, value_digest="ab" * 32)
+        state = self._resolve(page, monkeypatch, folder_card=card)
+        assert (state.predecessor_uri, state.predecessor_digest) == (card.card_uri, "ab" * 32)
+
+    def test_a_material_card_of_the_catalog(self, page, monkeypatch):
+        from dynamat.models.constitutive import ParameterBounds
+
+        bounds = ParameterBounds(self.CORRIDORS, "https://dynamat.utep.edu/ontology#SS316_JCBounds",
+                                 level=2, value_digest="cd" * 32)
+        state = self._resolve(page, monkeypatch, bounds=bounds)
+        assert (state.predecessor_uri, state.predecessor_digest, state.predecessor_folder) == (
+            bounds.source_uri, "cd" * 32, None)
+
+    def test_a_class_fallback_is_no_predecessor(self, page, monkeypatch):
+        from dynamat.models.constitutive import ParameterBounds
+
+        page.state.predecessor_uri, page.state.predecessor_digest = "http://x#Old", "ef" * 32
+        bounds = ParameterBounds(self.CORRIDORS, "https://dynamat.utep.edu/ontology#MetalJCBounds",
+                                 level=1, value_digest="01" * 32)
+        state = self._resolve(page, monkeypatch, bounds=bounds)
+        assert state.predecessor_uri is None and state.predecessor_digest is None
+
+    def test_the_export_page_hands_it_to_the_writer(self, monkeypatch, tmp_path):
+        from dynamat.gui.widgets.analysis.bounds_derivation.pages import export_page
+        from dynamat.models.calibration.bounds import writer
+
+        calls = []
+        monkeypatch.setattr(writer, "write_bounds_derivation",
+                            lambda *_a, **kw: calls.append(kw) or tmp_path)
+        state = BoundsState()
+        state.fit_model, state.fit_result, state.corridors = JOHNSON_COOK, object(), self.CORRIDORS
+        state.predecessor_uri, state.predecessor_digest = "http://x#Card", "cd" * 32
+        button = SimpleNamespace(setEnabled=lambda _on: None, isChecked=lambda: False)
+        stub = SimpleNamespace(
+            state=state, get_current_user=lambda: "dyn:User_Test",
+            _resolve_destination=lambda: (tmp_path, "SS316"), _write_btn=button,
+            _supersede_box=button, _refresh_summary=lambda: None,
+            set_status=lambda *_a, **_k: None, show_warning=lambda *_a: None,
+            _push_to_hub=lambda *_a: None)
+        export_page.BoundsExportPage._on_write.__wrapped__(stub)
+        [kw] = calls
+        assert (kw["predecessor_uri"], kw["predecessor_digest"]) == ("http://x#Card", "cd" * 32)

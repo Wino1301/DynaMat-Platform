@@ -85,6 +85,12 @@ class BoundsState(CalibrationState):
         Derivation folder of a folder-card predecessor — the only kind
         :func:`~dynamat.models.calibration.bounds.writer.mark_superseded`
         can amend.  ``None`` for legacy graph cards.
+    predecessor_digest : str or None
+        The checksum of the predecessor's values as read here
+        (``value_digest`` of the card summary or the resolved
+        ``ParameterBounds``, computed from the graph its corridors were
+        read from), recorded on the derivation's ``prov:qualifiedUsage``
+        of the predecessor.  Set and cleared with :attr:`predecessor_uri`.
     written_folder : Path or None
         Set by the export page after a successful write; gates Finish.
     """
@@ -102,6 +108,7 @@ class BoundsState(CalibrationState):
     bounds_tstar_ref: float | None = None
     predecessor_uri: str | None = None
     predecessor_folder: Path | None = None
+    predecessor_digest: str | None = None
     written_folder: Path | None = None
     #: The BoundsCardSummary being revised, when the wizard was opened
     #: through the landing table's Revise action.  Cards are immutable —

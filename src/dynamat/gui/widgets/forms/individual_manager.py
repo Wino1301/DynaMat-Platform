@@ -850,7 +850,8 @@ class IndividualManagerWidget(QWidget):
         from the same values: rules re-derived, the source-required check
         and the measurement provenance stamps, the URI and the duplicate /
         bounds guards, export-control routing (and the move when the flag
-        flips), the record stamps, the SHACL gate.  A loaded entry is an
+        flips), the record stamps, a bounds card's value checksum (not a
+        form field), the SHACL gate.  A loaded entry is an
         update (``current_individual_uri``), anything else a create.  With
         no active user the save is refused before the service runs,
         except for ``dyn:User`` / ``dyn:Laboratory`` (bootstrap).  After a

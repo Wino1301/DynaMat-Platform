@@ -88,6 +88,8 @@ from pathlib import Path
 from rdflib import BNode, Graph, Literal, URIRef
 from rdflib.compare import isomorphic, to_isomorphic
 
+from dynamat.file_moves import rename_when_free
+
 logger = logging.getLogger(__name__)
 
 _TTL_GLOB = "*.ttl"
@@ -421,11 +423,11 @@ def _rename_bundle(bundle_dir: Path, replacements: list[tuple[str, str]]) -> Pat
     for path in sorted(bundle_dir.rglob("*"), key=lambda p: len(p.parts), reverse=True):
         new_name = _renamed(path.name)
         if new_name != path.name:
-            path.rename(path.with_name(new_name))
+            rename_when_free(path, path.with_name(new_name))
 
     new_dir = bundle_dir.with_name(_renamed(bundle_dir.name))
     if new_dir != bundle_dir:
-        bundle_dir.rename(new_dir)
+        rename_when_free(bundle_dir, new_dir)
     return new_dir
 
 

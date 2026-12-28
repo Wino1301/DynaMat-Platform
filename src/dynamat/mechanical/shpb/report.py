@@ -135,6 +135,8 @@ from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 import numpy as np
 
+from dynamat.file_moves import replace_when_free
+
 from .checks import E_REFERENCE_TOLERANCE, TOE_STRAIN_FLAG
 
 if TYPE_CHECKING:
@@ -1491,8 +1493,8 @@ def _atomic_write(path: Path, text: str) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     tmp.write_text(text, encoding="utf-8")
     try:
-        os.replace(tmp, path)
-    except PermissionError as exc:  # Windows: another run replacing it this instant; its rebuild wins
+        replace_when_free(tmp, path)
+    except PermissionError as exc:  # Windows: still held open after the wait; the next rebuild writes it
         logger.warning("%s not replaced (%s); the next rebuild writes it", path, exc)
         tmp.unlink(missing_ok=True)
 

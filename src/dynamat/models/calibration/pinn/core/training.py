@@ -99,6 +99,7 @@ if TYPE_CHECKING:
         CalibrationDataset,
     )
 
+from dynamat.file_moves import replace_when_free
 from dynamat.models.constitutive import (
     JOHNSON_COOK,
     ConstitutiveModel,
@@ -1608,7 +1609,7 @@ class PINNTrainer:
         path = self.output_dir / f"checkpoint_{tag}.pt"
         tmp = path.with_suffix(".pt.tmp")
         torch.save(payload, tmp)
-        tmp.replace(path)
+        replace_when_free(tmp, path)
 
     def _stage_checkpoint(self, tag: str, epoch: int) -> None:
         """Snapshot the checkpoint for ``tag`` in memory, deferring the write.

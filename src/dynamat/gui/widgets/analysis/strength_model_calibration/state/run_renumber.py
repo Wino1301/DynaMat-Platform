@@ -123,6 +123,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from dynamat.config import config
+from dynamat.file_moves import rename_when_free
 from dynamat.models.calibration.io.run_names import (
     card_local_name, parse_run_name, renumbered_run_name,
 )
@@ -558,7 +559,7 @@ def renumber_run(
         aside = path.with_name(f"{new_name}__replaced")
         if aside.exists():
             rdf_core.safe_delete_path(aside)
-        verdict.occupant.rename(aside)
+        rename_when_free(verdict.occupant, aside)
         logger.info("Moved %s aside to %s", verdict.occupant.name, aside.name)
     elif new_dir.exists():
         # An existing but *empty* folder raises no warning — there is
@@ -570,7 +571,7 @@ def renumber_run(
         new_dir = rename_calibration_run(path, old_name, new_name)
     except Exception:
         if aside is not None:
-            aside.rename(path.with_name(new_name))
+            rename_when_free(aside, path.with_name(new_name))
             logger.warning(
                 "Renumber of %s failed; restored the occupant at %s",
                 old_name, new_name,

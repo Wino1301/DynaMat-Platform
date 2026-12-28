@@ -18,8 +18,10 @@ Serialises one bounds derivation into its folder under
   window settings on a ``dyn:CalibrationConfig`` BNode,
   ``dyn:hasProposalSigmaMultiplier``, the operator (``dyn:hasUser``),
   the creation stamps, ``prov:wasInformedBy`` per included test and
-  analysis, ``prov:used`` per file read with its checksum
-  (``prov:qualifiedUsage``) and for the card the derivation started from.
+  analysis, ``prov:used`` per file read and for the card the derivation
+  started from, each with a ``prov:qualifiedUsage`` carrying its checksum
+  as read: the file's bytes, the card's values (the corridors carried
+  over came from those values).
 - ``<Folder>_derivation_card.json`` — the numeric record: fitted
   theta +/- sigma (Jacobian AND bootstrap), rms, replicate settings,
   full test manifest, proposed vs authored corridors.
@@ -53,10 +55,16 @@ Ontology Terms
 - ``dyn:hasChecksum`` / ``dyn:SHA256_ValueDigest`` — the checksum of the
   card's values, stamped on the card
   (:func:`~dynamat.ontology.card_digest.stamp_card_digest`); a calibration
-  run records it with its link to the card
+  run records it with its link to the card, and so does a later
+  derivation that starts from the card
 - ``prov:wasInformedBy`` / ``prov:used`` — activity → each included test
   and its analysis / each file read and the card it started from
   (:func:`~dynamat.ontology.run_inputs.write_run_inputs`)
+- ``prov:qualifiedUsage`` / ``prov:Usage`` / ``prov:entity`` — the same
+  link with the checksum as read: ``dyn:SHA256_Checksum`` of a file,
+  ``dyn:SHA256_ValueDigest`` of the starting card's values
+  (:func:`~dynamat.ontology.payload_checksum.write_used_values`, as a
+  calibration run records its bounds card)
 - ``dyn:hasUser`` — the operator, on the activity (required by
   ``dyn:ActivityShape``)
 - ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` / ``dyn:hasAppVersion`` —
@@ -70,6 +78,8 @@ Related Modules
 ---------------
 - :mod:`.engine` — produces the fit result + corridors written here.
 - :mod:`dynamat.ontology.query.bounds_card_index` — reads these folders.
+- :mod:`dynamat.ontology.payload_checksum` — the usage of the starting
+  card with the checksum of its values.
 
 Public API
 ----------
@@ -93,6 +103,7 @@ from dynamat.config import Config
 from dynamat.models.constitutive import ConstitutiveModel
 from dynamat.ontology.card_digest import stamp_card_digest
 from dynamat.ontology.kept_analyses import keep_run_inputs
+from dynamat.ontology.payload_checksum import write_used_values
 from dynamat.ontology.run_inputs import write_run_inputs
 from dynamat.ontology.provenance import add_code_stamps, running_code
 
@@ -209,6 +220,7 @@ def write_bounds_derivation(
     test_manifest: list | None = None,
     created_by_uri: str | None = None,
     predecessor_uri: str | None = None,
+    predecessor_digest: str | None = None,
 ) -> Path:
     """Write one derivation folder; returns its path.
 
@@ -268,8 +280,15 @@ def write_bounds_derivation(
         written as the activity's operator (``dyn:hasUser``) and as the
         creator (``dyn:hasCreatedBy``) of the activity and the card.
     predecessor_uri : str or None, optional
-        Prior card this one supersedes. Amending the *old* card is the
-        caller's responsibility — see :func:`mark_superseded`.
+        Prior card this one supersedes (``prov:used`` on the activity).
+        Amending the *old* card is the caller's responsibility — see
+        :func:`mark_superseded`.
+    predecessor_digest : str or None, optional
+        The checksum of *predecessor_uri*'s values as the derivation read
+        them (:func:`~dynamat.ontology.card_digest.card_value_digest` of
+        the graph its carried-over corridors were read from), written as
+        the ``prov:qualifiedUsage`` of the predecessor.  ``None`` writes
+        the ``prov:used`` link alone; ignored without a predecessor.
 
     Returns
     -------
@@ -373,6 +392,9 @@ def write_bounds_derivation(
     a.add((activity_uri, PROV.generated, card_uri))
     if predecessor_uri:
         a.add((activity_uri, PROV.used, URIRef(predecessor_uri)))
+        if predecessor_digest:
+            # The values the carried-over corridors came from.
+            write_used_values(a, activity_uri, {predecessor_uri: predecessor_digest})
     a.add((activity_uri, DYN.hasUser, creator))
     a.add((activity_uri, DYN.hasCreatedBy, creator))
     a.add((activity_uri, DYN.hasCreatedDate, created))

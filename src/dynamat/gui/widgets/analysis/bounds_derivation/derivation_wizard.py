@@ -162,6 +162,7 @@ class BoundsDerivationWizard(QWizard):
         s.model_family = card.model_family
         s.predecessor_uri = card.card_uri
         s.predecessor_folder = Path(card.folder)
+        s.predecessor_digest = card.value_digest or None
         if card.edot_ref is not None:
             s.bounds_edot_ref = float(card.edot_ref)
         if card.surface_tstar_ref is not None:
