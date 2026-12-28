@@ -1494,7 +1494,7 @@ def _atomic_write(path: Path, text: str) -> None:
     tmp.write_text(text, encoding="utf-8")
     try:
         replace_when_free(tmp, path)
-    except PermissionError as exc:  # Windows: another run replacing it this instant; its rebuild wins
+    except PermissionError as exc:  # Windows: still held open after the wait; the next rebuild writes it
         logger.warning("%s not replaced (%s); the next rebuild writes it", path, exc)
         tmp.unlink(missing_ok=True)
 
