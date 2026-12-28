@@ -20,7 +20,7 @@ Validates that:
   raises into the Qt event loop.
 - Loader is constructed with the ontology_manager; ``load()``
   receives the documented kwargs (material URI as positional,
-  quality_measurement_criteria / quality_assessment_criteria /
+  quality_measurement_criteria /
   batch_uris / stress_drop_fraction as keyword).
 - The summary status line carries the dataset's test counts.
 """
@@ -101,7 +101,6 @@ def worker(qtbot):
         ontology_manager="OM_SENTINEL",
         material_uri="dyn:SS316",
         quality_measurement_criteria={"dyn:Metric_FBC_Plateau": (">=", 0.8)},
-        quality_assessment_criteria={"dyn:ValidForPlasticFlow": True},
         stress_drop_fraction=0.3,
         batch_uris=["dyn:Batch1"],
     )
@@ -122,7 +121,6 @@ class TestConstruction:
         assert worker._om == "OM_SENTINEL"
         assert worker._material_uri == "dyn:SS316"
         assert worker._qm_criteria == {"dyn:Metric_FBC_Plateau": (">=", 0.8)}
-        assert worker._qa_criteria == {"dyn:ValidForPlasticFlow": True}
         assert worker._stress_drop_fraction == pytest.approx(0.3)
         assert worker._batch_uris == ["dyn:Batch1"]
 
@@ -130,7 +128,6 @@ class TestConstruction:
         w = DataLoaderWorker(ontology_manager="OM", material_uri="dyn:X")
         try:
             assert w._qm_criteria is None
-            assert w._qa_criteria is None
             assert w._stress_drop_fraction is None
             assert w._batch_uris is None
         finally:
@@ -188,7 +185,6 @@ class TestRunHappy:
         assert call["material_uri"] == "dyn:SS316"
         assert call["model"] == "johnson_cook"  # default family
         assert call["quality_measurement_criteria"] == {"dyn:Metric_FBC_Plateau": (">=", 0.8)}
-        assert call["quality_assessment_criteria"] == {"dyn:ValidForPlasticFlow": True}
         assert call["batch_uris"] == ["dyn:Batch1"]
         assert call["stress_drop_fraction"] == pytest.approx(0.3)
 

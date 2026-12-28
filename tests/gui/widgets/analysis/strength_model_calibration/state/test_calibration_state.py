@@ -123,7 +123,6 @@ class TestConstructionDefaults:
     def test_dict_fields_default_none_or_empty(self):
         s = CalibrationState()
         assert s.quality_measurement_criteria is None
-        assert s.quality_assessment_criteria is None
         assert s.batch_uris is None
         assert s.excluded_test_uris is None
         assert s.calibration_config_form_data is None

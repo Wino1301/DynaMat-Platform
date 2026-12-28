@@ -38,7 +38,7 @@ Reads only -- no triples are emitted:
   ``dyn:hasHyperparameterConfig`` / ``dyn:forMaterial`` /
   ``dyn:hasEnsembleSize`` / ``dyn:hasSeed`` /
   ``dyn:hasForwardEvalPoints`` / ``dyn:hasMeasurementCriterion`` /
-  ``dyn:hasAssessmentCriterion`` / ``dyn:hasSpecimenBatchFilter`` /
+  ``dyn:hasSpecimenBatchFilter`` /
   ``dyn:hasExcludedTest``.
 - ``prov:hadMember`` for ensemble->seed card linkage.
 - ``prov:wasInformedBy`` -- the tests the run rests on; the reloaded
@@ -183,9 +183,9 @@ class RunIdentity:
         The dataset selection — which specimen batches were in scope
         and which tests the user unchecked.  Together with the criteria
         below these determine the actual training set.
-    qm_criteria, qa_criteria : tuple
-        DQV metric gates and assessment-label gates, as sorted
-        ``(key, value)`` pairs so two runs compare by value.
+    qm_criteria : tuple
+        DQV metric gates, as sorted ``(key, value)`` pairs so two runs
+        compare by value.
     seed : int or None
         Per-run reproducibility seed from ``training_card.json``.
     random_constitutive_init : bool or None
@@ -222,7 +222,6 @@ class RunIdentity:
     batch_uris: tuple[str, ...]
     excluded_test_uris: tuple[str, ...]
     qm_criteria: tuple
-    qa_criteria: tuple
     seed: int | None
     snapshot_stage: str
     # Defaulted so pre-gate constructors (tests, fixtures) stay valid.
@@ -315,9 +314,6 @@ def read_run_identity(run_dir: Path) -> RunIdentity:
         ),
         qm_criteria=_as_sorted_pairs(
             _parse_quality_measurement_criteria(activity_graph, activity_uri)
-        ),
-        qa_criteria=_as_sorted_pairs(
-            _parse_quality_assessment_criteria(activity_graph, activity_uri)
         ),
         seed=int(seed) if seed is not None else None,
         snapshot_stage=str(json_data.get("export_snapshot") or "final"),
@@ -523,7 +519,7 @@ def _load_single_seed(
     material_name = _resolve_material_label(ontology_manager, material_uri)
 
     config_form_data = _parse_calibration_config(activity_graph, activity_uri)
-    qm_criteria, qa_criteria, batch_uris, excluded_test_uris = (
+    qm_criteria, batch_uris, excluded_test_uris = (
         _parse_dataset_selection(activity_graph, activity_uri)
     )
     used_bounds_uri = _read_used_bounds(activity_graph, activity_uri)
@@ -536,7 +532,7 @@ def _load_single_seed(
 
     dataset = _reload_dataset(
         ontology_manager, material_uri, config_form_data,
-        qm_criteria, qa_criteria, model_family=run_model.family,
+        qm_criteria, model_family=run_model.family,
         batch_uris=batch_uris, excluded_test_uris=excluded_test_uris,
         bounds_uri=used_bounds_uri,
     )
@@ -576,7 +572,6 @@ def _load_single_seed(
         method_uri=method_uri,
         selected_method_uris=[],
         quality_measurement_criteria=qm_criteria,
-        quality_assessment_criteria=qa_criteria,
         batch_uris=batch_uris,
         excluded_test_uris=excluded_test_uris,
         calibration_config_form_data=config_form_data,
@@ -655,7 +650,7 @@ def _load_ensemble(
         # Ensembles merged before 2026-12-19 recorded neither gates, batches
         # nor excluded tests; their members did, and share one selection.
         selection = _parse_dataset_selection(seed_activity_graph, seed_activity_uri)
-    qm_criteria, qa_criteria, batch_uris, excluded_test_uris = selection
+    qm_criteria, batch_uris, excluded_test_uris = selection
     pinn_form_data = None
     simplified_form_data = None
     if seed_activity_graph is not None and seed_activity_uri is not None:
@@ -674,7 +669,7 @@ def _load_ensemble(
 
     dataset = _reload_dataset(
         ontology_manager, material_uri, config_form_data,
-        qm_criteria, qa_criteria, model_family=run_model.family,
+        qm_criteria, model_family=run_model.family,
         batch_uris=batch_uris, excluded_test_uris=excluded_test_uris,
         bounds_uri=used_bounds_uri,
     )
@@ -725,7 +720,6 @@ def _load_ensemble(
         method_uri=method_uri,
         selected_method_uris=[],
         quality_measurement_criteria=qm_criteria,
-        quality_assessment_criteria=qa_criteria,
         batch_uris=batch_uris,
         excluded_test_uris=excluded_test_uris,
         calibration_config_form_data=config_form_data,
@@ -1104,11 +1098,10 @@ def _parse_dataset_selection(g, activity_uri):
     Returns
     -------
     tuple
-        ``(qm_criteria, qa_criteria, batch_uris, excluded_test_uris)``.
+        ``(qm_criteria, batch_uris, excluded_test_uris)``.
     """
     return (
         _parse_quality_measurement_criteria(g, activity_uri),
-        _parse_quality_assessment_criteria(g, activity_uri),
         _parse_batch_filter(g, activity_uri),
         _parse_excluded_tests(g, activity_uri),
     )
@@ -1172,26 +1165,6 @@ def _parse_config_uri_set(g, activity_uri, local_name):
         )
     ]
     return sorted(uris) or None
-
-
-def _parse_quality_assessment_criteria(g, activity_uri):
-    """Parse dyn:hasAssessmentCriterion BNodes into the wizards dict shape."""
-    cfg_bnode = g.value(activity_uri, URIRef(f"{_DYN}hasCalibrationConfig"))
-    if cfg_bnode is None:
-        return None
-    out = {}
-    for _s, _p, crit in g.triples(
-        (cfg_bnode, URIRef(f"{_DYN}hasAssessmentCriterion"), None)
-    ):
-        ann = g.value(crit, URIRef(f"{_DYN}hasAnnotation"))
-        required = g.value(crit, URIRef(f"{_DYN}hasRequired"))
-        if ann is None or required is None:
-            continue
-        try:
-            out[str(ann)] = bool(required.toPython())
-        except (AttributeError, ValueError):
-            continue
-    return out or None
 
 
 def _parse_hyperparameter_config(g, activity_uri, method_uri):
@@ -1319,7 +1292,7 @@ def _read_dqv_metrics(g, card_uri):
 
 def _reload_dataset(
     ontology_manager, material_uri, config_form_data,
-    qm_criteria, qa_criteria, model_family="johnson_cook",
+    qm_criteria, model_family="johnson_cook",
     batch_uris=None, excluded_test_uris=None, bounds_uri=None,
 ):
     """Reload the CalibrationDataset for material_uri under ``model_family``.
@@ -1361,8 +1334,6 @@ def _reload_dataset(
     kwargs = {}
     if qm_criteria:
         kwargs["quality_measurement_criteria"] = qm_criteria
-    if qa_criteria:
-        kwargs["quality_assessment_criteria"] = qa_criteria
     if batch_uris:
         kwargs["batch_uris"] = batch_uris
     for uri_key, kwarg in _CFG_WINDOW_KWARGS.items():

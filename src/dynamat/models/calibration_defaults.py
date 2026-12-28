@@ -16,14 +16,3 @@ MEASUREMENT_CRITERIA_DEFAULTS = {
     "dyn:Metric_KEI": ("<=", 0.10),
     "dyn:Metric_ISC": ("<=", 0.05),
 }
-
-# ---------------------------------------------------------------------------
-# DQV Quality Assessment Criteria (annotation-based gates)
-#
-# Keys are ontology annotation body URIs (fitness labels or diagnostic flags).
-# True  = test MUST have this annotation to be included.
-# False = test must NOT have this annotation (presence → exclude).
-# ---------------------------------------------------------------------------
-ASSESSMENT_CRITERIA_DEFAULTS = {
-    "dyn:ValidForPlasticFlow": True,
-}

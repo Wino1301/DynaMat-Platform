@@ -370,24 +370,3 @@ class TestStageMetricCoverage:
             assert value.tier in valid_tiers, (
                 f"Metric {name!r} has tier={value.tier!r} not in {valid_tiers}"
             )
-
-
-# ============================================================================
-# Annotations contract — Stage 8 always runs
-# ============================================================================
-
-class TestStage8Annotations:
-    """Stage 8 produces fitness + diagnostic annotations regardless
-    of critical_failure (it's the documented "always runs" stage)."""
-
-    def test_fitness_annotations_is_list(self, metrics_result):
-        assert isinstance(metrics_result.fitness_annotations, list)
-
-    def test_diagnostic_annotations_is_list(self, metrics_result):
-        assert isinstance(metrics_result.diagnostic_annotations, list)
-
-    def test_annotations_are_strings(self, metrics_result):
-        for tag in metrics_result.fitness_annotations:
-            assert isinstance(tag, str)
-        for tag in metrics_result.diagnostic_annotations:
-            assert isinstance(tag, str)

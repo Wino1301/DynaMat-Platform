@@ -157,15 +157,11 @@ class TestMetricsResult:
         sw = ScienceWindow(0, 100, 0.15, 0.85)
         r = MetricsResult(
             metrics={},
-            fitness_annotations=[],
-            diagnostic_annotations=[],
             critical_failure=False,
             science_window=sw,
             evaluation_stages_completed=8,
         )
         assert r.metrics == {}
-        assert r.fitness_annotations == []
-        assert r.diagnostic_annotations == []
         assert r.critical_failure is False
         assert r.science_window is sw
         assert r.evaluation_stages_completed == 8
@@ -173,8 +169,6 @@ class TestMetricsResult:
     def test_science_window_can_be_none(self):
         r = MetricsResult(
             metrics={},
-            fitness_annotations=[],
-            diagnostic_annotations=[],
             critical_failure=True,
             science_window=None,
             evaluation_stages_completed=1,
@@ -187,24 +181,19 @@ class TestMetricsResult:
                 name="clip", value=1.0, unit=None,
                 assessment="Clipped", stage=0, category="Critical",
             )},
-            fitness_annotations=[],
-            diagnostic_annotations=["SignalClipped"],
             critical_failure=True,
             science_window=None,
             evaluation_stages_completed=1,
         )
         assert r.critical_failure is True
-        assert "SignalClipped" in r.diagnostic_annotations
 
     def test_equality_field_wise(self):
         a = MetricsResult(
-            metrics={}, fitness_annotations=[],
-            diagnostic_annotations=[], critical_failure=False,
+            metrics={}, critical_failure=False,
             science_window=None, evaluation_stages_completed=0,
         )
         b = MetricsResult(
-            metrics={}, fitness_annotations=[],
-            diagnostic_annotations=[], critical_failure=False,
+            metrics={}, critical_failure=False,
             science_window=None, evaluation_stages_completed=0,
         )
         assert a == b

@@ -23,7 +23,7 @@ Related Modules
 ---------------
 - :mod:`metrics.dataclasses` — :class:`MetricValue.assessment` and
   ``.tier`` carry the strings produced here.
-- :mod:`metrics.stage_0_critical` … :mod:`metrics.stage_8_annotations`
+- :mod:`metrics.stage_0_critical` … :mod:`metrics.stage_7_posttest`
   — every stage imports this module as ``T``; the assessors are
   paired one-to-one with metrics defined in those files.
 - :mod:`mechanical.shpb.core.stress_strain` — re-imports
@@ -93,8 +93,6 @@ BQI_ACCEPTABLE = 0.005
 # =============================================================================
 # Stage 2: Pre-Conditions
 # =============================================================================
-GDI_OPTIMAL_LOW = 0.5     # L/D below = friction risk (kept for annotations)
-GDI_OPTIMAL_HIGH = 2.0    # L/D above = inertia risk (kept for annotations)
 # Impedance match ratio bands.  Non-monotonic: a specimen far softer than
 # the bars transmits nothing, one far stiffer dominates the response, so
 # only the middle band passes.
@@ -155,15 +153,11 @@ KEI_INCOMPLETE = 0.10
 SNR_TRS_GOOD = 30.0       # dB
 SNR_TRS_ACCEPTABLE = 20.0
 TAIL_TRUNCATION_THRESHOLD = 0.02  # fraction of peak
-ATR_NEGLIGIBLE = 20.0     # K
-ATR_MODERATE = 50.0       # K (triggers SignificantThermalSoftening above this)
-ATR_SIGNIFICANT = 80.0
 
 # =============================================================================
 # Stage 7: Post-Test Validation
 # =============================================================================
 VCI_TOLERANCE = 0.05      # |VCI - 1.0| < 0.05 for metals
-BI_UNIFORM = 1.05         # BI < 1.05 = uniform deformation
 SVC_LOW = 0.90
 SVC_HIGH = 1.10
 

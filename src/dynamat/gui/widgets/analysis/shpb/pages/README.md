@@ -18,8 +18,8 @@ Page → ontology class:
 | `pulse_detection_page.py` | `dyn:PulseDetectionParams` | DetectionConfig / SearchBounds |
 | `segmentation_page.py` | `dyn:SegmentationParams` | SegmentationConfig |
 | `alignment_page.py` | `dyn:AlignmentParams` | AlignmentConfig / FitnessWeights / ShiftSearchBounds / AlignmentResults |
-| `results_page.py` | `dyn:ScienceTrustCard` + the 41 `dqv:Metric` individuals (40 emitted on a specimen test, 11 on an elastic test) | DQV contextual validity (Stages 0-7 score, Stage 8 annotates; counts in `metrics_individuals.ttl`) |
-| `export_page.py` | `dyn:SHPBCompression` (final assembly) | Identification / Fitness Assessment / Consensus exclusions |
+| `results_page.py` | `dyn:ScienceTrustCard` + the 41 `dqv:Metric` individuals (40 emitted on a specimen test, 11 on an elastic test) | DQV contextual validity (Stages 0-7; counts in `metrics_individuals.ttl`) |
+| `export_page.py` | `dyn:SHPBCompression` (final assembly) | Identification / Science Trust Card / Consensus exclusions |
 
 Common terms across pages:
 - `qudt:QuantityValue` — every measurement is a QV BNode

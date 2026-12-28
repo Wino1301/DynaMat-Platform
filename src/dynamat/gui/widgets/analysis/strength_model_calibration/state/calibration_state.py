@@ -103,9 +103,6 @@ class CalibrationState:
     quality_measurement_criteria : dict or None
         ``{metric_uri: (operator, threshold)}`` from the DQV metric
         gate widget on Page 1.  ``None`` means no metric gates.
-    quality_assessment_criteria : dict or None
-        ``{annotation_uri: True|False}`` from the assessment-label
-        gate widget.  ``None`` means no annotation gates.
     batch_uris : list[str] or None
         Resolved batch URIs from ``selected_method_uris``.  ``None``
         means "all batches for this material".
@@ -206,7 +203,6 @@ class CalibrationState:
     material_name: str | None = None
     selected_method_uris: list[str] = field(default_factory=list)
     quality_measurement_criteria: dict[str, Any] | None = None
-    quality_assessment_criteria: dict[str, Any] | None = None
     batch_uris: list[str] | None = None
     excluded_test_uris: list[str] | None = None
     calibration_config_form_data: dict[str, Any] | None = None
@@ -366,7 +362,6 @@ class CalibrationState:
             "material_uri": self.material_uri,
             "batch_uris": self.batch_uris,
             "quality_measurement_criteria": self.quality_measurement_criteria,
-            "quality_assessment_criteria": self.quality_assessment_criteria,
             "stress_drop_fraction": self.get_config_value("hasStressDropFraction"),
             "min_stress_threshold": self.get_config_value("hasMinStressThreshold"),
             "min_strain_threshold": self.get_config_value("hasMinStrainThreshold"),
@@ -494,10 +489,6 @@ class CalibrationState:
           threshold)}``) — DQV metric gates set by the MetricGate
           widget; captured into
           :attr:`quality_measurement_criteria`.
-        - ``"quality_assessment_criteria"``
-          (``{annotation_uri: bool}``) — DQV assessment flags set by
-          the AssessmentGate widget; captured into
-          :attr:`quality_assessment_criteria`.
         - ``"batch_uris"`` (``[batch_uri, …]``) — the specimen-batch
           filter the DQV Setup page resolved from the manufacturing-method
           and batch checklists; captured into :attr:`batch_uris`.  Omitted
@@ -509,7 +500,7 @@ class CalibrationState:
           read as "no test was manually dropped".
 
         Earlier code passed only ``calibration_config_form_data`` to
-        the writer, which silently dropped both criteria dicts —
+        the writer, which silently dropped the criteria dict —
         user-visible effect: gates configured in the DQV Setup page
         never appeared on the ``dyn:hasCalibrationConfig`` BNode.
         This method merges all three sources into one dict so the
@@ -527,8 +518,6 @@ class CalibrationState:
         cfg: dict[str, Any] = dict(self.calibration_config_form_data or {})
         if self.quality_measurement_criteria:
             cfg["quality_measurement_criteria"] = dict(self.quality_measurement_criteria)
-        if self.quality_assessment_criteria:
-            cfg["quality_assessment_criteria"] = dict(self.quality_assessment_criteria)
         if self.batch_uris:
             cfg["batch_uris"] = list(self.batch_uris)
         if self.excluded_test_uris:
@@ -778,8 +767,7 @@ class CalibrationState:
           it with the rest of the restored state.
         - An ensemble merged before 2026-12-19 recorded neither gates,
           batches nor exclusions: they are read from its first member.
-        - ``quality_measurement_criteria`` /
-          ``quality_assessment_criteria`` — re-extracted from the
+        - ``quality_measurement_criteria`` — re-extracted from the
           activity TTL's ``dyn:hasCalibrationConfig`` BNode (one of
           the few fields the writer round-trips today).
         - ``forward_predictions`` — Page 10's cached predictions

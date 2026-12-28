@@ -56,9 +56,7 @@ Writes:
   continued card's parent, with the checksum of its values then.
 - ``dyn:hasCalibrationConfig`` /
   ``dyn:hasHyperparameterConfig`` / ``dyn:hasMeasurementCriterion``
-  / ``dyn:hasAssessmentCriterion`` / ``dyn:hasMetric`` /
-  ``dyn:hasOperator`` / ``dyn:hasThreshold`` /
-  ``dyn:hasAnnotation`` / ``dyn:hasRequired`` /
+  / ``dyn:hasMetric`` / ``dyn:hasOperator`` / ``dyn:hasThreshold`` /
   ``dyn:hasSpecimenBatchFilter`` / ``dyn:hasExcludedTest`` (the two
   dataset-selection filters on the CalibrationConfig BNode).
 - ``dyn:hasJCYieldStrength`` / ``dyn:hasHardeningConstant`` /
@@ -856,14 +854,6 @@ class CalibrationTTLWriter:
         # the gates alone would re-admit every one of these.
         for test_uri in cfg.get("excluded_test_uris") or ():
             graph.add((config_bnode, DYN.hasExcludedTest, self._uri(test_uri)))
-
-        # Assessment criteria: {annotation_uri: True/False}
-        for ann_uri, required in cfg.get("quality_assessment_criteria", {}).items():
-            crit_bnode = BNode()
-            graph.add((config_bnode, DYN.hasAssessmentCriterion, crit_bnode))
-            graph.add((crit_bnode, DYN.hasAnnotation, self._uri(ann_uri)))
-            graph.add((crit_bnode, DYN.hasRequired,
-                       Literal(bool(required), datatype=XSD.boolean)))
 
         # Per-property typed literals from the form-data dict.  The
         # dict is keyed by full URI; only entries listed in

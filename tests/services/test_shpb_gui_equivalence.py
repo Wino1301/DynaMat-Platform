@@ -122,7 +122,7 @@ def replayed_state(om):
     stamp_computed_pulse_values(state.equipment_form_data, DYN + TEST_PLACEHOLDER)
     P.calculate(state, om)
     P.evaluate_metrics(state, om)
-    state.export_form_data = {DYN + "isAssessmentOverridden": False}
+    state.export_form_data = {}
     return state
 
 
@@ -227,6 +227,11 @@ def test_wizard_export_equals_the_writer(om, specimen_folder, qtbot, monkeypatch
                       for p in specimen_folder.rglob("*") if p.is_file())
 
     _assert_isomorphic(gui_graph, io_graph)
+    # The record keeps its metrics and nothing that judges the test (2026-12-28).
+    predicates = {str(p).rpartition("#")[2] for p in gui_graph.predicates()}
+    assert "hasQualityMeasurement" in predicates
+    assert not predicates & {"hasQualityAnnotation", "hasCriticalFailure",
+                             "isAssessmentOverridden", "hasOverrideReason", "hasBody"}
     assert gui_files == io_files
     _reset(specimen_folder)
 

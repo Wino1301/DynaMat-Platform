@@ -27,7 +27,7 @@ Plus:
 - **`dyn:PINNHyperparameterConfig`** / **`dyn:SimplifiedFitHyperparameterConfig`** — auto-built forms on Page 3 driven by the same builder. Serialised by the writer's method-aware `_write_hyperparameter_config` dispatch (the Tier-C E mechanism from `bf6c4f9`).
 - **`dyn:ActivationFunction`** / **`dyn:OutputActivation`** / **`dyn:Optimizer`** — enumerated choice classes; each has named individuals (`dyn:Activation_SiLU`, `dyn:OutputActivation_Softplus`, `dyn:Optimizer_SGD`, …) carrying a `dyn:hasTorchName` literal. Back the three dropdowns on Page 3's PINN form (`hasActivation` / `hasOutputActivation` / `hasJCOptimizer`).  `_build_pinn_training_config` resolves the chosen URI → `dyn:hasTorchName` string before constructing `TrainingConfig`; the writer reverses the lookup on emit so the activity TTL carries the URI (`prov:used dyn:Activation_SiLU`) rather than an opaque string.
 - **`dyn:JCCalibrationActivity`** / **`dyn:JCParameterCard`** — emitted at export time by the unified writer pipeline (`state/calibration_writer.py`).
-- **DQV gates** — `MetricGateWidget` and `AssessmentGateWidget` (from `analysis/shared/gates/`) build the dicts the loader consumes.
+- **DQV gates** — `MetricGateWidget` (from `analysis/shared/gates/`) builds the criteria dict the loader consumes.
 - **`dyn:hasManufacturingMethod`** / **`dyn:SpecimenBatchID`** — SPARQL-queried on Page 1 to populate the manufacturing-method and specimen-batch checklists. The two filters intersect into one `batch_uris` list.
 - **`dyn:hasSpecimenBatchFilter`** — written on the run's `dyn:CalibrationConfig` so the resolved batch filter round-trips: Load / Fork restores the checklist, and the reloaded dataset rediscovers the same tests. Absent = every batch.
 
@@ -68,7 +68,7 @@ The wizard emits `calibration_completed(Path)` when the user saves and `calibrat
 - `dynamat.models.calibration.io.ttl_writer.CalibrationTTLWriter` / `json_writer.TrainingCardWriter` — invoked by the export helper.
 - `dynamat.gui.widgets.base.base_wizard_page.BaseWizardPage` — page scaffolding (layout helpers, plot factory, status bar, lifecycle template).
 - `dynamat.gui.widgets.builders.customizable_form_builder.CustomizableFormBuilder` — auto-builds the three ontology-driven forms (CalibrationConfig + PINNHyperparameterConfig + SimplifiedFitHyperparameterConfig).
-- `dynamat.gui.widgets.analysis.shared.gates.{MetricGateWidget, AssessmentGateWidget}` — DQV gate widgets used on Page 1.
+- `dynamat.gui.widgets.analysis.shared.gates.MetricGateWidget` — DQV gate widget used on Page 1.
 - `dynamat.gui.widgets.plotting.ColorByCombo` / `ColorByLegend` — what Page 2's curves are colored by, and the key under each of its three preview tabs (no portable colorbar API across the matplotlib/plotly backends, so the encoding lives in a Qt-native sibling widget).
 
 **Downstream consumers**:

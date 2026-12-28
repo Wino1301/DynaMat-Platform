@@ -732,30 +732,6 @@ dyn:DYNML_SS316_0040_SHPBTest_true_stress_3w a dyn:DataSeries,
     dyn:hasSeriesUnit unit:MegaPA .
 
 dyn:DYNML_SS316_0040_SHPBTest_trust_card a dyn:ScienceTrustCard ;
-    dqv:hasQualityAnnotation [ a dqv:QualityCertificate ;
-            oa:hasBody dyn:PowerDensityDisagreement ;
-            oa:hasTarget dyn:DYNML_SS316_0040_SHPBTest ;
-            oa:motivatedBy dqv:qualityAssessment ],
-        [ a dqv:QualityCertificate ;
-            oa:hasBody dyn:HardeningRateDisagreement ;
-            oa:hasTarget dyn:DYNML_SS316_0040_SHPBTest ;
-            oa:motivatedBy dqv:qualityAssessment ],
-        [ a dqv:QualityCertificate ;
-            oa:hasBody dyn:VelocityMismatch ;
-            oa:hasTarget dyn:DYNML_SS316_0040_SHPBTest ;
-            oa:motivatedBy dqv:qualityAssessment ],
-        [ a dqv:QualityCertificate ;
-            oa:hasBody dyn:EnergyMethodDisagreement ;
-            oa:hasTarget dyn:DYNML_SS316_0040_SHPBTest ;
-            oa:motivatedBy dqv:qualityAssessment ],
-        [ a dqv:QualityCertificate ;
-            oa:hasBody dyn:InelasticOnsetDetected ;
-            oa:hasTarget dyn:DYNML_SS316_0040_SHPBTest ;
-            oa:motivatedBy dqv:qualityAssessment ],
-        [ a dqv:QualityCertificate ;
-            oa:hasBody dyn:SignificantThermalSoftening ;
-            oa:hasTarget dyn:DYNML_SS316_0040_SHPBTest ;
-            oa:motivatedBy dqv:qualityAssessment ] ;
     dqv:hasQualityMeasurement [ a dqv:QualityMeasurement ;
             dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
             dqv:isMeasurementOf dyn:Metric_MCI ;
@@ -947,7 +923,6 @@ dyn:DYNML_SS316_0040_SHPBTest_trust_card a dyn:ScienceTrustCard ;
             dqv:computedOn dyn:DYNML_SS316_0040_SHPBTest ;
             dqv:isMeasurementOf dyn:Metric_IMR ;
             dqv:value 4.004891e-01 ] ;
-    dyn:hasCriticalFailure false ;
     dyn:hasScienceWindowEnd 17756 ;
     dyn:hasScienceWindowStart 6988 ;
     dyn:hasStagesCompleted 8 .
@@ -1234,6 +1209,5 @@ dyn:DYNML_SS316_0040_SHPBTest a dyn:SHPBCompression ;
     dyn:hasTransmissionStrainGauge dyn:StrainGauge_SHPB_002 ;
     dyn:hasTransmittedDetectionParams dyn:DYNML_SS316_0040_SHPBTest_transmitted_detect ;
     dyn:hasUser dyn:User_ErwinCazares ;
-    dyn:isAssessmentOverridden false ;
     dyn:performedOn dyn:DYNML_SS316_0040 .
 

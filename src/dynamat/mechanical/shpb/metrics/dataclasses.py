@@ -14,11 +14,9 @@ Ontology Terms
 --------------
 None directly — these dataclasses are the *upstream* of the DQV
 mapping.  The bridge layer maps ``MetricValue`` instances onto
-``dqv:QualityMeasurement`` BNodes, ``MetricsResult.fitness_annotations``
-/ ``diagnostic_annotations`` onto ``dqv:QualityAnnotation`` BNodes, and
-``ScienceWindow.start_idx`` / ``end_idx`` onto
-``dyn:hasScienceWindowStart`` / ``dyn:hasScienceWindowEnd`` scalars on
-the trust card.
+``dqv:QualityMeasurement`` BNodes and ``ScienceWindow.start_idx`` /
+``end_idx`` onto ``dyn:hasScienceWindowStart`` /
+``dyn:hasScienceWindowEnd`` scalars on the trust card.
 
 Related Modules
 ---------------
@@ -69,8 +67,7 @@ class MetricValue:
         Semantic outcome label (``"HighTrust"``, ``"BarrelingDetected"``,
         …).  Sourced from :class:`thresholds.Assessment.label`.
     stage : int
-        Stage index in the 0–7 evaluation pipeline (Stage 8 produces
-        annotations, not metrics).
+        Stage index in the 0–7 evaluation pipeline.
     category : str
         Domain grouping (e.g. ``"SignalQuality"``,
         ``"StructuralEquilibrium"``, ``"DerivedSeriesQuality"``).  Drives
@@ -137,9 +134,9 @@ class MetricsResult:
     """Complete contextual-validity evaluation for one SHPB test.
 
     Returned by both :func:`~evaluator.evaluate_all` (full pipeline,
-    Stages 0-8) and :func:`~evaluator.evaluate_elastic` (reduced
-    pipeline for elastic bar-to-bar tests: Stages 0, 1, 2 and 6 in part,
-    then 8).  The bridge layer converts
+    Stages 0-7) and :func:`~evaluator.evaluate_elastic` (reduced
+    pipeline for elastic bar-to-bar tests: Stages 0, 1, 2 and 6 in
+    part).  The bridge layer converts
     this into DQV form-data for serialisation under the trust-card
     individual.
 
@@ -148,27 +145,19 @@ class MetricsResult:
     metrics : dict of str → MetricValue
         Per-metric results keyed by short name.  Skipped metrics are
         present with ``skipped=True``.
-    fitness_annotations : list of str
-        Positive-tagging labels (``"ValidForPlasticFlow"``,
-        ``"HighConfidenceForJC"``, …) emitted by Stage 8.
-    diagnostic_annotations : list of str
-        Issue-flagging labels (``"BarrelingDetected"``,
-        ``"InertiaContaminated"``, …) emitted by Stage 8.
     critical_failure : bool
         ``True`` when Stage 0 (clipping or pulse-overlap) tripped — all
-        signal-derived stages are then skipped.
+        signal-derived stages are then skipped.  Shown on screen, never
+        written to the record.
     science_window : ScienceWindow or None
         Computed between Stage 3 and Stage 4 when no critical failure
         is present, ``None`` otherwise.
     evaluation_stages_completed : int
-        Number of stages that ran end-to-end (0–8).  Stage 7 always
-        runs when post-test dimensions are supplied; Stage 8 always
-        runs (annotation pass).
+        Number of stages attempted: 8 (Stages 0-7) on a specimen test,
+        3 on an elastic one.
     """
 
     metrics: dict
-    fitness_annotations: list
-    diagnostic_annotations: list
     critical_failure: bool
     science_window: ScienceWindow | None
     evaluation_stages_completed: int

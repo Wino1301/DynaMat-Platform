@@ -49,9 +49,6 @@ class DataLoaderWorker(QThread):
     quality_measurement_criteria : dict or None
         DQV metric gates ``{metric_uri: (operator, threshold)}``.
         ``None`` disables metric gating.
-    quality_assessment_criteria : dict or None
-        DQV assessment-label gates ``{annotation_uri: True|False}``.
-        ``None`` disables annotation gating.
     stress_drop_fraction : float or None
         Loading-window stress-drop fraction; ``None`` uses the
         loader default.
@@ -101,7 +98,6 @@ class DataLoaderWorker(QThread):
         material_uri: str,
         model_family: str = "johnson_cook",
         quality_measurement_criteria: dict[str, Any] | None = None,
-        quality_assessment_criteria: dict[str, Any] | None = None,
         stress_drop_fraction: float | None = None,
         min_stress_threshold: float | None = None,
         min_strain_threshold: float | None = None,
@@ -115,7 +111,6 @@ class DataLoaderWorker(QThread):
         self._material_uri = material_uri
         self._model_family = model_family or "johnson_cook"
         self._qm_criteria = quality_measurement_criteria
-        self._qa_criteria = quality_assessment_criteria
         self._stress_drop_fraction = stress_drop_fraction
         self._min_stress_threshold = min_stress_threshold
         self._min_strain_threshold = min_strain_threshold
@@ -135,7 +130,6 @@ class DataLoaderWorker(QThread):
             load_kwargs: dict[str, Any] = dict(
                 model=self._model_family,
                 quality_measurement_criteria=self._qm_criteria,
-                quality_assessment_criteria=self._qa_criteria,
                 batch_uris=self._batch_uris,
                 stress_drop_fraction=self._stress_drop_fraction,
             )

@@ -30,7 +30,7 @@ Validates that:
   threshold, falls back to full range on edge cases.
 - ``_apply_quality_gate`` short-circuits on empty criteria, normalizes
   full URIs to prefixed form, fires the "no trust card" path when
-  criteria exist but DQV is empty, evaluates measurement + annotation
+  criteria exist but DQV is empty, evaluates the numeric
   gates correctly, and raises on unsupported operators.
 """
 
@@ -48,6 +48,7 @@ from rdflib.namespace import PROV
 from dynamat.models.constitutive import ParameterBounds
 from dynamat.ontology import payload_checksum as PC
 from dynamat.ontology.core import NamespaceManager
+from dynamat.ontology.query.sparql_executor import SPARQLExecutor
 # Aliased imports — source classes start with ``Test`` referring to SHPB
 # physical tests, but pytest tries to collect anything named ``Test*`` as
 # a test class. Aliasing dodges the PytestCollectionWarning cleanly.
@@ -79,7 +80,7 @@ class StubOM:
         self.namespace_manager.setup_graph_namespaces(self.graph)
         # sparql_executor is needed by __init__ but the pure-logic tests
         # never reach a SPARQL call. Stub it as None; tests that monkeypatch
-        # _get_quality_measurements / _get_quality_annotations bypass it.
+        # _get_quality_measurements bypass it.
         self.sparql_executor = None
         self.loader = StubLoader(self.graph)
 
@@ -103,7 +104,6 @@ class TestResolveSettings:
             "http://x/M", stress_drop_fraction=0.80, min_stress_threshold=0.0,
             min_strain_threshold=0.0, equilibrium_gated_start=False,
             batch_uris=[], quality_measurement_criteria={},
-            quality_assessment_criteria={},
         )
         assert self.resolve("http://x/M") == explicit
 
@@ -115,7 +115,6 @@ class TestResolveSettings:
         {"stress_drop_fraction": 0.9}, {"min_stress_threshold": 100.0},
         {"min_strain_threshold": 0.03}, {"equilibrium_gated_start": True},
         {"batch_uris": ["a"]}, {"quality_measurement_criteria": {"m": (">=", 0.8)}},
-        {"quality_assessment_criteria": {"a": True}},
     ])
     def test_each_setting_counts(self, changed):
         before, after = self.resolve("http://x/M"), self.resolve("http://x/M", **changed)
@@ -361,7 +360,6 @@ class TestCalibrationDataset:
     def test_criteria_default_none(self):
         ds = self._make_minimal()
         assert ds.quality_measurement_criteria is None
-        assert ds.quality_assessment_criteria is None
 
 
 # ============================================================================
@@ -820,26 +818,20 @@ class TestApplyQualityGateNoCriteria:
 
     def test_no_criteria_at_all(self, loader, monkeypatch):
         # Sentinel: spy that fires if helper were called
-        called = {"measurements": False, "annotations": False}
+        called = {"measurements": False}
         monkeypatch.setattr(loader, "_get_quality_measurements",
                             lambda uri: (called.__setitem__("measurements", True), {})[1])
-        monkeypatch.setattr(loader, "_get_quality_annotations",
-                            lambda uri: (called.__setitem__("annotations", True), set())[1])
-        passed, reason, metrics, annotations = loader._apply_quality_gate(
-            "dyn:Test_X", None, None,
-        )
+        passed, reason, metrics = loader._apply_quality_gate("dyn:Test_X", None)
         assert passed is True
         assert reason is None
         assert metrics == {}
-        assert annotations == set()
-        # Both helpers must NOT have been called — the short-circuit fires first
-        assert called == {"measurements": False, "annotations": False}
+        # The helper must NOT have been called — the short-circuit fires first
+        assert called == {"measurements": False}
 
     def test_empty_dicts_treated_as_no_criteria(self, loader, monkeypatch):
         """`bool({})` is False → still short-circuits."""
         monkeypatch.setattr(loader, "_get_quality_measurements", lambda uri: {})
-        monkeypatch.setattr(loader, "_get_quality_annotations", lambda uri: set())
-        passed, reason, _, _ = loader._apply_quality_gate("dyn:Test_X", {}, {})
+        passed, reason, _ = loader._apply_quality_gate("dyn:Test_X", {})
         assert passed is True
         assert reason is None
 
@@ -849,11 +841,9 @@ class TestApplyQualityGateMeasurementChecks:
     def test_passing_metric(self, loader, monkeypatch):
         monkeypatch.setattr(loader, "_get_quality_measurements",
                             lambda uri: {"dyn:Metric_FBC_Plateau": 0.95})
-        monkeypatch.setattr(loader, "_get_quality_annotations",
-                            lambda uri: set())
         criteria = {"dyn:Metric_FBC_Plateau": (">=", 0.80)}
-        passed, reason, metrics, _ = loader._apply_quality_gate(
-            "dyn:Test_X", criteria, None,
+        passed, reason, metrics = loader._apply_quality_gate(
+            "dyn:Test_X", criteria,
         )
         assert passed is True
         assert reason is None
@@ -862,11 +852,9 @@ class TestApplyQualityGateMeasurementChecks:
     def test_failing_metric_returns_reason(self, loader, monkeypatch):
         monkeypatch.setattr(loader, "_get_quality_measurements",
                             lambda uri: {"dyn:Metric_FBC_Plateau": 0.70})
-        monkeypatch.setattr(loader, "_get_quality_annotations",
-                            lambda uri: set())
         criteria = {"dyn:Metric_FBC_Plateau": (">=", 0.80)}
-        passed, reason, _, _ = loader._apply_quality_gate(
-            "dyn:Test_X", criteria, None,
+        passed, reason, _ = loader._apply_quality_gate(
+            "dyn:Test_X", criteria,
         )
         assert passed is False
         assert "Metric_FBC_Plateau" in reason
@@ -876,11 +864,9 @@ class TestApplyQualityGateMeasurementChecks:
     def test_missing_metric_returns_not_found_reason(self, loader, monkeypatch):
         monkeypatch.setattr(loader, "_get_quality_measurements",
                             lambda uri: {"dyn:Metric_Other": 0.5})
-        monkeypatch.setattr(loader, "_get_quality_annotations",
-                            lambda uri: set())
         criteria = {"dyn:Metric_FBC_Plateau": (">=", 0.80)}
-        passed, reason, _, _ = loader._apply_quality_gate(
-            "dyn:Test_X", criteria, None,
+        passed, reason, _ = loader._apply_quality_gate(
+            "dyn:Test_X", criteria,
         )
         assert passed is False
         assert "not found on trust card" in reason
@@ -888,101 +874,20 @@ class TestApplyQualityGateMeasurementChecks:
     def test_unsupported_operator_raises(self, loader, monkeypatch):
         monkeypatch.setattr(loader, "_get_quality_measurements",
                             lambda uri: {"dyn:Metric_X": 0.5})
-        monkeypatch.setattr(loader, "_get_quality_annotations",
-                            lambda uri: set())
         criteria = {"dyn:Metric_X": ("!=", 0.0)}  # unsupported op
         with pytest.raises(ValueError, match="Unsupported operator"):
-            loader._apply_quality_gate("dyn:Test_X", criteria, None)
-
-
-class TestApplyQualityGateAnnotationChecks:
-
-    def test_required_annotation_present_passes(self, loader, monkeypatch):
-        monkeypatch.setattr(loader, "_get_quality_measurements", lambda uri: {})
-        monkeypatch.setattr(loader, "_get_quality_annotations",
-                            lambda uri: {"dyn:ValidForPlasticFlow"})
-        passed, reason, _, anns = loader._apply_quality_gate(
-            "dyn:Test_X", None, {"dyn:ValidForPlasticFlow": True},
-        )
-        assert passed is True
-        assert reason is None
-
-    def test_required_annotation_absent_fails(self, loader, monkeypatch):
-        monkeypatch.setattr(loader, "_get_quality_measurements", lambda uri: {})
-        monkeypatch.setattr(loader, "_get_quality_annotations",
-                            lambda uri: {"dyn:OtherAnnotation"})
-        passed, reason, _, _ = loader._apply_quality_gate(
-            "dyn:Test_X", None, {"dyn:ValidForPlasticFlow": True},
-        )
-        assert passed is False
-        assert "ValidForPlasticFlow" in reason
-        assert "not present" in reason
-
-    def test_forbidden_annotation_present_fails(self, loader, monkeypatch):
-        monkeypatch.setattr(loader, "_get_quality_measurements", lambda uri: {})
-        monkeypatch.setattr(loader, "_get_quality_annotations",
-                            lambda uri: {"dyn:BarrelingDetected"})
-        passed, reason, _, _ = loader._apply_quality_gate(
-            "dyn:Test_X", None, {"dyn:BarrelingDetected": False},
-        )
-        assert passed is False
-        assert "BarrelingDetected" in reason
-        assert "must be absent" in reason
-
-    def test_forbidden_annotation_absent_still_requires_trust_card(
-        self, loader, monkeypatch,
-    ):
-        """Per the 'no trust card → exclude' contract: even a 'must be
-        absent' annotation criterion requires the trust card to exist.
-
-        Semantic: absence in a NON-EXISTENT trust card != absence in a
-        PRESENT-but-unmarked trust card. The former means "no one
-        assessed this test"; the latter means "assessed and not flagged".
-        Forbidden-annotation criteria need a present trust card to be
-        meaningful — without one, the gate fires the no-trust-card
-        branch first, before reaching the annotation check.
-
-        This is a subtle but defensible contract — pinned so a future
-        refactor that relaxes the no-trust-card guard surfaces deliberately.
-        """
-        monkeypatch.setattr(loader, "_get_quality_measurements", lambda uri: {})
-        monkeypatch.setattr(loader, "_get_quality_annotations",
-                            lambda uri: set())
-        passed, reason, _, _ = loader._apply_quality_gate(
-            "dyn:Test_X", None, {"dyn:BarrelingDetected": False},
-        )
-        assert passed is False
-        assert "no ScienceTrustCard" in reason
-
-    def test_forbidden_annotation_absent_passes_with_trust_card(
-        self, loader, monkeypatch,
-    ):
-        """When the trust card EXISTS (annotations set non-empty) and the
-        forbidden annotation is among the present-but-not-listed ones,
-        the gate passes. Pins the contrast with the no-trust-card case
-        above."""
-        monkeypatch.setattr(loader, "_get_quality_measurements", lambda uri: {})
-        # Some other annotation is present → trust card exists, but our
-        # forbidden one is absent
-        monkeypatch.setattr(loader, "_get_quality_annotations",
-                            lambda uri: {"dyn:SomeOtherAnnotation"})
-        passed, reason, _, _ = loader._apply_quality_gate(
-            "dyn:Test_X", None, {"dyn:BarrelingDetected": False},
-        )
-        assert passed is True
-        assert reason is None
+            loader._apply_quality_gate("dyn:Test_X", criteria)
 
 
 class TestApplyQualityGateNoTrustCard:
 
     def test_criteria_present_but_no_dqv_excludes(self, loader, monkeypatch):
-        """If criteria are supplied but the test has no DQV (empty metrics
-        AND empty annotations), exclude with a specific reason."""
+        """If criteria are supplied but the test has no DQV (empty metrics),
+        exclude with a specific reason."""
         monkeypatch.setattr(loader, "_get_quality_measurements", lambda uri: {})
-        monkeypatch.setattr(loader, "_get_quality_annotations", lambda uri: set())
         criteria = {"dyn:Metric_FBC_Plateau": (">=", 0.80)}
-        passed, reason, _, _ = loader._apply_quality_gate(
-            "dyn:Test_X", criteria, None,
+        passed, reason, _ = loader._apply_quality_gate(
+            "dyn:Test_X", criteria,
         )
         assert passed is False
         assert "no ScienceTrustCard" in reason
@@ -999,20 +904,8 @@ class TestApplyQualityGateUriNormalization:
         full_uri = "https://dynamat.utep.edu/ontology#Metric_FBC_Plateau"
         monkeypatch.setattr(loader, "_get_quality_measurements",
                             lambda uri: {"dyn:Metric_FBC_Plateau": 0.95})
-        monkeypatch.setattr(loader, "_get_quality_annotations",
-                            lambda uri: set())
-        passed, reason, _, _ = loader._apply_quality_gate(
-            "dyn:Test_X", {full_uri: (">=", 0.80)}, None,
-        )
-        assert passed is True
-
-    def test_full_uri_annotation_normalization(self, loader, monkeypatch):
-        full_uri = "https://dynamat.utep.edu/ontology#ValidForPlasticFlow"
-        monkeypatch.setattr(loader, "_get_quality_measurements", lambda uri: {})
-        monkeypatch.setattr(loader, "_get_quality_annotations",
-                            lambda uri: {"dyn:ValidForPlasticFlow"})
-        passed, _, _, _ = loader._apply_quality_gate(
-            "dyn:Test_X", None, {full_uri: True},
+        passed, reason, _ = loader._apply_quality_gate(
+            "dyn:Test_X", {full_uri: (">=", 0.80)},
         )
         assert passed is True
 
@@ -1167,33 +1060,43 @@ class TestExtractSurfaceTstarRef:
         assert ds.surface_tstar_ref == pytest.approx(0.06)
 
 
+class TestOldLabelsAreIgnored:
+
+    def test_a_labelled_card_is_gated_on_its_metrics(self):
+        """A card written before 2026-12-28: the label neither passes nor fails the test."""
+        om = StubOM()
+        om.sparql_executor = SPARQLExecutor(om.graph, om.namespace_manager)
+        om.graph.parse(format="turtle", data="""
+            @prefix dyn: <https://dynamat.utep.edu/ontology#> .
+            @prefix dqv: <http://www.w3.org/ns/dqv#> .
+            @prefix oa: <http://www.w3.org/ns/oa#> .
+            dyn:T1 dyn:hasScienceTrustCard dyn:C1 .
+            dyn:C1 dqv:hasQualityMeasurement [ dqv:isMeasurementOf dyn:Metric_CCC ; dqv:value 0.5 ] ;
+                dqv:hasQualityAnnotation [ a dqv:QualityCertificate ; oa:hasBody dyn:ValidForPlasticFlow ] .
+        """)
+        loader = CalibrationExperimentLoader(om)
+        uri = "https://dynamat.utep.edu/ontology#T1"
+        assert loader._apply_quality_gate(uri, {"dyn:Metric_CCC": (">=", 0.4)}) == (
+            True, None, {"dyn:Metric_CCC": 0.5})
+        assert loader._apply_quality_gate(uri, {"dyn:Metric_CCC": (">=", 0.9)})[0] is False
+
+
 class TestApplyQualityGateReturnShape:
 
-    def test_returns_four_tuple(self, loader, monkeypatch):
-        """All four return slots are always populated, even on early exits."""
-        result = loader._apply_quality_gate("dyn:Test_X", None, None)
-        assert len(result) == 4
-        passed, reason, metrics, annotations = result
-        assert isinstance(passed, bool)
-        assert isinstance(metrics, dict)
-        assert isinstance(annotations, set)
+    def test_returns_three_tuple(self, loader):
+        """Every return slot is populated, even on early exits."""
+        assert loader._apply_quality_gate("dyn:Test_X", None) == (True, None, {})
 
-    def test_metrics_and_annotations_propagated_on_failure(
-        self, loader, monkeypatch,
-    ):
-        """When a check fails, the metrics + annotations dicts still come
-        back so callers can record them in the audit manifest."""
+    def test_metrics_propagated_on_failure(self, loader, monkeypatch):
+        """When a check fails, the metrics still come back so callers can
+        record them in the audit manifest."""
         monkeypatch.setattr(loader, "_get_quality_measurements",
                             lambda uri: {"dyn:Metric_X": 0.5})
-        monkeypatch.setattr(loader, "_get_quality_annotations",
-                            lambda uri: {"dyn:SomeAnnotation"})
-        criteria = {"dyn:Metric_X": (">=", 1.0)}  # fails
-        passed, reason, metrics, anns = loader._apply_quality_gate(
-            "dyn:Test_X", criteria, None,
+        passed, _, metrics = loader._apply_quality_gate(
+            "dyn:Test_X", {"dyn:Metric_X": (">=", 1.0)},
         )
         assert passed is False
         assert metrics == {"dyn:Metric_X": 0.5}
-        assert anns == {"dyn:SomeAnnotation"}
 
 
 class TestInputFiles:
@@ -1666,7 +1569,7 @@ class TestResponseEnd:
             "_resolve_bounds": lambda *a, **k: ParameterBounds(bounds={}, source_uri=""),
             "_extract_reference_strain_rate": lambda uri: None,
             "_extract_surface_tstar_ref": lambda uri: None,
-            "_apply_quality_gate": lambda *a: (True, None, {}, None),
+            "_apply_quality_gate": lambda *a: (True, None, {}),
             "_resolve_csv_path": lambda *a: csv_path,
             "_get_science_window": lambda uri: None,
             "_file_source": lambda *a: (PC.NOT_RECORDED, ""),

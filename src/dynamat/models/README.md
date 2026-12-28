@@ -12,7 +12,7 @@ Sibling packages that share a single calibration RDF schema and the matching `Tr
 | **`calibration/pinn/`** | Physics-Informed Neural Network calibration (the `dyn:PINN` method) — 3-phase curriculum, separable network + differentiable constitutive layer, cluster-robust parameter SE + identifiability, multi-seed ensembles, forward solver | [`calibration/pinn/README.md`](calibration/pinn/README.md) |
 | **`calibration/fit/`** | Baseline simplified-fit calibration via `scipy.optimize.least_squares` (the `dyn:SimplifiedFit` method).  No PyTorch dependency; produces the same RDF + JSON artefacts as the PINN path | [`calibration/fit/README.md`](calibration/fit/README.md) |
 | **`calibration/io/`** | Shared RDF (TTL) + JSON writers (`CalibrationTTLWriter`, `EnsembleTTLWriter`, `TrainingCardWriter`).  Cross-method source of truth for the activity / parameter-card schema | [`calibration/io/README.md`](calibration/io/README.md) |
-| **`calibration_defaults.py`** | Flat module of DQV gating defaults: `MEASUREMENT_CRITERIA_DEFAULTS` (numeric metric gates) + `ASSESSMENT_CRITERIA_DEFAULTS` (annotation-presence gates).  Re-exported from `dynamat.models` for notebook + GUI discoverability | n/a |
+| **`calibration_defaults.py`** | Flat module of DQV gating defaults: `MEASUREMENT_CRITERIA_DEFAULTS` (numeric metric gates).  Re-exported from `dynamat.models` for notebook + GUI discoverability | n/a |
 
 **Both calibration methods are peer consumers of `calibration/io`, not parent / child packages.**  Adding a third method (e.g. a Bayesian fit) means another consumer of these same writers, not a new RDF schema.  When the schema evolves (new parameter, new applicability condition, new DQV metric), update once in `calibration/io/` and both methods inherit it.
 
@@ -27,12 +27,11 @@ Eager (no torch / scipy dependency):
 | Symbol | Kind | Purpose |
 |---|---|---|
 | `MEASUREMENT_CRITERIA_DEFAULTS` | dict | `{metric_uri: (operator, threshold)}` DQV numeric gates used by the loader |
-| `ASSESSMENT_CRITERIA_DEFAULTS` | dict | `{annotation_uri: True/False}` DQV annotation-presence gates |
 
 Subpackages are explicit imports — there's no lazy magic at the `dynamat.models` level.  Each subpackage owns its own lazy-import facade where torch dependencies live; consumers reach into them with full paths:
 
 ```python
-from dynamat.models import MEASUREMENT_CRITERIA_DEFAULTS, ASSESSMENT_CRITERIA_DEFAULTS
+from dynamat.models import MEASUREMENT_CRITERIA_DEFAULTS
 
 # Calibration writers (shared schema; torch-free)
 from dynamat.models.calibration.io import (
@@ -64,5 +63,5 @@ from dynamat.models.calibration.fit import fit_parameters, write_outputs
 ## See Also
 
 - `src/dynamat/ontology/class_properties/hyperparameter_config_class.ttl` — ontology source of truth for the hyperparameter schema.
-- `src/dynamat/ontology/query/calibration_experiment_loader.py` — `CalibrationExperimentLoader` consumes the DQV defaults via its `quality_measurement_criteria` / `quality_assessment_criteria` kwargs.
+- `src/dynamat/ontology/query/calibration_experiment_loader.py` — `CalibrationExperimentLoader` consumes the DQV defaults via its `quality_measurement_criteria` kwarg.
 - `memory/project_jcpinn_doc_pass_plan.md` — doc-pass plan + per-file commit log covering Decisions 6 + 10 and Tier-C I.

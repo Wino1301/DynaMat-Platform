@@ -344,10 +344,9 @@ def check_mergeable(
             "tests). Members were not trained against the same data."
         )
 
-    if len(_distinct(identities, "qm_criteria")) > 1 or \
-            len(_distinct(identities, "qa_criteria")) > 1:
+    if len(_distinct(identities, "qm_criteria")) > 1:
         comparability.append(
-            "Mixed DQV / assessment gates. The members' training sets "
+            "Mixed DQV metric gates. The members' training sets "
             "were filtered by different criteria."
         )
 

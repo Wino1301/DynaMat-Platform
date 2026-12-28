@@ -4,7 +4,7 @@ Pins the two orchestration entry points:
 
 - :func:`evaluate_all` — full 8-stage pipeline; early-abort on Stage 0
   critical failure, science-window computation between Stages 3 and 4,
-  Stage 7 + Stage 8 always run.
+  Stage 7 always run.
 - :func:`evaluate_elastic` — reduced pipeline (Stage 0, 1, 2-partial,
   6-partial, 8); science_window always None;
   evaluation_stages_completed fixed at 3.
@@ -17,13 +17,15 @@ Validates that:
 - evaluate_all returns MetricsResult with expected metric names from
   every stage.
 - Stage 0 critical failure (SCD > 0) skips Stages 1, 3, 4, 5, 6.
-- Stage 8 always runs (fitness + diagnostic lists present).
+- The result holds no label (they left on 2026-12-28).
 - Stage 7 runs only when final_length / final_diameter provided.
 - evaluate_elastic: science_window=None, evaluation_stages_completed=3.
 - evaluate_elastic critical failure path skips Stages 1 and 6.
 """
 
 from pathlib import Path
+
+import dataclasses
 
 import numpy as np
 
@@ -211,10 +213,9 @@ class TestEvaluateAllHappyPath:
         result = evaluate_all(**_make_full_inputs())
         assert result.science_window is not None
 
-    def test_annotations_lists_present(self):
+    def test_no_label_on_the_result(self):
         result = evaluate_all(**_make_full_inputs())
-        assert isinstance(result.fitness_annotations, list)
-        assert isinstance(result.diagnostic_annotations, list)
+        assert not [f.name for f in dataclasses.fields(result) if "annotation" in f.name]
 
 
 # ============================================================================
@@ -225,10 +226,6 @@ class TestEvaluateAllCriticalFailure:
     def test_clipped_signal_sets_critical_failure(self):
         result = evaluate_all(**_make_full_inputs(with_clipping=True))
         assert result.critical_failure is True
-
-    def test_clipped_diagnostic_emitted(self):
-        result = evaluate_all(**_make_full_inputs(with_clipping=True))
-        assert "SignalClipped" in result.diagnostic_annotations
 
     def test_stage_2_still_runs_on_critical_failure(self):
         # Stage 2 is "always computable" per the docstring
@@ -334,11 +331,6 @@ class TestEvaluateElastic:
         assert "DSI" in result.metrics
         assert "TC" in result.metrics
 
-    def test_annotations_always_returned(self):
-        result = evaluate_elastic(**_elastic_inputs())
-        assert isinstance(result.fitness_annotations, list)
-        assert isinstance(result.diagnostic_annotations, list)
-
 
 # ---------------------------------------------------------------------------
 # Metric / stage counts — the numbers stated once in
@@ -365,7 +357,7 @@ class TestMetricCounts:
 
     41 ``dqv:Metric`` individuals; ``evaluate_all`` emits every one but
     ``TC`` (40), ``evaluate_elastic`` emits 11 (``TC`` plus 10 shared);
-    Stages 0-7 score, Stage 8 annotates, so the full pipeline's
+    Stages 0-7 score, so the full pipeline's
     highest-stage counter is 8.
     """
 

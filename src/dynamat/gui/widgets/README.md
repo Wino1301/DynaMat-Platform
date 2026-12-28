@@ -10,7 +10,6 @@ This package is the entire user-facing surface of the desktop application. It co
 
 Classes:
 - `dyn:User` — populates the current-user combo in the main-window top toolbar
-- `skos:Concept` — queried by `AssessmentGateWidget` for fitness / diagnostic labels
 - `dqv:Metric` — queried by `MetricGateWidget` for threshold-based gates
 
 Properties:
@@ -26,8 +25,7 @@ Vocabulary:
 Chrome (root level):
 - `ValidationResultsDialog` — modal SHACL save-time outcome dialog
 
-Quality-gate editors (re-exported from `analysis.shared.gates`):
-- `AssessmentGateWidget` — `skos:Concept` fitness/diagnostic gate editor
+Quality-gate editor (re-exported from `analysis.shared.gates`):
 - `MetricGateWidget` — `dqv:Metric` operator+threshold gate editor
 
 Forms:
@@ -80,7 +78,7 @@ their `main_window` reference rather than wiring to a chrome-level signal.
 ## Notes / Gotchas
 
 - **Both wizards now live under `analysis/`.** `SHPBAnalysisWizard` is re-exported from the package root for backward compatibility (Phase 5a relocation). The strength-model calibration wizard moved to `analysis/strength_model_calibration/` in Phase 6 and is imported via its full path; new code should follow suit.
-- **`AssessmentGateWidget` and `MetricGateWidget` now live under `analysis/shared/gates/`** (Phase 5h). The package root re-exports both for backward-compatible imports; new code should import from `dynamat.gui.widgets.analysis.shared.gates`.
+- **`MetricGateWidget` lives under `analysis/shared/gates/`** (Phase 5h). The package root re-exports it for backward-compatible imports; new code should import from `dynamat.gui.widgets.analysis.shared.gates`.
 - **`ValidationResultsDialog` renders every save gate's result**. All gates run the same engine, `dynamat.ontology.input_contract.InputContract` (re-exported by `analysis.shared`): the form writers through `gui.parsers.rdf_core.validate_graph`, which already returns the dialog's `ValidationResult`, and the wizard export pages directly, which adapt its `ValidationReport` (`ValidationReport.to_validation_result()` does the conversion; the two export pages still carry private copies of it).
 - **All ontology lookups go through `OntologyManager`** — never construct an `rdflib.Graph` directly inside a widget. The QUDT cache, namespace map, and shape graph are all owned by the manager.
 

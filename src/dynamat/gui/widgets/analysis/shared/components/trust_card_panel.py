@@ -1,24 +1,23 @@
 """
-Science Trust Card display — DQV metrics + fitness annotations panel.
+Science Trust Card display — DQV metrics panel.
 
 Role
 ----
 Renders a populated DQV trust card into a Qt layout: an optional
-critical-failure banner, the stages-completed line, fitness chips
-(green) and diagnostic chips (orange), then the per-stage metrics
-grouped into colour-coded boxes with assessment tier badges.
+critical-failure banner, the stages-completed line, then the per-stage
+metrics grouped into boxes with colour-coded assessment tier badges.
+The banner and the tiers are shown, never saved.
 
 Pure rendering — the function takes a ``MetricsResult``-shaped
 object (any dataclass exposing ``metrics`` /
-``fitness_annotations`` / ``diagnostic_annotations`` /
 ``critical_failure`` / ``evaluation_stages_completed``), a stage-
 number → display-name dict, and a metric-name → tooltip dict, plus
 a ``QVBoxLayout`` to populate. The layout is cleared before the
 card is built so :func:`render_trust_card` can be called repeatedly
 on the same layout to refresh after each evaluation.
 
-Style is tunable via :class:`TrustCardConfig` for tier colours, chip
-backgrounds, and the critical banner. Defaults match the existing
+Style is tunable via :class:`TrustCardConfig` for tier colours and the
+critical banner. Defaults match the existing
 SHPB results page palette.
 
 Ontology Terms
@@ -73,10 +72,6 @@ class TrustCardConfig:
         ``"Failed"`` / ``"Critical"`` / ``"Skipped"`` /
         ``"Informational"``) to hex colour applied to the tier
         badge. Unknown tiers fall back to the ``"Failed"`` colour.
-    fitness_chip_bg : str
-        Background colour for fitness annotation chips.
-    diagnostic_chip_bg : str
-        Background colour for diagnostic annotation chips.
     critical_banner_bg : str
         Background colour for the critical-failure banner.
     total_stages : int
@@ -87,8 +82,6 @@ class TrustCardConfig:
     tier_colors: Dict[str, str] = field(
         default_factory=lambda: dict(_DEFAULT_TIER_COLORS)
     )
-    fitness_chip_bg: str = "#2e7d32"
-    diagnostic_chip_bg: str = "#e65100"
     critical_banner_bg: str = "#c62828"
     total_stages: int = 8
 
@@ -241,9 +234,7 @@ def render_trust_card(
 
     1. Critical-failure banner (only when ``result.critical_failure``)
     2. Header line: ``"Evaluation: N/M stages completed"``
-    3. Fitness annotations group (if any) — green chips
-    4. Diagnostic annotations group (if any) — orange chips
-    5. Per-stage metric groups, sorted by stage number, with a
+    3. Per-stage metric groups, sorted by stage number, with a
        three-column grid (name + tooltip / value / tier badge)
 
     Parameters
@@ -254,9 +245,7 @@ def render_trust_card(
         Must expose ``metrics`` (dict of name → ``MetricValue``-like
         with ``name`` / ``value`` / ``unit`` / ``stage`` / ``tier`` /
         ``assessment`` / ``skipped`` / ``skip_reason`` /
-        ``uncertainty``), ``fitness_annotations`` (list of strings),
-        ``diagnostic_annotations`` (list of strings),
-        ``critical_failure`` (bool), and
+        ``uncertainty``), ``critical_failure`` (bool), and
         ``evaluation_stages_completed`` (int).
     stage_names : dict of int -> str
         Stage-number to display-name map. Missing stages fall back to
@@ -289,36 +278,6 @@ def render_trust_card(
     )
     stages_label.setStyleSheet("color: gray; padding: 2px;")
     layout.addWidget(stages_label)
-
-    if result.fitness_annotations:
-        group = QGroupBox("Fitness for Purpose")
-        group_layout = QVBoxLayout(group)
-        text = "  ".join(
-            f'<span style="background-color: {cfg.fitness_chip_bg}; '
-            'color: white; padding: 2px 6px; border-radius: 3px;">'
-            f"{a}</span>"
-            for a in result.fitness_annotations
-        )
-        chip = QLabel(text)
-        chip.setTextFormat(Qt.TextFormat.RichText)
-        chip.setWordWrap(True)
-        group_layout.addWidget(chip)
-        layout.addWidget(group)
-
-    if result.diagnostic_annotations:
-        group = QGroupBox("Diagnostics")
-        group_layout = QVBoxLayout(group)
-        text = "  ".join(
-            f'<span style="background-color: {cfg.diagnostic_chip_bg}; '
-            'color: white; padding: 2px 6px; border-radius: 3px;">'
-            f"{a}</span>"
-            for a in result.diagnostic_annotations
-        )
-        chip = QLabel(text)
-        chip.setTextFormat(Qt.TextFormat.RichText)
-        chip.setWordWrap(True)
-        group_layout.addWidget(chip)
-        layout.addWidget(group)
 
     metrics_by_stage: Dict[int, list] = {}
     for metric in result.metrics.values():

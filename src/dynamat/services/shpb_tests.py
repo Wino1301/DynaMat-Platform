@@ -298,11 +298,10 @@ _PAIR_SETTINGS = frozenset(DYN + p for p in (
 _LEGACY_BOX_KEYS = frozenset(DYN + p for p in (
     "hasTransmittedSearchMin", "hasTransmittedSearchMax", "hasReflectedSearchMin", "hasReflectedSearchMax",
 ))
-#: The export choices, booleans and reasons: the assessment override and the
-#: consensus exclusions (io.ttl_loader.CONSENSUS_EXCLUSION_FIELDS).
-_EXPORT_FLAGS = (DYN + "isAssessmentOverridden", DYN + "isExcludedFromEchoSpeedConsensus",
-                 DYN + "isExcludedFromRiseTimeConsensus")
-_EXPORT_REASONS = (DYN + "hasOverrideReason", DYN + "hasConsensusExclusionReason")
+#: The export choices, booleans and the reason: the consensus exclusions
+#: (io.ttl_loader.CONSENSUS_EXCLUSION_FIELDS).
+_EXPORT_FLAGS = (DYN + "isExcludedFromEchoSpeedConsensus", DYN + "isExcludedFromRiseTimeConsensus")
+_EXPORT_REASONS = (DYN + "hasConsensusExclusionReason",)
 #: The detection parameters taken from the session's records (their modal values).
 _SESSION_DETECTION = frozenset(DYN + p for p in ("hasKTrials", "hasMinSeparation", "hasSelectionMetric"))
 
@@ -565,8 +564,7 @@ def save_shpb_test(
         (every pulse), ``"incident"`` / ``"transmitted"`` /
         ``"reflected"`` (one pulse), ``"segmentation"``,
         ``"alignment"`` (weights, k-linear, front threshold, search
-        bounds), ``"export"`` (``isAssessmentOverridden``,
-        ``hasOverrideReason``, and the consensus exclusions
+        bounds), ``"export"`` (the consensus exclusions
         ``isExcludedFromEchoSpeedConsensus``,
         ``isExcludedFromRiseTimeConsensus``,
         ``hasConsensusExclusionReason``: an edit keeps the stored ones
@@ -988,7 +986,7 @@ class _SHPBSave:
         except (ValueError, RuntimeError, KeyError) as exc:
             self.errors.append(f"Analysis failed: {type(exc).__name__}: {exc}")
             return self._result(values=form_data)
-        state.export_form_data = {DYN + "isAssessmentOverridden": False, **choices["export"]}
+        state.export_form_data = dict(choices["export"])
 
         self._checks(state, report_dir, run_search_checks)
         self._summary(state)

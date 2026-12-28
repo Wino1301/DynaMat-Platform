@@ -3,8 +3,7 @@
 What each `dqv:Metric` measures, the variable it is computed from, its units and
 range, and the threshold bands the module itself uses — written for someone
 choosing a **DQV gate**: the `(operator, threshold)` pair handed to
-`CalibrationExperimentLoader.load(quality_measurement_criteria=...)` or the
-required/excluded flag handed to `quality_assessment_criteria=`.
+`CalibrationExperimentLoader.load(quality_measurement_criteria=...)`.
 
 The ontology (`ontology/class_individuals/metrics_individuals.ttl`) is the
 authority for URIs, labels and dimensions. The **code** is the authority for
@@ -14,17 +13,16 @@ records the discrepancy in [Known drift](#known-drift).
 | | |
 |---|---|
 | Metrics | 41 `dqv:Metric` individuals, stages 0-7 |
-| Labels | 31 `skos:Concept` annotations (11 fitness, 20 diagnostic), stage 8 |
 | Computed by | `mechanical/shpb/metrics/stage_*.py` |
 | Bands from | `mechanical/shpb/metrics/thresholds.py` |
-| Serialised by | `metrics/bridge.py` → `dqv:hasQualityMeasurement` / `dqv:hasQualityAnnotation` |
+| Serialised by | `metrics/bridge.py` → `dqv:hasQualityMeasurement` |
 | Consumed by | `ontology/query/calibration_experiment_loader.py::_apply_quality_gate` |
 
 ---
 
 ## How gating works
 
-Criteria are dicts keyed by metric or concept URI. Both prefixed (`dyn:Metric_X`)
+Criteria are a dict keyed by metric URI. Both prefixed (`dyn:Metric_X`)
 and full (`https://dynamat.utep.edu/ontology#Metric_X`) forms work — the loader
 normalises to the prefixed form before comparing.
 
@@ -32,10 +30,6 @@ normalises to the prefixed form before comparing.
 quality_measurement_criteria = {
     "dyn:Metric_FBC_Plateau": (">=", 0.85),   # operators: >= <= > < ==
     "dyn:Metric_SRCV":        ("<=", 0.20),
-}
-quality_assessment_criteria = {
-    "dyn:ValidForPlasticFlow": True,          # must be present
-    "dyn:BarrelingDetected":   False,         # must be absent
 }
 ```
 
@@ -67,6 +61,16 @@ threshold with `>=` reproduces the module's own reading.
 **5. Bands are not gates.** Nothing in the pipeline excludes a test for landing
 in `Failed`; the tier is display metadata on the trust card. Gating is the only
 mechanism that removes a test from a calibration.
+
+**6. One criterion per metric.** The dict has one key per metric, so a two-sided
+band cannot be written as a gate: gate the side that matters and drop the rest by
+hand (the Include boxes of the wizard's Page 2, `dyn:hasExcludedTest`).
+
+Until 2026-12-28 a trust card also held quality labels (`dyn:ValidForPlasticFlow`
+and 30 others) that could be gated on. They are gone: a label is a verdict, and a
+verdict belongs to the use. `ValidForPlasticFlow` was `FBC_Plateau > 0.90` and
+`CCC > 0.90`; write such limits as criteria. The labels on older records are
+ignored.
 
 ### Card coverage
 
@@ -112,8 +116,6 @@ one gate at a time (39 tests discovered, 25 included ungated):
 | *(none)* | 25 | — |
 | `Metric_FBC_Plateau >= 0.85` | 25 | 14 cardless; 0 on value |
 | `Metric_ATR >= 20` | 23 | 14 cardless; 2 on value (15.50, 15.62 K) |
-| `ValidForPlasticFlow` required | 15 | 14 cardless; 10 lacking the label |
-| `BarrelingDetected` absent | 23 | 14 cardless; 2 carrying the label |
 
 Two things this makes concrete. The 14 cardless exclusions are the **same 14
 tests** that ungated report `"ATR column not found in CSV"` — behaviour 3 above,
@@ -236,12 +238,9 @@ ratio — a Pass/Failed decision with no Acceptable band.
 | Pass | `L/D >= sqrt(3·nu/4)` |
 | Failed | below that |
 
-Separate annotation cutoffs: `> 2.0` raises `InertiaRisk`, `< 0.5` raises
-`FrictionRisk`.
-
 **Gating** `(">=", 0.5)` and `("<=", 2.0)` cannot both be expressed (one key per
-metric), so gate the side that matters and let the annotation gate handle the
-other: `{"dyn:InertiaRisk": False, "dyn:FrictionRisk": False}` covers both.
+metric), so gate the side that matters: a high value means inertia, a low one
+friction.
 
 ### `dyn:Metric_IMR` — Impedance Mismatch Ratio
 
@@ -352,9 +351,7 @@ Tracks the cumulative energy partition ratio
 deviates by more than 2 sigma from its running mean. Informational — no
 Pass/Fail tier. Onset time and index ride in `context` for `EYR`.
 
-**Gating** No band to reuse; any threshold is yours to justify. Its presence
-alone (yield detected) already surfaces as the `InelasticOnsetDetected` label,
-which is the cheaper gate.
+**Gating** No band to reuse; any threshold is yours to justify.
 
 ### `dyn:Metric_EYR` — Equilibrium-Yield Ratio
 
@@ -411,8 +408,7 @@ impact.
 | Acceptable | `0.85 - 1.20` |
 | Failed (`VelocityMismatch`) | outside |
 
-**Gating** Two-sided, so use the `dyn:VelocityMismatch` label with `False`
-instead of a numeric criterion. Catches gauge-calibration and alignment errors.
+**Gating** Two-sided: `(">=", 0.85)` or `("<=", 1.20)`, whichever side matters. Catches gauge-calibration and alignment errors.
 
 ---
 
@@ -562,8 +558,7 @@ with `a = D/2` and `eps_ddot = d(eps_dot)/dt`. Reports the maximum ratio
 
 **Gating** `("<=", 0.05)` excludes tests where measured stress is materially
 inertia rather than material response — directly relevant to a flow-stress fit.
-Weigh against the partial coverage; `{"dyn:InertiaContaminated": False}` is the
-cheaper equivalent since an absent metric emits no label.
+Weigh against the partial coverage.
 
 ### Derived-series concordance: `ECC`, `PDC`, `WHR_CCC`, `VDC`
 
@@ -717,9 +712,8 @@ flow-stress fit that discards the tail.
 
 Temperature rise from adiabatic plastic work:
 `dT = beta/(rho·Cp) · integral(sigma d(eps))`, with the Taylor-Quinney
-coefficient `beta = 0.9`. Informational — no pass/fail branch. Reference cutoffs
-exist for annotation only: 20 K negligible, 50 K moderate (triggers
-`SignificantThermalSoftening`), 80 K significant.
+coefficient `beta = 0.9`. Informational — no pass/fail branch. For
+orientation: 20 K is negligible, 50 K moderate, 80 K significant.
 
 **Gating** Check coverage on your material first. `ATR` skips whenever specimen
 density or specific heat is missing, which on this tree means every
@@ -796,13 +790,12 @@ or only shrinkage, which is rarely the intent.
 Measured against volume-conservation-predicted final diameter:
 `BI = D_final_measured / D_final_predicted`, where
 `D_predicted = D_initial·sqrt(L_initial/L_final)`. Informational — no pass/fail
-branch; `> 1.05` triggers `BarrelingDetected`.
+branch; above 1.05 the specimen barrelled.
 
-**Gating** `("<=", 1.05)` works, but `{"dyn:BarrelingDetected": False}` says the
-same thing and does not exclude tests whose post-test dimensions were never
-recorded. Barreling means the reported stress is a cross-section average rather
-than a uniaxial stress, so this matters for a flow-stress fit. On the SS316
-tree the label fires on 52 of 141 cards.
+**Gating** `("<=", 1.05)`; it also excludes tests whose post-test dimensions
+were never recorded. Barreling means the reported stress is a cross-section average rather
+than a uniaxial stress, so this matters for a flow-stress fit. On 2026-07-31,
+52 of 141 cards were above it.
 
 ### `dyn:Metric_SVC` — Strain Verification Coefficient
 
@@ -825,96 +818,15 @@ with a separate reading of the distribution if overestimation matters.
 
 ---
 
-## Stage 8 — Assessment labels
-
-Not metrics. Stage 8 evaluates predicates over the metrics above and emits two
-lists of `skos:Concept` URIs, serialised as `dqv:hasQualityAnnotation` BNodes
-with `oa:hasBody` pointing at the concept. Gate them with
-`quality_assessment_criteria = {uri: True | False}` — `True` requires presence,
-`False` requires absence.
-
-Every rule guards on `not isnan(...)`, so **a label is not emitted when its
-input metrics skipped**. This asymmetry matters:
-
-- `False` (excluded) gates are **safe**: a missing input means no label, which
-  satisfies the gate. Prefer these.
-- `True` (required) gates are **strict**: a missing input means no label, which
-  fails the gate — the same "absent input excludes the test" trap as metrics.
-
-Counts below are over all 141 trust cards in the tree, not one material.
-
-### Fitness labels
-
-| Label | Rule (as coded) | On corpus |
-|---|---|---|
-| `dyn:ValidForPlasticFlow` | `FBC_Plateau > 0.90` and `CCC > 0.90` | 33 |
-| `dyn:ValidForRateSensitivity` | `SRCV < 0.35` and `RPFI_trend < 0.35` and `RPFI_noise < 0.35` | 48 |
-| `dyn:ValidForElasticModulus` | `EYR > 1.0` and `FBC_Plateau > 0.85` and `ISC < 0.05` | 1 |
-| `dyn:ValidForYieldStress` | `EYR >= 0.8` and `FBC_Plateau > 0.85` | 17 |
-| `dyn:ValidForFailureStrain` | `TailTruncation < 0.02` and `SVC` in [0.90, 1.10] and `KEI < 0.05` | 0 |
-| `dyn:ConsistentConservation` | `E_bal` in [0.9, 1.1] and `MCI` in [0.95, 1.05] | 29 |
-| `dyn:ValidForEnergyAnalysis` | `ECC >= 0.90` and (`CPI >= 1.0` or `CPI` absent) | 51 |
-| `dyn:ValidForHardeningAnalysis` | `WHR_CCC >= 0.70` and `WHR_SNR >= 5` | 1 |
-| `dyn:HighConfidenceForJC` | `ValidForPlasticFlow` and `ValidForRateSensitivity` and `GDI` in [0.5, 2.0] and `SVC` in [0.90, 1.10] and `E_bal` in [0.9, 1.1] | 2 |
-| `dyn:HighConfidenceForJC_Enhanced` | `HighConfidenceForJC` and `ValidForHardeningAnalysis` and `ValidForEnergyAnalysis` | 0 |
-| `dyn:InternallyConsistent` | **never emitted** — declared in the ontology, no rule in `stage_8_annotations.py` | 0 |
-
-**Gating** `{"dyn:ValidForPlasticFlow": True}` is the single most useful gate for
-a flow-stress calibration and keeps 33 of 141 here.
-`{"dyn:HighConfidenceForJC": True}` keeps 2 — too few to calibrate on. Requiring
-`dyn:InternallyConsistent`, `dyn:ValidForFailureStrain` or
-`dyn:HighConfidenceForJC_Enhanced` empties the dataset outright.
-
-### Diagnostic labels
-
-| Label | Rule (as coded) | On corpus |
-|---|---|---|
-| `dyn:InelasticOnsetDetected` | `IOD` is finite | 141 |
-| `dyn:HardeningRateDisagreement` | `WHR_CCC < 0.70` | 140 |
-| `dyn:PowerDensityDisagreement` | `PDC < 0.80` | 127 |
-| `dyn:NoisyHardeningRate` | `WHR_SNR < 5 dB` | 92 |
-| `dyn:EnergyMethodDisagreement` | `ECC < 0.90` | 90 |
-| `dyn:VelocityMismatch` | `VCI_vel` outside [0.85, 1.20] | 53 |
-| `dyn:BarrelingDetected` | `BI > 1.05` | 52 |
-| `dyn:EnergyDriftDetected` | `E_bal` in [0.9, 1.1] but `MCI` outside [0.95, 1.05] | 44 |
-| `dyn:SignificantThermalSoftening` | `ATR > 50 K` | 35 |
-| `dyn:DispersionUncorrected` | `DSI > 0.15` | 21 |
-| `dyn:VelocityStrainRateInconsistency` | `VDC >= 0.25` | 7 |
-| `dyn:InertiaContaminated` | `ISC > 0.05` | 2 |
-| `dyn:SignalClipped` | `SCD > 0` | 0 |
-| `dyn:PulseOverlap` | `PSC < 1.0` | 0 |
-| `dyn:LowSNR_ExpectedFromImpedance` | `IMR < 0.1` and `SNR_trs < 20 dB` | 0 |
-| `dyn:SecondaryReflectionRisk` | `SRI < 1.5` | 0 |
-| `dyn:InertiaRisk` | `GDI > 2.0` | 0 |
-| `dyn:FrictionRisk` | `GDI < 0.5` | 0 |
-| `dyn:IncompleteDeformation` | `KEI > 0.10` | 0 |
-| `dyn:ContactLoss` | `CPI < 0.95` | 0 |
-
-**Gating** `InelasticOnsetDetected` is not a fault — it fires whenever yield was
-detected, which is every test. Excluding it empties the dataset.
-`{"dyn:BarrelingDetected": False}` and `{"dyn:InertiaContaminated": False}` are
-the two cheap, physically meaningful exclusions for flow-stress work. The
-zero-count labels cost nothing to exclude on this corpus but are still worth
-setting if the dataset may grow.
-
----
-
 ## Known drift
 
-Places where the ontology comment or a label string disagrees with the code.
+Places where the ontology comment or an assessment string disagrees with the code.
 The code is authoritative; these are documentation bugs, not behaviour bugs.
 
 | Where | Says | Actually |
 |---|---|---|
 | `Metric_T_eq` comment | "Time (ms) from pulse start" | Seconds (`unit:SEC`), e.g. `5.5e-05` |
 | `Metric_SRCV` comment | "< 0.05 excellent, < 0.10 acceptable" | `<= 0.20` / `<= 0.35` in `thresholds.py` |
-| `Metric_GDI` comment | ">1.5 = inertia risk" | Annotation fires at `> 2.0` (`GDI_OPTIMAL_HIGH`) |
-| `ValidForPlasticFlow` comment | "FBC_30-85 > 0.95, CCC > 0.93" | `FBC > 0.90`, `CCC > 0.90` |
-| `ValidForRateSensitivity` comment | "SRCV < 0.10, RPFI < 0.08" | All three `< 0.35` |
-| `ValidForElasticModulus` / `ValidForYieldStress` comments | "FBC > 0.90" | `FBC > 0.85` |
-| `DispersionUncorrected` comment | "DSI > 0.10" | `DSI > 0.15` |
-| `HighConfidenceForJC` comment | mentions `SPC` and `BI < 1.05` | No `SPC` metric exists; rule uses `E_bal`, does not check `BI` |
-| `InternallyConsistent` | declared with an `SPC` rule | No `SPC` metric, no rule — never emitted |
 | `EYR` labels | `AdequateReverberations` / `InsufficientReverberations` | Shares `assess_rei` with `REI`; numbers correct, wording belongs to `REI` |
 
 ---
@@ -923,6 +835,6 @@ The code is authoritative; these are documentation bugs, not behaviour bugs.
 
 - `metrics/README.md` — module architecture, stage inventory, SI invariant
 - `metrics/thresholds.py` — the constants tabulated here
-- `ontology/class_individuals/metrics_individuals.ttl` — URIs, labels, dimensions
+- `ontology/class_individuals/metrics_individuals.ttl` — URIs, names, dimensions
 - `ontology/query/calibration_experiment_loader.py` — `_apply_quality_gate`
 - `notebooks/JC-PINN/dataset_preparation.ipynb` — applies these gates to a campaign

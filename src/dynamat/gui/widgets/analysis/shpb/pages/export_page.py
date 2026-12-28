@@ -22,12 +22,10 @@ Identification section is a read-only mirror of the equipment page,
 minus the specimen combo — the specimen comes from
 ``state.specimen_id`` and appears in the output path.  The assessment
 is the Science Trust Card itself, rendered by the shared
-:func:`render_trust_card` exactly as the results page renders it: DQV
-fitness / diagnostic annotations plus every per-stage metric.  Nothing
-restates it in summarised form — a roll-up can disagree with the
-annotations it summarises.  The override checkbox below the card lets
-the user force save through a failing trust gate (records
-``dyn:isAssessmentOverridden``).  The consensus group below it keeps this
+:func:`render_trust_card` exactly as the results page renders it:
+every per-stage metric with its tier.  Nothing restates it in summarised
+form, and the record keeps the metrics without a verdict on the test.
+The consensus group below it keeps this
 test out of either consensus it would inform (since 2026-12-10): the
 transmission bar's echo speed (the bar's Consensus and its material's
 ``dyn:hasWaveSpeed``) and the pulse shaper's rise time; the values stay
@@ -45,8 +43,6 @@ Ontology Terms
   (reflected only for material tests)
 - ``dyn:GaugeCalibrationCertificate`` — generated for elastic tests
   and linked via ``dyn:hasCalibrationCertificate``
-- ``dyn:isAssessmentOverridden`` — flag set when the user forces a
-  save through a failing trust card
 - ``dyn:hasEchoSpeed`` — the transmission bar's free-end echo, measured
   on the raw transmitted trace at export time and stated on the bar in
   the test's record; any prior value of the test is replaced
@@ -86,7 +82,6 @@ from PyQt6.QtWidgets import (
     QCheckBox, QScrollArea, QWidget, QFrame,
     QMessageBox, QPlainTextEdit, QPushButton,
 )
-from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QFont
 from rdflib import Graph
 
@@ -139,7 +134,7 @@ _MIN_CONTENT_HEIGHT = 690
 class ExportPage(BaseSHPBPage):
     # KG-bridge slot declarations. Reads everything from prior pages —
     # listed below as the contract the page assembles into the final TTL.
-    # Provides the override flag plus (for elastic) the calibration cert link.
+    # Provides the consensus exclusions plus (for elastic) the calibration cert link.
     REQUIRES: tuple[str, ...] = (
         "dyn:performedOn",
         "dyn:hasIncidentBar",
@@ -153,7 +148,6 @@ class ExportPage(BaseSHPBPage):
         "dyn:hasScienceTrustCard",
     )
     PROVIDES: tuple[str, ...] = (
-        "dyn:isAssessmentOverridden",
         "dyn:isExcludedFromEchoSpeedConsensus",
         "dyn:isExcludedFromRiseTimeConsensus",
         "dyn:hasConsensusExclusionReason",
@@ -174,13 +168,11 @@ class ExportPage(BaseSHPBPage):
       2. Science Trust Card    – shared :func:`render_trust_card`
                                  output and the page's only assessment
                                  display: critical banner, stages
-                                 line, fitness / diagnostic chips, one
-                                 group per evaluation stage
-      3. Assessment Override   – checkbox + reason
-      4. Consensus             – one exclusion box per consensus the
+                                 line, one group per evaluation stage
+      3. Consensus             – one exclusion box per consensus the
                                  test informs (echo speed, rise time)
                                  + one reason
-      5. Output                – destination file path
+      4. Output                – destination file path
 
     * **Right — TTL preview**: read-only Turtle rendering of the merged
       page graphs after production-ID renaming, refreshed on page entry
@@ -220,7 +212,7 @@ class ExportPage(BaseSHPBPage):
         self._add_status_area()
 
     def _build_review_pane(self, pane_layout: QVBoxLayout) -> None:
-        """Populate the left pane: identification, trust card, override, output."""
+        """Populate the left pane: identification, trust card, consensus, output."""
         pane_layout.setContentsMargins(0, 0, 0, 0)
 
         scroll = QScrollArea()
@@ -252,8 +244,8 @@ class ExportPage(BaseSHPBPage):
         content_layout.addWidget(id_section)
 
         # ── 2. Science Trust Card (the assessment) ───────────────────────────
-        # Sole assessment display: critical banner, stages line, fitness
-        # and diagnostic chips, then one group per evaluation stage.
+        # Sole assessment display: critical banner, stages line, then one
+        # group per evaluation stage.
         # Anything above it would restate what the card already says.
         trust_group = self._create_group_box("Science Trust Card")
         self._trust_card_layout = QVBoxLayout(trust_group)
@@ -261,32 +253,7 @@ class ExportPage(BaseSHPBPage):
         self._trust_card_layout.setSpacing(4)
         content_layout.addWidget(trust_group)
 
-        # ── 3. Override ──────────────────────────────────────────────────────
-        override_group = self._create_group_box("Assessment Override")
-        override_layout = QVBoxLayout(override_group)
-        override_layout.setContentsMargins(4, 4, 4, 4)
-        override_layout.setSpacing(6)
-
-        # Override checkbox (always visible)
-        self.override_check = QCheckBox("Override Fitness Assessment")
-        self.override_check.stateChanged.connect(self._on_override_changed)
-        override_layout.addWidget(self.override_check)
-
-        # Override notes — plain text field, hidden by default
-        self._override_notes_label = QLabel("Override Reason:")
-        self._override_notes_label.setVisible(False)
-        override_layout.addWidget(self._override_notes_label)
-
-        self._override_notes = QLineEdit()
-        self._override_notes.setPlaceholderText(
-            "Describe why the auto-assessment is being overridden..."
-        )
-        self._override_notes.setVisible(False)
-        override_layout.addWidget(self._override_notes)
-
-        content_layout.addWidget(override_group)
-
-        # ── 4. Consensus exclusions ──────────────────────────────────────────
+        # ── 3. Consensus exclusions ──────────────────────────────────────────
         consensus_group = self._create_group_box("Consensus")
         consensus_layout = QVBoxLayout(consensus_group)
         consensus_layout.setContentsMargins(4, 4, 4, 4)
@@ -309,7 +276,7 @@ class ExportPage(BaseSHPBPage):
         consensus_layout.addWidget(self._exclusion_reason)
         content_layout.addWidget(consensus_group)
 
-        # ── 5. Output ────────────────────────────────────────────────────────
+        # ── 4. Output ────────────────────────────────────────────────────────
         output_group = self._create_group_box("Output")
         output_layout = QGridLayout(output_group)
 
@@ -405,35 +372,13 @@ class ExportPage(BaseSHPBPage):
             self._form_builder.set_form_data(self.id_form_widget, self.state.equipment_form_data)
         self._make_id_form_readonly()
 
-        # Display fitness/diagnostic annotations from Science Trust Card
-        self._display_fitness_assessment()
+        self._display_trust_card()
 
-        # Always start with override unchecked and notes hidden
-        self.override_check.blockSignals(True)
-        self.override_check.setChecked(False)
-        self.override_check.blockSignals(False)
-        self._override_notes_label.setVisible(False)
-        self._override_notes.setVisible(False)
-        self._override_notes.clear()
         self._set_exclusions({})
 
         # Restore from previous export
         if getattr(self.state, '_loaded_from_previous', False) and self.state.export_form_data:
             self._set_exclusions(self.state.export_form_data)
-            override_reason = self.state.export_form_data.get(
-                f"{DYN_NS}hasOverrideReason", ""
-            )
-            was_overridden = self.state.export_form_data.get(
-                f"{DYN_NS}isAssessmentOverridden", False
-            )
-            if was_overridden:
-                self.override_check.blockSignals(True)
-                self.override_check.setChecked(True)
-                self.override_check.blockSignals(False)
-                self._override_notes_label.setVisible(True)
-                self._override_notes.setVisible(True)
-                if override_reason:
-                    self._override_notes.setText(str(override_reason))
 
         # Update output path and the TTL preview of the assembled graph
         self._update_output_path()
@@ -456,21 +401,15 @@ class ExportPage(BaseSHPBPage):
     # ── Page graph ────────────────────────────────────────────────────────────
 
     def _collect_export_form_data(self) -> dict:
-        """Read the override and consensus boxes + reasons into the export form dict.
+        """Read the consensus boxes + reason into the export form dict.
 
         Returns
         -------
         dict
-            ``dyn:isAssessmentOverridden`` always;
-            ``dyn:hasOverrideReason`` only when the box is checked; each
-            consensus exclusion (``True``) only when its box is checked,
-            and ``dyn:hasConsensusExclusionReason`` only then.
+            Each consensus exclusion (``True``) only when its box is
+            checked, and ``dyn:hasConsensusExclusionReason`` only then.
         """
         export_data = {}
-        is_overriding = self.override_check.isChecked()
-        export_data[f"{DYN_NS}isAssessmentOverridden"] = is_overriding
-        if is_overriding:
-            export_data[f"{DYN_NS}hasOverrideReason"] = self._override_notes.text().strip()
         excluded = [prop for prop, check in self._exclusion_checks.items() if check.isChecked()]
         for prop in excluded:
             export_data[prop] = True
@@ -506,7 +445,7 @@ class ExportPage(BaseSHPBPage):
             ``state.export_form_data`` (the committed value written by
             :meth:`validatePage`); the TTL preview passes the live
             widget values instead so the pane reflects an unsaved
-            override.
+            choice.
         """
         try:
             return record_writer.export_graph(
@@ -635,9 +574,6 @@ class ExportPage(BaseSHPBPage):
             self.set_status(f"Exported successfully: {output_path}")
             self.logger.info(f"Test exported to {output_path}")
 
-            fitness_summary = "None"
-            if self.state.metrics_result and self.state.metrics_result.fitness_annotations:
-                fitness_summary = ", ".join(self.state.metrics_result.fitness_annotations)
             if report.warnings or report.infos:
                 from dynamat.gui.widgets.validation_results_dialog import ValidationResultsDialog
                 ValidationResultsDialog(report.to_validation_result(), parent=self).exec()
@@ -653,8 +589,7 @@ class ExportPage(BaseSHPBPage):
                     "Export Successful",
                     f"Test saved successfully!\n\n"
                     f"File: {output_path}\n\n"
-                    f"Test ID: {self.state.test_id}\n"
-                    f"Fitness: {fitness_summary}"
+                    f"Test ID: {self.state.test_id}"
                 )
 
             # Push the updated specimen bundle (new test TTL + processed
@@ -690,44 +625,17 @@ class ExportPage(BaseSHPBPage):
             elif hasattr(w, 'setEnabled'):
                 w.setEnabled(False)
 
-    def _on_override_changed(self, state: int) -> None:
-        """Handle override checkbox — confirm, then show/hide override notes."""
-        if state == Qt.CheckState.Checked.value:
-            reply = QMessageBox.question(
-                self,
-                "Override Fitness Assessment",
-                "Are you sure you want to manually override the fitness assessment?\n\n"
-                "The assessment is based on the contextual-validity metrics\n"
-                "evaluated in Stages 0-7, listed per stage in the Science\n"
-                "Trust Card. Only override if you have expert knowledge that\n"
-                "the auto-assessment is incorrect.",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if reply != QMessageBox.StandardButton.Yes:
-                self.override_check.blockSignals(True)
-                self.override_check.setChecked(False)
-                self.override_check.blockSignals(False)
-                return
-            self._override_notes_label.setVisible(True)
-            self._override_notes.setVisible(True)
-        else:
-            self._override_notes_label.setVisible(False)
-            self._override_notes.setVisible(False)
-
     def _clear_display(self) -> None:
         """Reset the trust card and output path before a re-render."""
         self._clear_trust_card("Evaluating…")
         self.output_label.setText("--")
 
-    def _display_fitness_assessment(self) -> None:
+    def _display_trust_card(self) -> None:
         """Render the Science Trust Card from the current metrics result.
 
         Delegates to the same shared renderer the results page uses,
-        so the export review shows exactly what was evaluated — the
-        DQV fitness / diagnostic annotations and every per-stage
-        metric, with no second formatting path and no roll-up that
-        could disagree with them.
+        so the export review shows exactly what was evaluated — every
+        per-stage metric, with no second formatting path.
         """
         result = self.state.metrics_result
         if self._trust_card_layout is None:
@@ -747,7 +655,7 @@ class ExportPage(BaseSHPBPage):
                 metric_tooltips=self._metric_tooltips,
             )
         except Exception as e:
-            self.logger.error(f"Failed to display fitness assessment: {e}", exc_info=True)
+            self.logger.error(f"Failed to display the trust card: {e}", exc_info=True)
             self._clear_trust_card(f"Trust card render failed: {e}")
 
     def _clear_trust_card(self, message: str) -> None:

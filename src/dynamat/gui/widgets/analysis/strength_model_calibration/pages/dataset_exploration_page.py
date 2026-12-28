@@ -52,7 +52,6 @@ Reads from :class:`CalibrationState`:
 
 - ``material_uri``
 - ``quality_measurement_criteria``
-- ``quality_assessment_criteria``
 - ``batch_uris``
 - ``excluded_test_uris`` (re-applied to a fresh load)
 
@@ -108,7 +107,6 @@ _SETTING_LABELS = {
     "material_uri": "material",
     "batch_uris": "specimen batches",
     "quality_measurement_criteria": "metric gates",
-    "quality_assessment_criteria": "assessment gates",
     "stress_drop_fraction": "loading window drop fraction",
     "min_stress_threshold": "minimum stress",
     "min_strain_threshold": "minimum strain",
@@ -342,7 +340,6 @@ class DatasetExplorationPage(BaseWizardPage):
 
         self._load_btn.setEnabled(True)
         n_qm = len(self.state.quality_measurement_criteria or {})
-        n_qa = len(self.state.quality_assessment_criteria or {})
         n_methods = len(self.state.selected_method_uris or [])
 
         bits = [f"Material: {self.state.material_name or self.state.material_uri}"]
@@ -350,8 +347,6 @@ class DatasetExplorationPage(BaseWizardPage):
             bits.append(f"{n_methods} manufacturing method(s)")
         if n_qm:
             bits.append(f"{n_qm} metric gate(s)")
-        if n_qa:
-            bits.append(f"{n_qa} assessment gate(s)")
         self._gate_summary_label.setText("  •  ".join(bits))
 
     def _on_load_data(self) -> None:

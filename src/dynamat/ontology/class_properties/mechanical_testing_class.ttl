@@ -34,7 +34,7 @@ dyn:hasStrainGauge rdf:type owl:ObjectProperty ;
 
 
 ### NOTE: hasTestValidity and hasValidityCriteria removed — replaced by
-### DQV-compliant ScienceTrustCard with contextual fitness annotations.
+### DQV-compliant ScienceTrustCard (metrics, no verdict).
 ### See shpb_metrics_class.ttl and metrics_individuals.ttl.
 
 
@@ -261,18 +261,20 @@ dyn:hasValidityNotes rdf:type owl:DatatypeProperty ;
 ###  https://dynamat.utep.edu/ontology#isAssessmentOverridden
 dyn:isAssessmentOverridden rdf:type owl:DatatypeProperty ,
                                     owl:FunctionalProperty ;
+                           owl:deprecated true ;
                            rdfs:domain dyn:MechanicalTest ;
                            rdfs:range xsd:boolean ;
-                           rdfs:comment "Whether the operator has manually overridden the automated DQV quality assessment for this test"@en ;
+                           rdfs:comment "Whether the operator has manually overridden the automated DQV quality assessment for this test. Deprecated 2026-12-28: a record holds no verdict to override; writers no longer write it and readers ignore it."@en ;
                            rdfs:label "Assessment Overridden"@en .
 
 
 ###  https://dynamat.utep.edu/ontology#hasOverrideReason
 dyn:hasOverrideReason rdf:type owl:DatatypeProperty ,
                                owl:FunctionalProperty ;
+                      owl:deprecated true ;
                       rdfs:domain dyn:MechanicalTest ;
                       rdfs:range xsd:string ;
-                      rdfs:comment "Free-text justification for overriding the automated quality assessment"@en ;
+                      rdfs:comment "Free-text justification for overriding the automated quality assessment. Deprecated 2026-12-28 with dyn:isAssessmentOverridden: writers no longer write it and readers ignore it."@en ;
                       rdfs:label "Override Reason"@en .
 
 

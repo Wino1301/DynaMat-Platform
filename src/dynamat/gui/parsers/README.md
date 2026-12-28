@@ -30,7 +30,6 @@ Properties:
 - `dyn:BoundsQuantityValue` — class of the corridor BNode `rdf_core.create_bounds_quantity_value` emits (a sibling of `qudt:QuantityValue`, not a subclass).
 - `qudt:numericValue`, `qudt:unit`, `qudt:standardUncertainty`, `qudt:lowerBound`, `qudt:upperBound` — predicates on `qudt:QuantityValue` / `dyn:BoundsQuantityValue` BNodes.
 - `dqv:isMeasurementOf`, `dqv:value`, `dqv:computedOn` — predicates on `dqv:QualityMeasurement` BNodes.
-- `oa:hasTarget`, `oa:hasBody`, `oa:motivatedBy` — predicates on `dqv:QualityCertificate` (DQV annotation) BNodes.
 - `dce:source`, `prov:wasGeneratedBy` — optional provenance on QV BNodes.
 
 - `dyn:hasSoftware` (`dyn:DynaMat_Platform`) / `dyn:hasAppCommit` / `dyn:hasUncommittedChanges` — the code the run ran with, on the activity only (`dynamat.ontology.provenance.add_code_stamps`, from `Config.CODE`) — on the `dyn:SHPBSimulationActivity` (`SimRunRecord.code`) and the `dyn:ModelGenerationActivity` (always the running code: an overwrite saves a new generation run)
@@ -38,7 +37,7 @@ Properties:
 Patterns:
 - `qudt:QuantityValue` — measurement BNode emitted by `rdf_core.create_quantity_value` whenever form data contains a `{'pattern': 'quantity_value', ...}` dict.
 - `dyn:SpecifiedValue` / `dyn:MeasuredValue` / `dyn:DeterminedValue` — the value role `rdf_core.create_quantity_value` and `create_bounds_quantity_value` also type the node with (2026-12-10): Determined for a `'source'` of `"Computed"` / `"Consensus"` (whatever `'role'` the dict carries: a widget's role from a loaded value does not describe the engine's refill), else the dict's `'role'`, else the property's `dyn:hasLiteratureValueRole` for a `"Literature"` value, else its `dyn:hasValueRole`; a corridor is Specified where the property allows it.  The rule is `dynamat.ontology.value_roles.write_role`.
-- `dqv:QualityMeasurement` + `dqv:QualityCertificate` — DQV pair built by `rdf_core.create_quality_measurement` and `rdf_core.create_quality_certificate` for science-trust cards.
+- `dqv:QualityMeasurement` — built by `rdf_core.create_quality_measurement` for science-trust cards.
 - `sh:Violation`, `sh:Warning`, `sh:Info` — SHACL severities split by the writers' shared save gate (`rdf_core.validate_graph`); only `sh:Violation` blocks the save.
 
 ## Public API

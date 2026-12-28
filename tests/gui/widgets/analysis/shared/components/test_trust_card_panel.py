@@ -2,14 +2,14 @@
 
 ``render_trust_card`` populates a ``QVBoxLayout`` with the DQV trust
 card display: critical-failure banner (gated on
-``result.critical_failure``), header line, fitness chips, diagnostic
-chips, and per-stage metric grid groups. Tests use the ``qtbot``
+``result.critical_failure``), header line, and per-stage
+metric grid groups. Tests use the ``qtbot``
 fixture so each constructed layout container gets a QApplication.
 
 Validates that:
 - :class:`TrustCardConfig` carries the documented defaults
-  (``total_stages=8``, tier palette covering six tier names, fitness
-  / diagnostic / critical banner backgrounds).
+  (``total_stages=8``, tier palette covering six tier names,
+  critical banner background).
 - ``render_trust_card`` clears the target layout before re-populating
   — calling it twice produces only one card's worth of widgets, not
   two stacked.
@@ -17,9 +17,8 @@ Validates that:
   ``result.critical_failure`` is true; otherwise the layout starts
   with the stages-completed line.
 - Header line format: ``"Evaluation: N/M stages completed"``.
-- Fitness annotations group renders a ``QGroupBox("Fitness for Purpose")``
-  only when at least one annotation is present; same contract for
-  diagnostics.
+- No group but the stages' is rendered: the card carries no verdict on
+  the test, whatever the result object holds.
 - Metrics are grouped by ``metric.stage`` and rendered in sorted
   stage order; the group title pulls from ``stage_names`` with a
   ``"Stage N"`` fallback.
@@ -80,8 +79,6 @@ class FakeMetric:
 @dataclass
 class FakeResult:
     metrics: Dict[str, FakeMetric] = field(default_factory=dict)
-    fitness_annotations: List[str] = field(default_factory=list)
-    diagnostic_annotations: List[str] = field(default_factory=list)
     critical_failure: bool = False
     evaluation_stages_completed: int = 0
 
@@ -126,12 +123,6 @@ class TestConfigDefaults:
         cfg = TrustCardConfig()
         for tier in ("Pass", "Acceptable", "Failed", "Critical", "Skipped", "Informational"):
             assert tier in cfg.tier_colors
-
-    def test_fitness_chip_bg_default(self):
-        assert TrustCardConfig().fitness_chip_bg == "#2e7d32"
-
-    def test_diagnostic_chip_bg_default(self):
-        assert TrustCardConfig().diagnostic_chip_bg == "#e65100"
 
     def test_critical_banner_bg_default(self):
         assert TrustCardConfig().critical_banner_bg == "#c62828"
@@ -309,50 +300,19 @@ class TestOntologyLoaders:
 
 
 # ============================================================================
-# Fitness / diagnostic group gating
+# No verdict on the test
 # ============================================================================
 
-class TestAnnotationGroups:
+class TestNoVerdict:
 
-    def test_no_fitness_group_when_no_annotations(self, host_layout):
+    def test_a_result_with_labels_shows_none(self, host_layout):
+        """Only the stages' groups; labels left the card on 2026-12-28."""
         _, layout = host_layout
-        render_trust_card(
-            layout,
-            result=FakeResult(),
-            stage_names={},
-            metric_tooltips={},
-        )
-        assert "Fitness for Purpose" not in _group_titles(layout)
-
-    def test_fitness_group_when_any_annotation(self, host_layout):
-        _, layout = host_layout
-        render_trust_card(
-            layout,
-            result=FakeResult(fitness_annotations=["ValidA"]),
-            stage_names={},
-            metric_tooltips={},
-        )
-        assert "Fitness for Purpose" in _group_titles(layout)
-
-    def test_no_diagnostics_group_when_no_annotations(self, host_layout):
-        _, layout = host_layout
-        render_trust_card(
-            layout,
-            result=FakeResult(),
-            stage_names={},
-            metric_tooltips={},
-        )
-        assert "Diagnostics" not in _group_titles(layout)
-
-    def test_diagnostics_group_when_any_annotation(self, host_layout):
-        _, layout = host_layout
-        render_trust_card(
-            layout,
-            result=FakeResult(diagnostic_annotations=["FlagX"]),
-            stage_names={},
-            metric_tooltips={},
-        )
-        assert "Diagnostics" in _group_titles(layout)
+        result = FakeResult(metrics={"m": FakeMetric(name="m", stage=3)})
+        result.fitness_annotations = ["ValidForPlasticFlow"]
+        result.diagnostic_annotations = ["BarrelingDetected"]
+        render_trust_card(layout, result=result, stage_names={}, metric_tooltips={})
+        assert _group_titles(layout) == ["Stage 3: Stage 3"]
 
 
 # ============================================================================
@@ -400,15 +360,16 @@ class TestRerender:
 
     def test_second_render_clears_first(self, host_layout, qtbot):
         _, layout = host_layout
-        first = FakeResult(fitness_annotations=["A", "B"])
+        first = FakeResult(metrics={"a": FakeMetric(name="a", stage=1),
+                                    "b": FakeMetric(name="b", stage=2)})
         render_trust_card(layout, result=first, stage_names={}, metric_tooltips={})
         first_count = layout.count()
         # processEvents to settle deleteLater() before the second render
         qtbot.wait(10)
 
-        second = FakeResult(diagnostic_annotations=["X"])
+        second = FakeResult(metrics={"c": FakeMetric(name="c", stage=3)})
         render_trust_card(layout, result=second, stage_names={}, metric_tooltips={})
-        # After the second render the title set should contain Diagnostics only.
-        assert _group_titles(layout) == ["Diagnostics"]
+        # After the second render the title set should contain stage 3 only.
+        assert _group_titles(layout) == ["Stage 3: Stage 3"]
         # And the total count should not have grown unboundedly (clear was called).
         assert layout.count() <= first_count + 2

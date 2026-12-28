@@ -295,7 +295,7 @@ class TestRefreshGateSummary:
         page._refresh_gate_summary()
         assert "dyn:SS316" in page._gate_summary_label.text()
 
-    def test_renders_method_metric_assessment_counts(
+    def test_renders_method_and_metric_counts(
         self, page, fresh_state,
     ):
         _seed_gate_widgets(page)
@@ -305,12 +305,10 @@ class TestRefreshGateSummary:
             "dyn:MethodA", "dyn:MethodB",
         ]
         fresh_state.quality_measurement_criteria = {"m1": "v1"}
-        fresh_state.quality_assessment_criteria = {"a1": "v1", "a2": "v2"}
         page._refresh_gate_summary()
         text = page._gate_summary_label.text()
         assert "2 manufacturing method" in text
         assert "1 metric gate" in text
-        assert "2 assessment gate" in text
 
     def test_omits_zero_count_segments(self, page, fresh_state):
         _seed_gate_widgets(page)
@@ -321,7 +319,6 @@ class TestRefreshGateSummary:
         text = page._gate_summary_label.text()
         assert "method" not in text
         assert "metric gate" not in text
-        assert "assessment gate" not in text
 
 
 # ============================================================================

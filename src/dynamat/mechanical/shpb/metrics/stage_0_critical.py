@@ -6,9 +6,8 @@ The two metrics evaluated here gate the rest of the pipeline.  When
 either trips the critical threshold (``SCD > 0`` for any clipped
 channel, ``PSC < 1.0`` for incident/reflected pulse overlap), the
 evaluator sets ``critical_failure=True`` and skips every signal-derived
-stage downstream.  Stage 7 (post-test validation) and Stage 8
-(annotation generation) still run because they depend on physical
-measurements / annotation rules that are independent of signal
+stage downstream.  Stage 7 (post-test validation) still runs because it
+depends on physical measurements that are independent of signal
 quality.
 
 Ontology Terms
