@@ -149,6 +149,22 @@ class TestBuildReadinessRows:
         assert r.mesh_source == "specimen"
         assert r.material == "A356"
 
+    def test_outside_the_card_is_ready_and_says_so(
+        self, patched, ontology_manager, monkeypatch,
+    ):
+        """A deck past its card's ranges still runs; its verdict says why to look (2026-12-27)."""
+        from dataclasses import replace
+
+        real = RR.resolve_specimen_sim_inputs
+        warning = "The strain rate reaches 9800 /s on 85% of the loading window, ..."
+        monkeypatch.setattr(RR, "resolve_specimen_sim_inputs", lambda om, sid: replace(
+            real(om, sid), range_warnings=(warning,), warnings=[warning]))
+        _specimen_tree(patched, "DYNML-A356-0001", ready=True)
+        r = RR.build_readiness_rows(ontology_manager, ["DYNML-A356-0001"])[0]
+        assert r.is_ready
+        assert r.verdict == "Ready, outside the card's ranges"
+        assert r.range_warnings == [warning] and r.warnings == [warning]
+
     def test_not_ready_specimen_summarizes_issue(self, patched, ontology_manager):
         # No mesh bundle, no processed CSV -> not ready, verdict names the gap.
         _specimen_tree(patched, "DYNML-A356-0002", ready=False)

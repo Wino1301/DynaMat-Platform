@@ -63,7 +63,8 @@ class ReadinessRow:
     is_ready : bool
         No blocking issue — the specimen can be solved.
     verdict : str
-        ``"Ready"`` or a short summary of the blocking issue(s).
+        ``"Ready"``, ``"Ready, outside the card's ranges"`` (see
+        *range_warnings*), or a short summary of the blocking issue(s).
     card_run_name : str or None
         Run folder name of the active card (e.g. ``PINN_SS316_003``), so
         the table names *which* calibration the specimen will be solved
@@ -72,6 +73,9 @@ class ReadinessRow:
         what puts one there.
     issues, warnings : list of str
         The resolver's blocking issues / non-blocking notes.
+    range_warnings : list of str
+        Where the deck's loading signal leaves the card's ranges (also in
+        *warnings*); it warns, it does not block.
     """
 
     specimen_id: str
@@ -85,6 +89,11 @@ class ReadinessRow:
     card_run_name: str | None = None
     issues: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    range_warnings: list[str] = field(default_factory=list)
+
+
+#: Verdict of a ready specimen whose deck would leave its card's ranges.
+_READY_OUT_OF_RANGE = "Ready, outside the card's ranges"
 
 
 def _specimen_dirs() -> list["Path"]:
@@ -196,7 +205,7 @@ def build_readiness_rows(
             ))
             continue
         if r.is_ready:
-            verdict = "Ready"
+            verdict = _READY_OUT_OF_RANGE if r.range_warnings else "Ready"
         elif r.issues:
             verdict = r.issues[0] if len(r.issues) == 1 else (
                 f"{r.issues[0]} (+{len(r.issues) - 1} more)"
@@ -215,5 +224,6 @@ def build_readiness_rows(
             card_run_name=r.card_run_name,
             issues=list(r.issues),
             warnings=list(r.warnings),
+            range_warnings=list(r.range_warnings),
         ))
     return rows

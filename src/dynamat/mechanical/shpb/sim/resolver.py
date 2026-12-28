@@ -30,6 +30,16 @@ modulus come from the material individual's QuantityValue BNodes, as does
 Poisson's ratio; a material carrying no ratio falls back to a default with
 a warning.
 
+Card applicability
+------------------
+The deck asks the card for the strain rate its boundary signal imposes.
+That rate is worked out from the signal itself (the deformation velocity
+over the specimen's shrinking length, :mod:`.applicability`) and checked,
+with the strain and T* of the same file, against the ranges the card
+applies over (``dyn:hasApplicable*Range``, read with the run summary).  A
+signal out of them is a non-blocking warning (``range_warnings``, also in
+``warnings``): the run is still ready.
+
 Mesh readiness
 --------------
 A sim-ready mesh must carry the boundary sets emitted since the P3
@@ -54,6 +64,9 @@ Ontology Terms
   ``dyn:hasJCHardeningExponent`` / ``dyn:hasStrainRateCoefficient`` — JC
   parameter QV BNodes (A / B / n / C); A and n are gray-zone subproperties.
 - ``dyn:hasReferenceStrainRate`` — JC reference strain rate QV BNode.
+- ``dyn:hasApplicableStrainRange`` / ``dyn:hasApplicableStrainRateRange`` /
+  ``dyn:hasApplicableTstarRange`` — the active card's ranges, read with the
+  run summary (``CalibrationRunSummary.applicability``).
 - ``dyn:SpecimenModel`` — a mesh bundle's model is typed with one of its
   subclasses (per-specimen ``dyn:ModelInstance``, batch
   ``dyn:MonolithicManufacturingInstance`` / ``LatticeManufacturingInstance``).
@@ -93,6 +106,7 @@ from dynamat.ontology.payload_checksum import (
 )
 
 if TYPE_CHECKING:
+    from ....models.calibration.io.applicability import ApplicabilityRanges
     from ....ontology.manager import OntologyManager
 
 logger = logging.getLogger(__name__)
@@ -162,7 +176,14 @@ class ResolvedSimInputs:
         Blocking readiness problems — non-empty means not runnable.
     warnings : list of str
         Non-blocking notes (e.g. defaulted Poisson, missing reference
-        strain rate).
+        strain rate, the range warnings below).
+    card_ranges : ApplicabilityRanges or None
+        The ranges the active card applies over; ``None`` when it states
+        none (or there is no card).  The deck's comment header names them.
+    range_warnings : tuple of str
+        Where the boundary signal leaves *card_ranges*
+        (:func:`~.applicability.boundary_warnings`); empty when in range
+        or not checked.  Also in ``warnings``.
     """
 
     specimen_id: str
@@ -184,6 +205,8 @@ class ResolvedSimInputs:
     processed_csv: Path | None = None
     issues: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    card_ranges: "ApplicabilityRanges | None" = None
+    range_warnings: tuple[str, ...] = ()
 
     @property
     def is_ready(self) -> bool:
@@ -380,13 +403,15 @@ class CardProvenance(TypedDict, total=False):
     checksum of its values as they were read for the deck. ``run_name`` is
     that card's run folder name, shown in the batch runner's Card column so
     the table names *which* calibration a specimen will be solved with
-    rather than just reporting that one exists. All absent when no active
-    card.
+    rather than just reporting that one exists. ``applicability`` is the
+    ranges the card applies over, absent when it states none. All absent
+    when no active card.
     """
 
     card_uri: str
     card_digest: str
     run_name: str
+    applicability: "ApplicabilityRanges"
 
 
 class DeckBinding(NamedTuple):
@@ -514,6 +539,8 @@ def resolve_material_card_spec(
             provenance["card_digest"] = run.card_digest
         if getattr(run, "run_name", None):
             provenance["run_name"] = run.run_name
+        if getattr(run, "applicability", None):
+            provenance["applicability"] = run.applicability
 
     # Map the calibration model to the FEA deck card (see deck_binding:
     # Johnson-Cook feeds the simplified-JC card, everything else its own
@@ -876,6 +903,8 @@ def resolve_specimen_sim_inputs(
     processed_csv = next(
         specimen_dir.glob("processed/*_SHPBTest_processed.csv"), None,
     )
+    range_warnings: tuple[str, ...] = ()
+    card_ranges = card_provenance.get("applicability")
     if processed_csv is None:
         issues.append("No processed SHPB CSV (processed/*_SHPBTest_processed.csv)")
     else:
@@ -885,6 +914,15 @@ def resolve_specimen_sim_inputs(
                 f"{processed_csv.name} missing IC columns {missing_cols}; "
                 f"re-process the test"
             )
+        elif spec is not None and card_ranges:
+            # The strain rate the deck will impose, against the card's ranges.
+            from .applicability import boundary_warnings
+            from .runner import specimen_geometry
+
+            height_mm, _area = specimen_geometry(specimen_dir)
+            range_warnings = boundary_warnings(
+                om, card_ranges, processed_csv, height_mm, material_uri)
+            warnings.extend(range_warnings)
 
     return ResolvedSimInputs(
         specimen_id=specimen_id,
@@ -906,6 +944,8 @@ def resolve_specimen_sim_inputs(
         processed_csv=processed_csv,
         issues=issues,
         warnings=warnings,
+        card_ranges=card_ranges,
+        range_warnings=range_warnings,
     )
 
 

@@ -288,3 +288,38 @@ class TestVariantSelectionAndCount:
         count, bundles = w._run_plan_size()
         assert count == 2
         assert bundles is None
+
+
+class TestVerdictColour:
+    """A ready specimen past its card's ranges reads amber, its warning in the tooltip (2026-12-27)."""
+
+    @staticmethod
+    def _filled(qtbot, *rows):
+        from PyQt6.QtWidgets import QTableWidget
+        w = FEABatchRunnerWidget.__new__(FEABatchRunnerWidget)
+        w._rows = list(rows)
+        w._row_by_specimen = {}
+        w._table = QTableWidget(0, 7)
+        w._update_run_count = lambda: None
+        w._fill_table()
+        return w._table
+
+    @staticmethod
+    def _row(specimen_id, *, is_ready=True, range_warnings=()):
+        from dynamat.gui.widgets.analysis.shpb_sim import ReadinessRow
+        return ReadinessRow(
+            specimen_id=specimen_id, material="SS316", has_mesh_sets=True,
+            mesh_source="specimen", has_card=True, has_processed=True,
+            is_ready=is_ready,
+            verdict="Ready, outside the card's ranges" if range_warnings else "Ready",
+            warnings=list(range_warnings), range_warnings=list(range_warnings),
+            issues=[] if is_ready else ["No mesh"])
+
+    def test_colours(self, qtbot):
+        warning = "The strain rate reaches 9800 /s on 85% of the loading window, ..."
+        table = self._filled(
+            qtbot, self._row("A"), self._row("B", range_warnings=(warning,)),
+            self._row("C", is_ready=False))
+        colours = [table.item(i, 6).foreground().color().name() for i in range(3)]
+        assert colours == ["#2e7d32", "#b26a00", "#b00020"]
+        assert table.item(1, 6).toolTip() == warning

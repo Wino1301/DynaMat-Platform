@@ -33,6 +33,8 @@ Properties:
 - `dyn:hasDensity` / `dyn:hasElasticModulus` / `dyn:hasPoissonsRatio` — material properties
 - `dyn:hasOriginalHeight` / `dyn:hasOriginalCrossSection` / `dyn:hasOriginalDiameter` — specimen geometry for the reduction
 - `dyn:hasSpecimenBatchID` — links a specimen to its shared batch-level mesh
+- `dyn:hasApplicableStrainRange` / `dyn:hasApplicableStrainRateRange` / `dyn:hasApplicableTstarRange` — the active card's ranges, read with the run summary (`CalibrationRunSummary.applicability`); the deck's signal is checked against them
+- `dyn:hasMeltingPoint` — the material's, for the signal's T*
 - `dyn:hasSoftware` (`dyn:DynaMat_Platform`) / `dyn:hasAppCommit` / `dyn:hasUncommittedChanges` — the code the run was built and post-processed with, on the activity only (`dynamat.ontology.provenance.add_code_stamps`, from `Config.CODE`); written by `run_specimen_simulation` through `SimRunRecord.code`, beside the solver's `dyn:hasSoftwareModel`
 
 Patterns:
@@ -44,7 +46,7 @@ Configuration & inputs:
 - `SimDeckConfig` — run-invariant LS-DYNA deck settings (mm-ms-kg units)
 - `IncidentVelocity` / `read_incident_velocity(processed_csv) -> IncidentVelocity` — the prescribed-motion IC read from a processed CSV; `IC_COLUMNS` are the columns it needs
 - `MaterialCardSpec` — calibrated material parameters in calibration units
-- `ResolvedSimInputs` / `MeshCandidate` — resolved inputs + readiness verdict; one mesh a specimen can solve against
+- `ResolvedSimInputs` / `MeshCandidate` — resolved inputs + readiness verdict (with the card's `card_ranges` and the signal's `range_warnings`); one mesh a specimen can solve against
 - `SimRunOutcome` — result of one specimen's simulation attempt
 
 Material cards:
@@ -74,6 +76,11 @@ Orchestration (solve + post-process are gated, workstation-only):
 - `run_specimen_simulation(om, specimen_id, *, solve=True, operator_uri, ...) -> SimRunOutcome` — resolve → assemble → (solve) → post-process → write one run; `operator_uri` (the `dyn:User` running it, written as `dyn:hasUser` + `dyn:hasCreatedBy`) is required and checked before the deck is assembled, `app_version` defaults to `Config.VERSION`
 - `run_batch(om, specimen_ids, *, mesh_bundles=None, operator_uri, ...) -> list[SimRunOutcome]` — run over the (specimen, mesh) run plan; raises `ValueError` up front without `operator_uri`
 - `specimen_geometry(specimen_dir) -> tuple[float | None, float | None]` — read `(height_mm, cross_section_mm2)` from a specimen TTL
+
+Card applicability (`sim.applicability`, not re-exported):
+- `kinematic_history(time_s, velocity, height) -> (strain, strain_rate)` — what a compression velocity imposes on a specimen with its back face fixed
+- `boundary_warnings(om, ranges, processed_csv, height_mm, material_uri) -> tuple[str, ...]` — where a processed file's deformation velocity (and its T*) leaves a card's ranges
+- `deck_comment(card_name, card_uri, ranges, warnings=()) -> str | None` — the deck's `$` comment header
 - `strip_materials_from_kfile(text) -> str` — drop every `*MAT` block from a k-file
 - `write_material_free_mesh(src_kfile, dst_kfile) -> Path` — write a `*MAT`-stripped mesh copy
 
@@ -120,6 +127,7 @@ else:
 - **The IC stops at the test's response end (2026-12-10).**  `read_incident_velocity` reads `dyn:hasResponseEndIndex` from the test TTL beside the processed CSV and keeps the rows before it (`IncidentVelocity.response_end` / `end_time`); `build_deck` then ends the run at the curve's last time (`endtim = min(config.end_time_ms, end_time)`), since LS-DYNA would extrapolate a curve past its last point.  The comparison overlay's experiment curve stops there too (`gui/widgets/analysis/shpb_sim/comparison_curves.py`).
 - **The mesh `*MAT` is stripped at deck-assembly time**, not at mesh-export time — a duplicate `mid` in both the `*INCLUDE`'d mesh and the deck would error in LS-DYNA. `strip_materials_from_kfile` is idempotent.
 - **A run records the mesh and card it read, with their checksums (2026-12-22).** The mesh model is found by any `dyn:SpecimenModel` class; until then only `dyn:ModelInstance` was matched, so a run on a batch mesh (a manufacturing instance) recorded no mesh. The k-file is recorded by its node in the bundle's record with its SHA-256 as the deck was built (`mesh_file`), so a mesh generated again in place is told apart; a record that does not describe the k-file gives none. The card is recorded with the checksum of its values (`dyn:SHA256_ValueDigest`), read with them from the run summary (`CalibrationRunSummary.card_digest`), so it matches what the deck holds.
+- **The card is asked only what it was trained on (2026-12-27).** The deck imposes the deformation velocity; the card was trained on strain rate. So the resolver works out what the signal imposes, `L(t) = L0 - integral of v dt`, true strain `ln(L0 / L)`, true strain rate `v / L` (`applicability.kinematic_history`; a velocity set by hand would give its rate the same way), takes T* from the same file's `adiabatic_temp_rise_1w` as the calibration loader does (melting point, 293 K room), and checks them against the active card's ranges by the Shot Predictor's rule: over the loader's loading window while the specimen flows, with the tolerance of `models/calibration/io/applicability.py` (10 % of a range's width past it, the rate in log10; more than 5 % of the window out). A signal out of them is a warning, not an issue: `ResolvedSimInputs.range_warnings` (also in `warnings`), the batch runner's amber "Ready, outside the card's ranges", a logged warning per run, and the deck's `$` header, which names the card, its URI and its ranges in every deck and adds the warnings when there are any (lines kept to the keyword file's 80 columns, but a URI). On the live SS316 tests (Ensemble 004 card, 218-4743 /s) the check is quiet. The kinematic rate agrees with the 3-wave rate within a few percent (DYNML-SS316-0020: 3095 vs 2974 /s at the peak, with a 6.35 mm stand-in for its 6.6 mm height).
 - **Sim-ready meshes carry the P3 boundary sets** (`*SET_SEGMENT` on the loading face). Pre-P3 meshes are flagged as a blocking issue (regenerate); an `.npz` companion makes them re-exportable.
 - **One active card per material, and the user picks it.** `resolve_material_card_spec` selects purely on `dyn:isActive` — zero active cards is a blocking issue, and more than one is a logged warning plus an arbitrary pick, so the flag is load-bearing. Nothing here promotes a card; the Calibration wizard's Model Browser (Set / Clear Active) is the only writer, deliberately, so the deck's provenance traces to a decision rather than to discovery order. The resolved run name comes back through the `provenance` out-param (`run_name`) for the batch runner's Card column.
 - **`deck_binding` is the single source for "is this card deck-ready?"** Johnson-Cook binds to `*MAT_SIMPLIFIED_JOHNSON_COOK`, which has no thermal-softening term, so a JC card needs only `A/B/n/C` and may omit `m`; every other family needs its full parameter set. Both this resolver and the Model Browser's promote guard read it — if they drift, the browser shows an active card the runner then refuses to build a deck from.
