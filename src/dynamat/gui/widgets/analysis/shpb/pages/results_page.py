@@ -121,9 +121,9 @@ class ResultsPage(BaseSHPBPage):
     Features:
     - Calculate 1-wave and 3-wave stress-strain curves
     - Evaluate the contextual-validity metrics (41 dqv:Metric individuals
-      scored in Stages 0-7, annotated in Stage 8; counts in
+      scored in Stages 0-7; counts in
       ontology/class_individuals/metrics_individuals.ttl)
-    - Display Science Trust Card with fitness/diagnostic annotations
+    - Display Science Trust Card
     - Visualize stress-strain plots
     """
 

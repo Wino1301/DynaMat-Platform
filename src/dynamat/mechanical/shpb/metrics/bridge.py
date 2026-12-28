@@ -19,11 +19,11 @@ metrics layer:
 2. :func:`metrics_result_to_form_data` — converts the
    :class:`MetricsResult` produced by ``evaluate_all`` into a flat
    form-data dict the :class:`InstanceWriter` knows how to serialise:
-   card-level scalars (``dyn:hasCriticalFailure`` /
-   ``dyn:hasStagesCompleted`` / ``dyn:hasScienceWindowStart`` /
-   ``dyn:hasScienceWindowEnd``) plus two BNode-pattern lists
-   (``dqv:hasQualityMeasurement`` per non-skipped metric,
-   ``dqv:hasQualityAnnotation`` per fitness / diagnostic label).
+   card-level scalars (``dyn:hasStagesCompleted`` /
+   ``dyn:hasScienceWindowStart`` / ``dyn:hasScienceWindowEnd``) plus the
+   BNode-pattern list ``dqv:hasQualityMeasurement``, one per non-skipped
+   metric.  No label or flag that judges the test is written
+   (since 2026-12-28).
 
 Also hosts one private helper — :func:`_extract_striker_velocity_pair`,
 which pulls both the velocity and its uncertainty out of the same
@@ -53,14 +53,11 @@ Read (state-side):
 - ``dyn:hasSamplingInterval`` — DAQ sampling interval (μs → s SI conv.)
 
 Written (form-data side, consumed by ``InstanceWriter`` later):
-- ``dyn:hasCriticalFailure`` / ``dyn:hasStagesCompleted``
+- ``dyn:hasStagesCompleted``
 - ``dyn:hasScienceWindowStart`` / ``dyn:hasScienceWindowEnd``
 - ``dqv:hasQualityMeasurement`` (BNode list, one per metric;
   carries ``dyn:Metric_<name>`` URIs and the per-metric ``value``,
   ``unit``, ``uncertainty``, optional Stage 4 ``window`` annotation)
-- ``dqv:hasQualityAnnotation`` (BNode list, one per fitness /
-  diagnostic label; carries ``dyn:<AnnotationName>`` body and
-  ``dqv:qualityAssessment`` motivation)
 
 Related Modules
 ---------------
@@ -105,10 +102,9 @@ def metrics_result_to_form_data(
 
     The returned dict is keyed by **full URI strings** (not prefixed
     forms) — that is the InstanceWriter's expected input shape for
-    ``form_data`` arguments.  Two BNode-pattern lists carry the bulk of
-    the payload (``dqv:hasQualityMeasurement`` per metric,
-    ``dqv:hasQualityAnnotation`` per fitness / diagnostic label) and
-    four scalar slots carry the card-level metadata.
+    ``form_data`` arguments.  One BNode-pattern list carries the bulk of
+    the payload (``dqv:hasQualityMeasurement`` per metric) and up to
+    three scalar slots carry the card-level metadata.
 
     Parameters
     ----------
@@ -118,8 +114,7 @@ def metrics_result_to_form_data(
     test_uri : str
         Prefixed URI of the test individual (e.g.
         ``"dyn:DYNML_A356_0001_SHPBTest"``); embedded as
-        ``dqv:computedOn`` on every measurement BNode and as the
-        ``oa:hasTarget`` of every annotation BNode.
+        ``dqv:computedOn`` on every measurement BNode.
     ontology_manager : OntologyManager
         Required for namespace resolution (``DYN`` / ``DQV`` URIs come
         from ``ontology_manager.namespace_manager``).
@@ -149,7 +144,6 @@ def metrics_result_to_form_data(
     form_data = {}
 
     # Card-level flat metadata
-    form_data[f"{DYN}hasCriticalFailure"] = result.critical_failure
     form_data[f"{DYN}hasStagesCompleted"] = result.evaluation_stages_completed
     science_window = result.science_window
     if science_window:
@@ -181,17 +175,6 @@ def metrics_result_to_form_data(
             m['window'] = window_label
         measurements.append(m)
     form_data[f"{DQV}hasQualityMeasurement"] = measurements
-
-    # DQV QualityAnnotation BNodes — one per fitness/diagnostic annotation
-    annotations = []
-    for ann in result.fitness_annotations + result.diagnostic_annotations:
-        annotations.append({
-            'pattern': 'quality_annotation',
-            'target': test_uri,
-            'body': f"dyn:{ann}",
-            'motivation': 'dqv:qualityAssessment',
-        })
-    form_data[f"{DQV}hasQualityAnnotation"] = annotations
 
     return form_data
 

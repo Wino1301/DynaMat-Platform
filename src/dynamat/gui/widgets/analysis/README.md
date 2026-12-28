@@ -53,9 +53,7 @@ from dynamat.gui.widgets.analysis.shared.components import (
     SignalSpec, multi_signal_specs,
     render_trust_card, FitnessAssessmentPanel,
 )
-from dynamat.gui.widgets.analysis.shared.gates import (
-    MetricGateWidget, AssessmentGateWidget,
-)
+from dynamat.gui.widgets.analysis.shared.gates import MetricGateWidget
 ```
 
 ## Dependencies

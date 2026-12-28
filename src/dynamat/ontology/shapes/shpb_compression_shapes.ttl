@@ -368,7 +368,6 @@ dyn:SHPBCompressionShape a sh:NodeShape ;
     sh:property [ sh:path dyn:hasCalibrationCertificate ; sh:maxCount 1 ; sh:class dyn:GaugeCalibrationCertificate ] ;
     sh:property [ sh:path dyn:hasDataSeries ; sh:class dyn:DataSeries ] ;
     sh:property [ sh:path dyn:hasPulseShaper ; sh:maxCount 1 ] ;
-    sh:property [ sh:path dyn:isAssessmentOverridden ; sh:maxCount 1 ; sh:datatype xsd:boolean ] ;
     # The operator's consensus exclusions (export page, since 2026-12-10).
     sh:property [ sh:path dyn:isExcludedFromEchoSpeedConsensus ; sh:maxCount 1 ; sh:datatype xsd:boolean ] ;
     sh:property [ sh:path dyn:isExcludedFromRiseTimeConsensus ; sh:maxCount 1 ; sh:datatype xsd:boolean ] ;

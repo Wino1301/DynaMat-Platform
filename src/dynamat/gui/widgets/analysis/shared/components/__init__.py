@@ -22,10 +22,10 @@ Public components:
   comparisons in one signature
 * :class:`TrustCardConfig` / :func:`render_trust_card` — Science Trust
   Card display: clears a ``QVBoxLayout`` and populates it from any
-  ``MetricsResult``-shaped dataclass (DQV-style metrics + fitness
-  annotations + per-stage groups + tier badges)
+  ``MetricsResult``-shaped dataclass (DQV-style metrics in per-stage
+  groups + tier badges)
 * :class:`FitnessAssessmentPanel` / :class:`FitnessAssessmentConfig` —
-  fitness / diagnostic chip panel; owns its widgets via
+  stages line and critical-failure banner; owns its widgets via
   :meth:`build` and refreshes them with :meth:`update` when a new
   ``MetricsResult`` arrives
 

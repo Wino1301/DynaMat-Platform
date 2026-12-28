@@ -40,8 +40,8 @@ Properties (selected, full list in each submodule docstring):
 - `dyn:hasFilePath`, `dyn:hasFileFormat`, `dyn:hasAnalysisFile`
 - `dyn:hasTargetMaterial`, `dyn:hasMaterialClass`, `dyn:hasJCYieldStrength`, `dyn:hasHardeningConstant`, `dyn:hasJCHardeningExponent`, `dyn:hasStrainRateCoefficient`, `dyn:hasThermalSofteningCoefficient` (A/n are gray-zone JC subproperties of the shared material parents)
 - `qudt:numericValue`, `qudt:unit`, `qudt:hasQuantityKind`, `qudt:standardUncertainty`, `qudt:symbol`, `qudt:lowerBound`, `qudt:upperBound`
-- `dqv:hasQualityMeasurement`, `dqv:isMeasurementOf`, `dqv:value`, `dqv:hasQualityAnnotation`
-- `oa:hasBody`, `dc:source`, `prov:wasGeneratedBy`
+- `dqv:hasQualityMeasurement`, `dqv:isMeasurementOf`, `dqv:value`
+- `dc:source`, `prov:wasGeneratedBy`
 - `gui:hasDisplayName`, `rdfs:label`, `rdfs:comment`, `rdfs:subClassOf`, `rdf:type`, `owl:Class`
 
 ## Public API

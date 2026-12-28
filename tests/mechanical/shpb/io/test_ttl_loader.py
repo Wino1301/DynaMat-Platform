@@ -76,6 +76,7 @@ from dynamat.mechanical.shpb.io.ttl_loader import CONSENSUS_EXCLUSION_FIELDS, Te
 
 
 DYN = Namespace("https://dynamat.utep.edu/ontology#")
+DQV = Namespace("http://www.w3.org/ns/dqv#")
 QUDT_NS = Namespace("http://qudt.org/schema/qudt/")
 UNIT = Namespace("http://qudt.org/vocab/unit/")
 PROV_NS = Namespace("http://www.w3.org/ns/prov#")
@@ -330,6 +331,33 @@ class TestConsensusExclusions:
 
     def test_absent_when_the_record_has_none(self, loaded_state):
         assert not set(CONSENSUS_EXCLUSION_FIELDS) & set(loaded_state.export_form_data or {})
+
+
+class TestRetiredVerdict:
+    """A record written before 2026-12-28 may hold quality labels and flags; the loader drops them."""
+
+    RETIRED = {str(DQV.hasQualityAnnotation), str(DYN.hasCriticalFailure),
+               str(DYN.isAssessmentOverridden), str(DYN.hasOverrideReason)}
+
+    def test_labels_and_flags_reach_no_form(self, loader, ss316_0040_test_ttl, tmp_path):
+        graph = Graph().parse(ss316_0040_test_ttl, format="turtle")
+        test = DYN["DYNML_SS316_0040_SHPBTest"]
+        card = graph.value(test, DYN.hasScienceTrustCard)
+        label = BNode()
+        for triple in ((card, DYN.hasCriticalFailure, Literal(False)),
+                       (card, DQV.hasQualityAnnotation, label),
+                       (label, RDF.type, DQV.QualityCertificate),
+                       (label, URIRef("http://www.w3.org/ns/oa#hasBody"), DYN.ValidForPlasticFlow),
+                       (test, DYN.isAssessmentOverridden, Literal(True)),
+                       (test, DYN.hasOverrideReason, Literal("expert"))):
+            graph.add(triple)
+        ttl = tmp_path / ss316_0040_test_ttl.name
+        graph.serialize(ttl, format="turtle")
+        state = SHPBAnalysisState()
+        assert loader.load(ttl, state) is True
+        assert state.metrics_form_data[str(DQV.hasQualityMeasurement)]
+        for form in (state.metrics_form_data, state.equipment_form_data, state.export_form_data):
+            assert not self.RETIRED & set(form or {})
 
 
 class TestRetiredTukeyVocabulary:

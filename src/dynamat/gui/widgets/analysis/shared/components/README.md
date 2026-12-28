@@ -6,7 +6,7 @@ Cross-pathway reusable panel builders consumed by every analysis wizard (SHPB, s
 
 Each component is a pure builder — takes raw data + ontology URIs + styling and returns a `list[TraceSpec]` that the calling page passes to `BasePlotWidget.plot_traces`. No Qt, no logging, no state. Pages own the readiness checks, the plot-widget instances, and any pathway-specific recipe that composes these components into per-quantity panels.
 
-Phase 5e.2 of the widgets refactor introduced this surface. Phase 5e.3 added `render_trust_card` for the DQV trust-card display. Phase 5f added `FitnessAssessmentPanel` for the fitness / diagnostic chip cluster shown above export-page action controls.
+Phase 5e.2 of the widgets refactor introduced this surface. Phase 5e.3 added `render_trust_card` for the DQV trust-card display. Phase 5f added `FitnessAssessmentPanel` for the assessment summary shown above export-page action controls.
 
 **`FitnessAssessmentPanel` currently has no production consumer.** The SHPB export page — its only caller — moved to `render_trust_card` when the page gained its TTL-preview split, so the export review shows the same card as the results page instead of a lighter summary of it. The panel is kept for the calibration pathway it was extracted for; delete it if that reuse does not materialise.
 
@@ -19,15 +19,15 @@ Phase 5e.2 of the widgets refactor introduced this surface. Phase 5e.3 added `re
 
 ### Trust card
 
-- `TrustCardConfig` — style overrides (tier colours, chip backgrounds, critical banner, total stages)
-- `render_trust_card(layout, *, result, stage_names, metric_tooltips, config=None)` — clears a `QVBoxLayout` and populates it from any `MetricsResult`-shaped dataclass: optional critical-failure banner, stages-completed line, fitness/diagnostic chips, per-stage metric groups with tier badges and SKOS tooltips. Pure rendering; the page owns when to call it. Both SHPB pages that display an assessment (results, export) call this — there is no summarised second view that could disagree with the annotations.
+- `TrustCardConfig` — style overrides (tier colours, critical banner, total stages)
+- `render_trust_card(layout, *, result, stage_names, metric_tooltips, config=None)` — clears a `QVBoxLayout` and populates it from any `MetricsResult`-shaped dataclass: optional critical-failure banner, stages-completed line, per-stage metric groups with tier badges and SKOS tooltips. Pure rendering; the page owns when to call it. Both SHPB pages that display an assessment (results, export) call this — there is no summarised second view. The banner and the tiers are display only; the record keeps the metrics and no verdict.
 - `effective_tier(metric)` — display tier of one metric; an empty `tier` resolves to `Skipped` for skipped metrics and `Failed` otherwise
 - `load_stage_names(graph)` / `load_metric_tooltips(graph)` — the two ontology queries the card needs (`gui:hasGroupOrder` / `gui:hasFormGroup`, and `skos:prefLabel` / `rdfs:comment` on `dqv:Metric`). Both return `{}` on query failure so the card degrades to `"Stage N"` titles and untooltipped labels.
 
 ### Fitness assessment panel
 
-- `FitnessAssessmentConfig` — style overrides (total stages, banner text, section labels, chip colours)
-- `FitnessAssessmentPanel(config=None)` — owns four widgets (`stages_label`, `critical_banner`, `fitness_label`, `diagnostics_label`); `build(layout)` adds them to a layout, `update(result)` refreshes them from a `MetricsResult`-shaped object (or `None` for the empty state). Lighter-weight than `render_trust_card` — no per-stage breakdown, no SKOS tooltips, no rebuild-on-update.
+- `FitnessAssessmentConfig` — style overrides (total stages, banner text)
+- `FitnessAssessmentPanel(config=None)` — owns two widgets (`stages_label`, `critical_banner`); `build(layout)` adds them to a layout, `update(result)` refreshes them from a `MetricsResult`-shaped object (or `None` for the empty state). Lighter-weight than `render_trust_card` — no per-stage breakdown, no SKOS tooltips, no rebuild-on-update.
 
 ```python
 from dynamat.gui.widgets.analysis.shared.components import FitnessAssessmentPanel

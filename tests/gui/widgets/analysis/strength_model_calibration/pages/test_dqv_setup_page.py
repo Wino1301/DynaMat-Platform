@@ -31,9 +31,9 @@ Validates that:
   em-dash placeholder.
 - ``_save_state`` is a no-op when ``state.material_uri`` is unset
   (Next was blocked, no widget state to save); when material set,
-  it populates the 5 documented state outputs (``selected_method_uris``,
+  it populates the 4 documented state outputs (``selected_method_uris``,
   ``batch_uris``, ``quality_measurement_criteria``,
-  ``quality_assessment_criteria``, ``calibration_config_form_data``).
+  ``calibration_config_form_data``).
 - ``_save_state`` coerces empty gate criteria dicts to ``None`` via
   the documented ``... or None`` short-circuit.
 - ``_save_state`` *merges* into ``calibration_config_form_data``
@@ -133,7 +133,6 @@ class TestConstruction:
         assert page._material_combo is None
         assert page._mfg_method_list is None
         assert page._metric_gate is None
-        assert page._assessment_gate is None
         assert page._bounds_table is None
         assert page._calib_config_form is None
         assert page._calib_config_builder is None
@@ -410,7 +409,6 @@ class TestSaveState:
         assert fresh_state.selected_method_uris == []  # dataclass default
         assert fresh_state.batch_uris is None
         assert fresh_state.quality_measurement_criteria is None
-        assert fresh_state.quality_assessment_criteria is None
         assert fresh_state.calibration_config_form_data is None
 
     def test_populates_documented_state_outputs(
@@ -440,8 +438,6 @@ class TestSaveState:
 
         page._metric_gate = MagicMock()
         page._metric_gate.get_criteria.return_value = {"metric": "ok"}
-        page._assessment_gate = MagicMock()
-        page._assessment_gate.get_criteria.return_value = {"label": "Trustable"}
 
         page._calib_config_builder = MagicMock()
         page._calib_config_builder.get_form_data.return_value = {
@@ -454,7 +450,6 @@ class TestSaveState:
         assert fresh_state.selected_method_uris == ["dyn:MethodX"]
         assert fresh_state.batch_uris == ["dyn:BatchY"]
         assert fresh_state.quality_measurement_criteria == {"metric": "ok"}
-        assert fresh_state.quality_assessment_criteria == {"label": "Trustable"}
         assert fresh_state.calibration_config_form_data == {
             "hasStressDropFraction": 0.1,
         }
@@ -473,15 +468,12 @@ class TestSaveState:
 
         page._metric_gate = MagicMock()
         page._metric_gate.get_criteria.return_value = {}  # empty
-        page._assessment_gate = MagicMock()
-        page._assessment_gate.get_criteria.return_value = {}  # empty
         page._calib_config_builder = None
         page._calib_config_form = None
 
         page._save_state()
 
         assert fresh_state.quality_measurement_criteria is None
-        assert fresh_state.quality_assessment_criteria is None
 
     def test_form_read_error_does_not_propagate(
         self, page, fresh_state, monkeypatch,
@@ -495,8 +487,6 @@ class TestSaveState:
         )
         page._metric_gate = MagicMock()
         page._metric_gate.get_criteria.return_value = None
-        page._assessment_gate = MagicMock()
-        page._assessment_gate.get_criteria.return_value = None
 
         page._calib_config_builder = MagicMock()
         page._calib_config_builder.get_form_data.side_effect = RuntimeError(
@@ -537,7 +527,6 @@ class TestSaveStatePreservesNonFormPins:
             page, "_query_batches_for_material", lambda uri: [],
         )
         page._metric_gate = None
-        page._assessment_gate = None
 
         page._calib_config_form = MagicMock()
         # The form renders exactly one property; everything else on the
@@ -877,7 +866,6 @@ class TestBatchFilterSaveAndValidate:
             ("B1", "dyn:Batch1", False), ("B3", "dyn:Batch3", True),
         ])
         batch_page._metric_gate = None
-        batch_page._assessment_gate = None
         batch_page._calib_config_builder = None
         batch_page._calib_config_form = None
 
@@ -893,7 +881,6 @@ class TestBatchFilterSaveAndValidate:
         batch_page._mfg_method_list.item(0).setCheckState(Qt.CheckState.Checked)
         batch_page._batch_list = _checklist([("B2", "dyn:Batch2", True)])
         batch_page._metric_gate = None
-        batch_page._assessment_gate = None
         batch_page._calib_config_builder = None
         batch_page._calib_config_form = None
         warnings: list = []
@@ -910,7 +897,6 @@ class TestBatchFilterSaveAndValidate:
     ):
         fresh_state.material_uri = "dyn:Mat"
         batch_page._metric_gate = None
-        batch_page._assessment_gate = None
         batch_page._calib_config_builder = None
         batch_page._calib_config_form = None
         monkeypatch.setattr(

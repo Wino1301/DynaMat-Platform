@@ -582,7 +582,6 @@ class TestMissingCalibConfig:
         state = CalibrationState.from_run_folder(run_dir, fake_ontology_manager)
         assert state.calibration_config_form_data is None
         assert state.quality_measurement_criteria is None
-        assert state.quality_assessment_criteria is None
         # Hyperparameter BNode is still present, so the form data lives:
         assert state.pinn_form_data is not None
 

@@ -55,9 +55,7 @@ Properties:
 - ``dyn:hasReferenceStrainRate``
 - ``dyn:hasSurfaceTstarRef`` (informational, card and run config)
 - ``qudt:numericValue``, ``qudt:lowerBound``, ``qudt:upperBound``
-- ``dqv:hasQualityMeasurement``, ``dqv:isMeasurementOf``, ``dqv:value``,
-  ``dqv:hasQualityAnnotation``
-- ``oa:hasBody`` (quality-annotation target)
+- ``dqv:hasQualityMeasurement``, ``dqv:isMeasurementOf``, ``dqv:value``
 
 SPARQL Bindings
 ---------------
@@ -464,8 +462,6 @@ class CalibrationDataset:
     quality_measurement_criteria : dict or None
         DQV measurement gates actually applied, for recording on the
         activity TTL.
-    quality_assessment_criteria : dict or None
-        DQV annotation gates actually applied.
     load_settings : dict or None
         The material, filters and data window this dataset was loaded
         with (:meth:`CalibrationExperimentLoader.resolve_settings`), so a
@@ -515,7 +511,6 @@ class CalibrationDataset:
 
     # Criteria config actually applied (for recording on activity TTL)
     quality_measurement_criteria: Optional[Dict[str, tuple]] = None
-    quality_assessment_criteria: Optional[Dict[str, bool]] = None
 
     # What load() was asked for, defaults filled in
     load_settings: Optional[Dict[str, Any]] = None
@@ -900,7 +895,6 @@ class CalibrationExperimentLoader:
         material_uri: str,
         batch_uris: Optional[List[str]] = None,
         quality_measurement_criteria: Optional[Dict[str, tuple]] = None,
-        quality_assessment_criteria: Optional[Dict[str, bool]] = None,
         stress_drop_fraction: Optional[float] = None,
         min_stress_threshold: Optional[float] = None,
         min_strain_threshold: Optional[float] = None,
@@ -917,7 +911,7 @@ class CalibrationExperimentLoader:
         ----------
         material_uri : str
             Full material URI.
-        batch_uris, quality_measurement_criteria, quality_assessment_criteria : optional
+        batch_uris, quality_measurement_criteria : optional
             As :meth:`load`.
         stress_drop_fraction, min_stress_threshold, min_strain_threshold : float, optional
             As :meth:`load`; ``None`` is the default of each.
@@ -940,7 +934,6 @@ class CalibrationExperimentLoader:
             "quality_measurement_criteria": {
                 uri: tuple(gate) for uri, gate in (quality_measurement_criteria or {}).items()
             },
-            "quality_assessment_criteria": dict(quality_assessment_criteria or {}),
             "stress_drop_fraction": float(
                 cls.DEFAULT_STRESS_DROP_FRACTION if stress_drop_fraction is None
                 else stress_drop_fraction
@@ -955,7 +948,6 @@ class CalibrationExperimentLoader:
         material_uri: str,
         model: str = "johnson_cook",
         quality_measurement_criteria: Optional[Dict[str, tuple]] = None,
-        quality_assessment_criteria: Optional[Dict[str, bool]] = None,
         batch_uris: Optional[List[str]] = None,
         edot_ref: float = 1.0,
         specimens_dir: Optional[Path] = None,
@@ -986,14 +978,6 @@ class CalibrationExperimentLoader:
             ``"=="``.  Example::
 
                 {"dyn:Metric_FBC_Plateau": (">=", 0.80)}
-
-        quality_assessment_criteria : dict, optional
-            DQV annotation gates as ``{annotation_uri: required_bool}``.
-            ``True`` = must be present; ``False`` = must be absent.
-            Example::
-
-                {"dyn:ValidForPlasticFlow": True,
-                 "dyn:BarrelingDetected": False}
 
         batch_uris : list of str, optional
             When supplied, only specimens linked to one of these
@@ -1121,7 +1105,6 @@ class CalibrationExperimentLoader:
             material_full,
             batch_uris=resolved_batch_uris,
             quality_measurement_criteria=quality_measurement_criteria,
-            quality_assessment_criteria=quality_assessment_criteria,
             stress_drop_fraction=stress_drop_fraction,
             min_stress_threshold=min_stress_threshold,
             min_strain_threshold=min_strain_threshold,
@@ -1189,10 +1172,9 @@ class CalibrationExperimentLoader:
 
             try:
                 # DQV quality gating
-                passed, reason, metrics, _ = self._apply_quality_gate(
+                passed, reason, metrics = self._apply_quality_gate(
                     test_uri,
                     quality_measurement_criteria,
-                    quality_assessment_criteria,
                 )
                 entry.dqv_metrics = metrics
 
@@ -1363,7 +1345,6 @@ class CalibrationExperimentLoader:
             strain_rate_range=strain_rate_range,
             T_star_range=T_star_range,
             quality_measurement_criteria=quality_measurement_criteria,
-            quality_assessment_criteria=quality_assessment_criteria,
             load_settings=settings,
         )
 
@@ -1712,46 +1693,6 @@ class CalibrationExperimentLoader:
             metrics[uri] = extract_numeric_value(r["value"])
         return metrics
 
-    def _get_quality_annotations(self, test_uri: str) -> set:
-        """
-        Fetch all :class:`dyn:QualityCertificate` annotation body URIs.
-
-        Parameters
-        ----------
-        test_uri : str
-            Full test URI.
-
-        Returns
-        -------
-        set of str
-            Annotation body URIs (normalised to short ``dyn:`` form).
-            Empty set if no trust card exists.
-
-        SPARQL Bindings
-        ---------------
-        Value bindings (via ``initBindings``):
-        - ``test_uri`` → ``URIRef`` in subject position.
-        """
-        bindings: dict = {}
-        test_ref = bind_uri(bindings, test_uri)
-
-        query = f"""
-        SELECT ?body WHERE {{
-            {test_ref} dyn:hasScienceTrustCard ?card .
-            ?card dqv:hasQualityAnnotation ?ann .
-            ?ann oa:hasBody ?body .
-        }}
-        """
-        results = self.sparql.execute_query(query, bindings=finalize(bindings))
-        dyn_ns = str(self.ns.DYN)
-        annotations = set()
-        for r in results:
-            uri = str(r["body"])
-            if uri.startswith(dyn_ns):
-                uri = "dyn:" + uri[len(dyn_ns):]
-            annotations.add(uri)
-        return annotations
-
     # Supported comparison operators for measurement criteria
     _OPS = {
         ">=": lambda v, t: v >= t,
@@ -1765,10 +1706,9 @@ class CalibrationExperimentLoader:
         self,
         test_uri: str,
         measurement_criteria: Optional[Dict[str, tuple]],
-        assessment_criteria: Optional[Dict[str, bool]],
     ) -> tuple:
         """
-        Decide whether a single test passes DQV measurement + annotation gates.
+        Decide whether a single test passes the numeric DQV gates.
 
         Parameters
         ----------
@@ -1777,91 +1717,56 @@ class CalibrationExperimentLoader:
         measurement_criteria : dict or None
             ``{metric_uri: (op, threshold)}`` or ``None``.  Operators
             resolved via :attr:`_OPS`.
-        assessment_criteria : dict or None
-            ``{annotation_uri: required_bool}`` or ``None``.
 
         Returns
         -------
         tuple
-            ``(passed, reason, metrics_dict, annotations_set)``.
-            *reason* is ``None`` when *passed* is ``True``.  When no
-            criteria are supplied, returns ``(True, None, {}, set())``
-            short-circuiting the DQV query.
+            ``(passed, reason, metrics_dict)``.  *reason* is ``None``
+            when *passed* is ``True``.  When no criteria are supplied,
+            returns ``(True, None, {})`` short-circuiting the DQV query.
 
         Raises
         ------
         ValueError
             If a measurement criterion uses an operator not in
             :attr:`_OPS`.
-        """
-        has_criteria = bool(measurement_criteria) or bool(assessment_criteria)
 
-        if not has_criteria:
-            return (True, None, {}, set())
+        Notes
+        -----
+        The quality labels a trust card written before 2026-12-28 may
+        still hold (``dqv:hasQualityAnnotation``) are never read.
+        """
+        if not measurement_criteria:
+            return (True, None, {})
 
         # Normalize criteria keys to dyn: prefix form (matching _get_quality_measurements)
         dyn_ns = str(self.ns.DYN)
-        if measurement_criteria:
-            measurement_criteria = {
-                ("dyn:" + k[len(dyn_ns):] if k.startswith(dyn_ns) else k): v
-                for k, v in measurement_criteria.items()
-            }
-        if assessment_criteria:
-            assessment_criteria = {
-                ("dyn:" + k[len(dyn_ns):] if k.startswith(dyn_ns) else k): v
-                for k, v in assessment_criteria.items()
-            }
+        measurement_criteria = {
+            ("dyn:" + k[len(dyn_ns):] if k.startswith(dyn_ns) else k): v
+            for k, v in measurement_criteria.items()
+        }
 
-        # Query DQV data from trust card
         metrics = self._get_quality_measurements(test_uri)
-        annotations = self._get_quality_annotations(test_uri)
 
         # If criteria were provided but no trust card exists, exclude
-        if not metrics and not annotations:
-            return (False, "no ScienceTrustCard found", metrics, annotations)
+        if not metrics:
+            return (False, "no ScienceTrustCard found", metrics)
 
-        # Check measurement criteria
-        if measurement_criteria:
-            for metric_uri, (op, threshold) in measurement_criteria.items():
-                if metric_uri not in metrics:
-                    return (
-                        False,
-                        f"{metric_uri} not found on trust card",
-                        metrics,
-                        annotations,
-                    )
-                value = metrics[metric_uri]
-                cmp_fn = self._OPS.get(op)
-                if cmp_fn is None:
-                    raise ValueError(f"Unsupported operator '{op}' for {metric_uri}")
-                if not cmp_fn(value, threshold):
-                    return (
-                        False,
-                        f"{metric_uri} = {value:.6g} (requires {op} {threshold})",
-                        metrics,
-                        annotations,
-                    )
+        for metric_uri, (op, threshold) in measurement_criteria.items():
+            if metric_uri not in metrics:
+                return (False, f"{metric_uri} not found on trust card", metrics)
+            value = metrics[metric_uri]
+            cmp_fn = self._OPS.get(op)
+            if cmp_fn is None:
+                raise ValueError(f"Unsupported operator '{op}' for {metric_uri}")
+            if not cmp_fn(value, threshold):
+                return (
+                    False,
+                    f"{metric_uri} = {value:.6g} (requires {op} {threshold})",
+                    metrics,
+                )
 
-        # Check assessment criteria
-        if assessment_criteria:
-            for ann_uri, required in assessment_criteria.items():
-                present = ann_uri in annotations
-                if required and not present:
-                    return (
-                        False,
-                        f"{ann_uri} annotation not present (required)",
-                        metrics,
-                        annotations,
-                    )
-                if not required and present:
-                    return (
-                        False,
-                        f"{ann_uri} annotation present (must be absent)",
-                        metrics,
-                        annotations,
-                    )
-
-        return (True, None, metrics, annotations)
+        return (True, None, metrics)
 
     @staticmethod
     def detect_loading_window(

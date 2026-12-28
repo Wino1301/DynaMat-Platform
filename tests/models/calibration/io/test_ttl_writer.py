@@ -299,24 +299,6 @@ class TestWriteCalibrationConfig:
         assert str(metric).endswith("Metric_FBC_Plateau")
         assert float(threshold) == pytest.approx(0.9, rel=1e-9)
 
-    def test_emits_assessment_criteria(self, writer):
-        g = Graph()
-        writer._ns.setup_graph_namespaces(g)
-        DYN = writer._ns.DYN
-        activity = DYN["TestActivity"]
-        cfg = {
-            "quality_assessment_criteria": {
-                "dyn:ValidForPlasticFlow": True,
-            },
-        }
-        writer._write_calibration_config(g, activity, cfg)
-
-        config_bnodes = list(g.objects(activity, DYN.hasCalibrationConfig))
-        crits = list(g.objects(config_bnodes[0], DYN.hasAssessmentCriterion))
-        assert len(crits) == 1
-        required = list(g.objects(crits[0], DYN.hasRequired))[0]
-        assert bool(required) is True
-
     def test_emits_specimen_batch_filter(self, writer):
         g = Graph()
         writer._ns.setup_graph_namespaces(g)

@@ -13,7 +13,7 @@ Validates that:
 - Module constant ``SHPB_COMPRESSION_URI`` resolves to
   ``dyn:SHPBCompression`` full URI.
 - Class contracts: REQUIRES is the 10-URI documented input
-  contract; PROVIDES is the documented ``isAssessmentOverridden``, the
+  contract; PROVIDES is the documented
   consensus exclusions and their reason, ``hasCalibrationCertificate``
   and the two export-time measurements (``hasEchoSpeed``,
   ``hasPulseRiseTime``).
@@ -30,7 +30,8 @@ Validates that:
 - The export lives in the writer: the page keeps no private rename,
   scope, link or measured-property code.
 - ``validatePage`` assembly path (with ``_export_test`` stubbed):
-  - Stores override flag + reason in ``state.export_form_data``.
+  - Stores the consensus exclusions in ``state.export_form_data``, and
+    no verdict on the test.
   - Records page graph with ``page_key='export'`` when builder
     returns non-None.
   - Returns the boolean from ``_export_test``.
@@ -44,11 +45,10 @@ Validates that:
   ``None`` result, and that the rendered card does **not** repeat the
   stage count owned by the header.
 - TTL preview pane: placeholder without page graphs, ``_val_*`` →
-  production-ID renaming, live (uncommitted) override values, a
+  production-ID renaming, live (uncommitted) consensus exclusions, a
   missing test ID leaving names unrenamed rather than raising, and
   render failures surfacing as ``# TTL preview failed`` text.
-- ``_collect_export_form_data`` reads the live widgets and strips the
-  override reason.
+- ``_collect_export_form_data`` reads the live widgets.
 - ``_export_test`` provenance, run end to end into ``tmp_path`` through
   the writer, with the SHACL contract, the measured-pulse recompute and
   the dialogs stubbed:
@@ -166,7 +166,6 @@ class TestClassContracts:
 
     def test_provides(self):
         assert set(ExportPage.PROVIDES) == {
-            "dyn:isAssessmentOverridden",
             "dyn:isExcludedFromEchoSpeedConsensus",
             "dyn:isExcludedFromRiseTimeConsensus",
             "dyn:hasConsensusExclusionReason",
@@ -233,39 +232,16 @@ class TestValidatePageAssembly:
         """The consensus boxes' stand-in: the page is built without its UI here."""
         page._exclusion_checks = {}
 
-    def test_stores_override_flag_in_export_form_data(
-        self, page, fresh_state, monkeypatch,
-    ):
-        page.override_check = SimpleNamespace(isChecked=lambda: False)
-        page._override_notes = SimpleNamespace(text=lambda: "")
+    def test_nothing_checked_stores_nothing(self, page, fresh_state, monkeypatch):
+        """No verdict on the test is written (2026-12-28), checked or not."""
         monkeypatch.setattr(page, "_build_page_graph", lambda: None)
         monkeypatch.setattr(page, "_export_test", lambda: True)
         page.validatePage()
-        assert fresh_state.export_form_data == {
-            f"{DYN_NS}isAssessmentOverridden": False,
-        }
-
-    def test_stores_override_reason_when_overriding(
-        self, page, fresh_state, monkeypatch,
-    ):
-        page.override_check = SimpleNamespace(isChecked=lambda: True)
-        page._override_notes = SimpleNamespace(
-            text=lambda: "  Custom reason  ",
-        )
-        monkeypatch.setattr(page, "_build_page_graph", lambda: None)
-        monkeypatch.setattr(page, "_export_test", lambda: True)
-        page.validatePage()
-        # Documented .strip() on the reason text.
-        assert fresh_state.export_form_data == {
-            f"{DYN_NS}isAssessmentOverridden": True,
-            f"{DYN_NS}hasOverrideReason": "Custom reason",
-        }
+        assert fresh_state.export_form_data == {}
 
     def test_records_page_graph_with_export_key(
         self, page, fresh_state, monkeypatch,
     ):
-        page.override_check = SimpleNamespace(isChecked=lambda: False)
-        page._override_notes = SimpleNamespace(text=lambda: "")
         recorded: list[tuple[Any, str]] = []
         sentinel = Graph()
         monkeypatch.setattr(page, "_build_page_graph", lambda: sentinel)
@@ -280,8 +256,6 @@ class TestValidatePageAssembly:
     def test_skips_record_when_graph_none(
         self, page, fresh_state, monkeypatch,
     ):
-        page.override_check = SimpleNamespace(isChecked=lambda: False)
-        page._override_notes = SimpleNamespace(text=lambda: "")
         recorded: list = []
         monkeypatch.setattr(page, "_build_page_graph", lambda: None)
         monkeypatch.setattr(
@@ -295,8 +269,6 @@ class TestValidatePageAssembly:
     def test_returns_export_test_result_true(
         self, page, fresh_state, monkeypatch,
     ):
-        page.override_check = SimpleNamespace(isChecked=lambda: False)
-        page._override_notes = SimpleNamespace(text=lambda: "")
         monkeypatch.setattr(page, "_build_page_graph", lambda: None)
         monkeypatch.setattr(page, "_export_test", lambda: True)
         assert page.validatePage() is True
@@ -304,8 +276,6 @@ class TestValidatePageAssembly:
     def test_returns_export_test_result_false(
         self, page, fresh_state, monkeypatch,
     ):
-        page.override_check = SimpleNamespace(isChecked=lambda: False)
-        page._override_notes = SimpleNamespace(text=lambda: "")
         monkeypatch.setattr(page, "_build_page_graph", lambda: None)
         monkeypatch.setattr(page, "_export_test", lambda: False)
         assert page.validatePage() is False
@@ -346,8 +316,6 @@ class TestTrustCardSection:
     def _result(self, **kwargs):
         defaults = dict(
             metrics={},
-            fitness_annotations=[],
-            diagnostic_annotations=[],
             critical_failure=False,
             evaluation_stages_completed=8,
         )
@@ -371,22 +339,18 @@ class TestTrustCardSection:
 
     def test_without_metrics_shows_placeholder(self, built_page, fresh_state):
         fresh_state.metrics_result = None
-        built_page._display_fitness_assessment()
+        built_page._display_trust_card()
         assert built_page._trust_card_layout.count() == 1
         widget = built_page._trust_card_layout.itemAt(0).widget()
         assert "No metrics available" in widget.text()
 
-    def test_renders_stage_groups_and_annotations(self, built_page, fresh_state):
+    def test_renders_the_stage_groups_only(self, built_page, fresh_state):
         fresh_state.metrics_result = self._result(
             metrics={"A": self._metric("A", 0, "Pass")},
-            fitness_annotations=["HighTrust"],
-            diagnostic_annotations=["BarrelingDetected"],
         )
-        built_page._display_fitness_assessment()
+        built_page._display_trust_card()
         titles = self._titles(built_page)
-        assert any(t.startswith("Stage 0") for t in titles)
-        assert "Fitness for Purpose" in titles
-        assert "Diagnostics" in titles
+        assert len(titles) == 1 and titles[0].startswith("Stage 0")
 
     def test_card_carries_the_stage_count(self, built_page, fresh_state):
         # The card is the only assessment display on the page, so it
@@ -395,7 +359,7 @@ class TestTrustCardSection:
             metrics={"A": self._metric("A", 0, "Pass")},
             evaluation_stages_completed=6,
         )
-        built_page._display_fitness_assessment()
+        built_page._display_trust_card()
         layout = built_page._trust_card_layout
         texts = [
             layout.itemAt(i).widget().text()
@@ -423,7 +387,7 @@ class TestTrustCardSection:
             mod, "render_trust_card",
             lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")),
         )
-        built_page._display_fitness_assessment()
+        built_page._display_trust_card()
         widget = built_page._trust_card_layout.itemAt(0).widget()
         assert "Trust card render failed" in widget.text()
 
@@ -452,18 +416,14 @@ class TestTTLPreview:
         assert "DYNML_A356_00001_SHPB" in ttl
         assert "_val_equipment" not in ttl
 
-    def test_preview_includes_live_override_flag(self, built_page, fresh_state):
+    def test_preview_shows_a_live_exclusion_box(self, built_page, fresh_state):
         fresh_state.page_graphs = {"equipment": Graph()}
         fresh_state.test_id = "T0001"
-        built_page.override_check.blockSignals(True)
-        built_page.override_check.setChecked(True)
-        built_page.override_check.blockSignals(False)
-        built_page._override_notes.setText("gauge drift accounted for")
+        monkey = {f"{DYN_NS}isExcludedFromEchoSpeedConsensus": True}
+        built_page._collect_export_form_data = lambda: monkey
         built_page._refresh_ttl_preview()
-        ttl = built_page._ttl_preview.toPlainText()
         # Live widget state, not the committed state.export_form_data.
-        assert "isAssessmentOverridden" in ttl
-        assert "gauge drift accounted for" in ttl
+        assert "isExcludedFromEchoSpeedConsensus" in built_page._ttl_preview.toPlainText()
 
     def test_preview_survives_missing_test_id(self, built_page, fresh_state):
         DYN = Namespace(DYN_NS)
@@ -493,22 +453,10 @@ class TestTTLPreview:
 
 class TestCollectExportFormData:
 
-    def test_flag_only_when_not_overriding(self, built_page):
-        built_page.override_check.blockSignals(True)
-        built_page.override_check.setChecked(False)
-        built_page.override_check.blockSignals(False)
-        assert built_page._collect_export_form_data() == {
-            f"{DYN_NS}isAssessmentOverridden": False,
-        }
-
-    def test_reason_included_when_overriding(self, built_page):
-        built_page.override_check.blockSignals(True)
-        built_page.override_check.setChecked(True)
-        built_page.override_check.blockSignals(False)
-        built_page._override_notes.setText("  expert override  ")
-        data = built_page._collect_export_form_data()
-        assert data[f"{DYN_NS}isAssessmentOverridden"] is True
-        assert data[f"{DYN_NS}hasOverrideReason"] == "expert override"
+    def test_no_verdict_on_the_test(self, built_page):
+        assert built_page._collect_export_form_data() == {}
+        for attr in ("override_check", "_override_notes"):
+            assert not hasattr(built_page, attr), attr
 
 
 # ============================================================================

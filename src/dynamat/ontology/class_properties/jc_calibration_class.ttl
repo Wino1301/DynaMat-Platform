@@ -392,20 +392,20 @@ dyn:hasExportSnapshot rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:label "Export Snapshot"@en ;
     rdfs:comment "Stage tag of the checkpoint the run's *derived* artefacts describe — parameter-card head values, standard uncertainties, identifiability flags, assessment CSVs, and OOD surface CSVs — after the Export page's snapshot rebuild re-ran the assessors against that checkpoint: 'final', 'best_clean', 'best_data', 'best_phys', 'phase1_end', 'phase2_mid', or 'phase3_start'.  Absent means the artefacts are the as-trained final-epoch derivation (every run before 2026-08).  Pairs with dyn:hasForwardCheckpoint, which names the network behind the tabulated MAT_224 surrogate: runs JCPINN_SS316_058/059 shipped hasForwardCheckpoint='best_clean' beside a final-epoch card (C 0.0202 on the card, 0.0252 in the exported network) — this property is what makes that split visible and the rebuild path what closes it.  GUI annotations are intentionally omitted, same as dyn:hasForwardCheckpoint — the control is owned by the Export page's bespoke QComboBox, and the writer's _CFG_PROPERTY_TYPES registry emits the triple on the CalibrationConfig BNode at export time."@en .
 
-# ── Quality Gate Criteria (metric thresholds + assessment labels) ──
+# ── Quality Gate Criteria (metric thresholds) ──
 #
 # Runtime-emitted vocabulary: the calibration TTL writer
 # (models/calibration/io/ttl_writer.py, _write_calibration_config)
-# attaches one anonymous criterion node per gated metric / fitness
-# label to the CalibrationConfig BNode, and the wizard's run-folder
-# loader parses them back into the MetricGateWidget /
-# AssessmentGateWidget dict shapes.  These are data-facing properties
+# attaches one anonymous criterion node per gated metric to the
+# CalibrationConfig BNode, and the wizard's run-folder loader parses
+# them back into the MetricGateWidget dict shape.  These are data-facing properties
 # (no GUI annotations — the criteria are authored through the gate
 # widgets, not the auto-built CalibrationConfig form) and SHACL does
 # not validate the anonymous nodes; the declarations document the
 # data contract.  The criterion nodes also carry dyn:hasOperator
 # (declared in core/DynaMat_core.ttl) as the comparison-operator
-# string.
+# string.  The label gate (dyn:hasAssessmentCriterion, dyn:hasAnnotation,
+# dyn:hasRequired) is deprecated since 2026-12-28.
 
 dyn:hasMeasurementCriterion rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:CalibrationConfig ;
@@ -413,9 +413,10 @@ dyn:hasMeasurementCriterion rdf:type owl:ObjectProperty ;
     rdfs:comment "Links a CalibrationConfig to one quality-measurement gate: an anonymous node carrying dyn:hasMetric (the dqv:Metric gated on), dyn:hasOperator (comparison-operator string) and dyn:hasThreshold (numeric cut). One criterion per gated metric; tests failing any criterion are excluded from training."@en .
 
 dyn:hasAssessmentCriterion rdf:type owl:ObjectProperty ;
+    owl:deprecated true ;
     rdfs:domain dyn:CalibrationConfig ;
     rdfs:label "Assessment Criterion"@en ;
-    rdfs:comment "Links a CalibrationConfig to one quality-assessment gate: an anonymous node carrying dyn:hasAnnotation (the skos:Concept fitness label gated on) and dyn:hasRequired (true = label required, false = label excluded). Labels with no criterion are ignored."@en .
+    rdfs:comment "Links a CalibrationConfig to one quality-assessment gate: an anonymous node carrying dyn:hasAnnotation (the skos:Concept fitness label gated on) and dyn:hasRequired (true = label required, false = label excluded). Labels with no criterion are ignored. Deprecated 2026-12-28 with the quality labels: writers no longer write it and readers ignore it; tests are selected with dyn:hasMeasurementCriterion."@en .
 
 dyn:hasMetric rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:range dqv:Metric ;
@@ -428,14 +429,16 @@ dyn:hasThreshold rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:comment "Numeric threshold a measurement criterion compares the metric value against, using the comparison-operator string in dyn:hasOperator. Domain-free — used on anonymous criterion nodes under dyn:hasMeasurementCriterion."@en .
 
 dyn:hasAnnotation rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    owl:deprecated true ;
     rdfs:range skos:Concept ;
     rdfs:label "Annotation"@en ;
-    rdfs:comment "The skos:Concept fitness label an assessment criterion gates on (e.g. dyn:ValidForPlasticFlow, see metrics_individuals.ttl). Domain-free — used on anonymous criterion nodes under dyn:hasAssessmentCriterion."@en .
+    rdfs:comment "The skos:Concept fitness label an assessment criterion gates on (e.g. dyn:ValidForPlasticFlow, see metrics_individuals.ttl). Domain-free — used on anonymous criterion nodes under dyn:hasAssessmentCriterion. Deprecated 2026-12-28 with it."@en .
 
 dyn:hasRequired rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    owl:deprecated true ;
     rdfs:range xsd:boolean ;
     rdfs:label "Required"@en ;
-    rdfs:comment "Gate flag on an assessment criterion: true = the referenced fitness label must be present on a test's trust card; false = the label must be absent (excluded). Distinct from the dyn:isRequired form annotation (annotation_vocabulary.ttl)."@en .
+    rdfs:comment "Gate flag on an assessment criterion: true = the referenced fitness label must be present on a test's trust card; false = the label must be absent (excluded). Distinct from the dyn:isRequired form annotation (annotation_vocabulary.ttl). Deprecated 2026-12-28 with dyn:hasAssessmentCriterion."@en .
 
 #################################################################
 #    Properties — JCParameterBounds

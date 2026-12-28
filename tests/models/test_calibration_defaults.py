@@ -1,21 +1,17 @@
 """Tests for dynamat.models.calibration_defaults.
 
-Default DQV gating thresholds + annotation-presence criteria
+Default DQV gating thresholds
 consumed by both ``PINN`` and ``Fit`` calibration paths via
 the package-root re-export.  This module is a flat constants file
 with no logic — tests pin the documented schema:
 
 - Numeric metric gates: ``{metric_uri: (operator, threshold)}``
   where ``operator ∈ {">=", "<=", ">", "<", "=="}``.
-- Annotation gates: ``{annotation_uri: True | False}``.
 
 Validates that:
-- Both dicts are flat ``dict`` (not OrderedDict / NamedTuple).
+- The dict is a flat ``dict`` (not OrderedDict / NamedTuple).
 - Every metric-criterion value is a 2-tuple of (operator_string,
   numeric_threshold) using one of the five supported operators.
-- Every assessment-criterion value is exactly ``True`` or ``False``
-  (truthy ints / strings would silently break the include/exclude
-  semantics documented in the module docstring).
 - Every key is a ``dyn:``-prefixed URI string.
 - The four documented FBC / SCD / PSC / CCC metric gates are
   present (regression guard — these are referenced by name in the
@@ -26,10 +22,7 @@ from __future__ import annotations
 
 import pytest
 
-from dynamat.models.calibration_defaults import (
-    ASSESSMENT_CRITERIA_DEFAULTS,
-    MEASUREMENT_CRITERIA_DEFAULTS,
-)
+from dynamat.models.calibration_defaults import MEASUREMENT_CRITERIA_DEFAULTS
 
 
 _SUPPORTED_OPERATORS = {">=", "<=", ">", "<", "=="}
@@ -88,40 +81,3 @@ class TestDocumentedMetricsPresent:
     def test_fbc_plateau_uses_ge_0p90(self):
         # Documented threshold from JC-PINN.md science-window contract.
         assert MEASUREMENT_CRITERIA_DEFAULTS["dyn:Metric_FBC_Plateau"] == (">=", 0.90)
-
-
-# ============================================================================
-# ASSESSMENT_CRITERIA_DEFAULTS shape
-# ============================================================================
-
-class TestAssessmentCriteriaShape:
-    """Annotation gates: ``{dyn:Annotation: True | False}``."""
-
-    def test_is_dict(self):
-        assert isinstance(ASSESSMENT_CRITERIA_DEFAULTS, dict)
-
-    def test_non_empty(self):
-        assert len(ASSESSMENT_CRITERIA_DEFAULTS) > 0
-
-    @pytest.mark.parametrize("key", list(ASSESSMENT_CRITERIA_DEFAULTS.keys()))
-    def test_key_is_dyn_prefixed_uri(self, key):
-        assert isinstance(key, str)
-        assert key.startswith("dyn:")
-
-    @pytest.mark.parametrize("key,value", list(ASSESSMENT_CRITERIA_DEFAULTS.items()))
-    def test_value_is_strict_bool(self, key, value):
-        # Strict bool, not truthy.  Truthy ints / strings would silently
-        # flip the include/exclude semantics in the consumer.
-        assert isinstance(value, bool)
-        assert value is True or value is False
-
-
-# ============================================================================
-# Documented assessment gates
-# ============================================================================
-
-class TestDocumentedAssessmentsPresent:
-
-    def test_valid_for_plastic_flow_required(self):
-        # ValidForPlasticFlow=True => annotation MUST be present.
-        assert ASSESSMENT_CRITERIA_DEFAULTS["dyn:ValidForPlasticFlow"] is True

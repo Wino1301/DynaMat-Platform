@@ -24,8 +24,8 @@ Related Modules
 - :mod:`metrics.evaluator` — sole caller.  ``VCI`` + ``BI`` always run
   when post-test dims are supplied; ``SVC`` additionally requires the
   calculator's strain output, so it skips on critical failure.
-- :mod:`metrics.thresholds` — ``VCI_TOLERANCE`` / ``BI_UNIFORM`` /
-  ``SVC_*`` cutoffs + assessors.
+- :mod:`metrics.thresholds` — ``VCI_TOLERANCE`` / ``SVC_*``
+  cutoffs + assessors.
 
 Public API
 ----------

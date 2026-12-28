@@ -50,6 +50,7 @@ Preparation of the first public release.
 
 ### Removed
 
+- The quality labels and flags of an SHPB test. A test record keeps its quality metrics, with their values, uncertainties and the window they were computed in, and no longer anything that judges the test: the 31 fitness and diagnostic labels (`dqv:hasQualityAnnotation`), `dyn:hasCriticalFailure`, `dyn:isAssessmentOverridden`, `dyn:hasOverrideReason` and the export page's "Override Fitness Assessment" box are gone. Whether a test is good enough belongs to its use: a calibration selects its tests with numeric criteria and saves them, so the wizard's Assessment Label Gates, which required `dyn:ValidForPlasticFlow` by default, are gone too (the numeric defaults are unchanged). A critical failure still stops the evaluation and shows on screen. The terms are marked `owl:deprecated`, since archived records name them, and every reader ignores them; re-saving an older record drops them.
 - The Forward Solver tab, which needed a trained network, typed bar values and a known velocity; the shot predictor replaces it.
 - Ad-hoc test scripts under `tools/` that duplicated the pytest suite; one-shot data migrations moved to `tools/migrations/`.
 - The Autodyn post-processing scripts under `src/postprocessing/`, which were unrelated to the platform and now live in their own repository.

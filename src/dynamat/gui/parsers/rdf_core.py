@@ -27,9 +27,6 @@ Ontology Terms
 - ``dqv:QualityMeasurement``, ``dqv:Metric``, ``dqv:isMeasurementOf``,
   ``dqv:value``, ``dqv:computedOn`` — DQV pattern built by
   :func:`create_quality_measurement`.
-- ``dqv:QualityCertificate``, ``oa:hasTarget``, ``oa:hasBody``,
-  ``oa:motivatedBy`` — annotation pattern built by
-  :func:`create_quality_certificate`.
 - ``dc:source``, ``prov:wasGeneratedBy`` — provenance predicates
   optionally attached to QV blank nodes.  ``dc:`` here is DCMI Terms
   (``http://purl.org/dc/terms/``), not DC Elements 1.1.
@@ -346,11 +343,6 @@ def is_measurement_dict(value: Any) -> bool:
 def is_quality_measurement_dict(value: Any) -> bool:
     """Return ``True`` iff *value* is a DQV QualityMeasurement dict."""
     return isinstance(value, dict) and value.get('pattern') == 'quality_measurement'
-
-
-def is_quality_annotation_dict(value: Any) -> bool:
-    """Return ``True`` iff *value* is a DQV QualityAnnotation dict."""
-    return isinstance(value, dict) and value.get('pattern') == 'quality_annotation'
 
 
 # ──────────────────── Ontology Lookups ────────────────────────
@@ -837,45 +829,6 @@ def create_quality_measurement(
     if value_dict.get('window'):
         graph.add((bnode, dyn.windowSpec,
                    Literal(value_dict['window'], datatype=XSD.string)))
-    return bnode
-
-
-def create_quality_certificate(
-    graph: Graph,
-    value_dict: dict[str, Any],
-    ns_manager: NamespaceManager | None = None,
-) -> BNode:
-    """
-    Create a ``dqv:QualityCertificate`` BNode from a fitness annotation.
-
-    Parameters
-    ----------
-    graph : rdflib.Graph
-        Graph to add the BNode triples to.
-    value_dict : dict
-        Must contain ``'target'`` (URI) and ``'body'`` (URI); may
-        contain ``'motivation'`` (defaults to
-        ``'dqv:qualityAssessment'``).
-    ns_manager : NamespaceManager, optional
-        Namespace registry.
-
-    Returns
-    -------
-    rdflib.BNode
-        The created blank node.
-    """
-    dqv = _ns('dqv', ns_manager)
-    oa = _ns('oa', ns_manager)
-
-    bnode = BNode()
-    graph.add((bnode, RDF.type, dqv.QualityCertificate))
-    graph.add((bnode, oa.hasTarget,
-               resolve_uri(value_dict['target'], ns_manager)))
-    graph.add((bnode, oa.hasBody,
-               resolve_uri(value_dict['body'], ns_manager)))
-    motivation = value_dict.get('motivation', 'dqv:qualityAssessment')
-    graph.add((bnode, oa.motivatedBy,
-               resolve_uri(motivation, ns_manager)))
     return bnode
 
 
@@ -1623,9 +1576,6 @@ def add_value_to_graph(
                 continue
             if is_quality_measurement_dict(item):
                 bnode = create_quality_measurement(graph, item, ns_manager)
-                graph.add((instance_ref, property_ref, bnode))
-            elif is_quality_annotation_dict(item):
-                bnode = create_quality_certificate(graph, item, ns_manager)
                 graph.add((instance_ref, property_ref, bnode))
             elif is_measurement_dict(item):
                 try:

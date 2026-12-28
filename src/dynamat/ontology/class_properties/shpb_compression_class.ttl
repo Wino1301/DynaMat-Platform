@@ -509,7 +509,7 @@ dyn:hasSegmentThreshRatio rdf:type owl:DatatypeProperty ,
 
 
 # NOTE: Old validity properties (hasTestValidity, hasValidityCriteria) have been replaced
-# by the DQV-compliant ScienceTrustCard with contextual fitness annotations.
+# by the DQV-compliant ScienceTrustCard (metrics, no verdict).
 
 
 #################################################################

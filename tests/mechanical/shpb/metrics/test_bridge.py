@@ -11,9 +11,8 @@ Two-direction adapter:
 
 Validates that:
 - metrics_result_to_form_data: emits card-level scalars
-  (hasCriticalFailure / hasStagesCompleted / hasScienceWindow*),
-  one quality_measurement BNode per non-skipped metric, one
-  quality_annotation BNode per fitness + diagnostic, Stage 4 metrics
+  (hasStagesCompleted / hasScienceWindow*), one quality_measurement
+  BNode per non-skipped metric, no label and no flag, Stage 4 metrics
   carry window label, science_window=None suppresses window labels.
 - extract_metrics_inputs: raises ValueError on None om; calls
   convert_property_to_si for every scalar; returns the expected key
@@ -109,7 +108,7 @@ class _StubState:
 # metrics_result_to_form_data
 # ============================================================================
 
-def _make_result(skipped=False, stage=4, with_sw=True, with_annotations=True):
+def _make_result(skipped=False, stage=4, with_sw=True, critical=False):
     metrics = {
         "FBC_Plateau": MetricValue(
             name="FBC_Plateau", value=0.95, unit=None,
@@ -120,9 +119,7 @@ def _make_result(skipped=False, stage=4, with_sw=True, with_annotations=True):
     sw = ScienceWindow(15, 85, 0.15, 0.85) if with_sw else None
     return MetricsResult(
         metrics=metrics,
-        fitness_annotations=["ValidForPlasticFlow"] if with_annotations else [],
-        diagnostic_annotations=["SignalClipped"] if with_annotations else [],
-        critical_failure=False,
+        critical_failure=critical,
         science_window=sw,
         evaluation_stages_completed=8,
     )
@@ -132,7 +129,6 @@ class TestMetricsResultToFormData:
     def test_card_level_scalars(self):
         result = _make_result()
         out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
-        assert out[f"{_DYN}hasCriticalFailure"] is False
         assert out[f"{_DYN}hasStagesCompleted"] == 8
 
     def test_science_window_indices(self):
@@ -180,28 +176,14 @@ class TestMetricsResultToFormData:
         meas = out[f"{_DQV}hasQualityMeasurement"][0]
         assert 'window' not in meas
 
-    def test_annotation_bnodes_emitted(self):
-        result = _make_result()
-        out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
-        anns = out[f"{_DQV}hasQualityAnnotation"]
-        # One fitness + one diagnostic
-        assert len(anns) == 2
-        bodies = {a['body'] for a in anns}
-        assert bodies == {"dyn:ValidForPlasticFlow", "dyn:SignalClipped"}
-
-    def test_annotation_target_and_motivation(self):
-        result = _make_result()
-        out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
-        anns = out[f"{_DQV}hasQualityAnnotation"]
-        for ann in anns:
-            assert ann['target'] == "dyn:T1"
-            assert ann['motivation'] == 'dqv:qualityAssessment'
-            assert ann['pattern'] == 'quality_annotation'
-
-    def test_no_annotations_empty_list(self):
-        result = _make_result(with_annotations=False)
-        out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
-        assert out[f"{_DQV}hasQualityAnnotation"] == []
+    @pytest.mark.parametrize("critical", [False, True])
+    def test_nothing_judges_the_test(self, critical):
+        """The card holds metrics and their window; no label, no flag (2026-12-28)."""
+        out = metrics_result_to_form_data(_make_result(critical=critical), "dyn:T1", _StubOM())
+        assert set(out) == {
+            f"{_DYN}hasStagesCompleted", f"{_DYN}hasScienceWindowStart",
+            f"{_DYN}hasScienceWindowEnd", f"{_DQV}hasQualityMeasurement",
+        }
 
     def test_metric_with_uncertainty(self):
         m = MetricValue(
@@ -210,8 +192,7 @@ class TestMetricsResultToFormData:
             uncertainty=0.1,
         )
         result = MetricsResult(
-            metrics={"X": m}, fitness_annotations=[],
-            diagnostic_annotations=[], critical_failure=False,
+            metrics={"X": m}, critical_failure=False,
             science_window=None, evaluation_stages_completed=8,
         )
         out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())

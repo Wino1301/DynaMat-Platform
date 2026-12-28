@@ -166,10 +166,6 @@ class TestDictTypeChecks:
         assert rdf_core.is_quality_measurement_dict(d)
         assert not rdf_core.is_quality_measurement_dict({'value': 1.0})
 
-    def test_is_quality_annotation_dict(self):
-        d = {'pattern': 'quality_annotation', 'target': 'dyn:T', 'body': 'dyn:B'}
-        assert rdf_core.is_quality_annotation_dict(d)
-
 
 # ── create_quantity_value ─────────────────────────────────────
 
@@ -888,52 +884,6 @@ class TestCreateQualityMeasurement:
         window = next(graph.objects(bnode, DYN.windowSpec))
         assert str(window) == "[10us, 50us]"
         assert window.datatype == XSD.string
-
-
-# ── create_quality_certificate ─────────────────────────────────
-
-class TestCreateQualityCertificate:
-
-    OA = URIRef("http://www.w3.org/ns/oa#")
-
-    def _oa(self, term: str) -> URIRef:
-        return URIRef(f"http://www.w3.org/ns/oa#{term}")
-
-    def test_minimal_required_fields(self):
-        graph = Graph()
-        bnode = rdf_core.create_quality_certificate(
-            graph,
-            {"target": "dyn:Test_001", "body": "dyn:ValidForPlasticFlow"},
-        )
-        assert isinstance(bnode, BNode)
-        assert (bnode, RDF.type, DQV.QualityCertificate) in graph
-        target = next(graph.objects(bnode, self._oa("hasTarget")))
-        assert target == URIRef(DYN["Test_001"])
-        body = next(graph.objects(bnode, self._oa("hasBody")))
-        assert body == URIRef(DYN["ValidForPlasticFlow"])
-
-    def test_default_motivation_is_quality_assessment(self):
-        graph = Graph()
-        bnode = rdf_core.create_quality_certificate(
-            graph,
-            {"target": "dyn:Test_001", "body": "dyn:ValidForPlasticFlow"},
-        )
-        motivation = next(graph.objects(bnode, self._oa("motivatedBy")))
-        # Default value is 'dqv:qualityAssessment'
-        assert "qualityAssessment" in str(motivation)
-
-    def test_custom_motivation(self):
-        graph = Graph()
-        bnode = rdf_core.create_quality_certificate(
-            graph,
-            {
-                "target": "dyn:Test_001",
-                "body": "dyn:ValidForPlasticFlow",
-                "motivation": "oa:tagging",
-            },
-        )
-        motivation = next(graph.objects(bnode, self._oa("motivatedBy")))
-        assert str(motivation).endswith("tagging")
 
 
 # ── validate_graph (skip flag + integration) ──────────────────

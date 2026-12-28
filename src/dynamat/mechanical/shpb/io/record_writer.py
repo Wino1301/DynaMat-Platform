@@ -535,8 +535,8 @@ def export_graph(
     timestamp: str | None = None, page_keys: set[str] | None = None,
 ) -> Graph:
     """
-    The export page's contribution: override flag, analysis timestamp and
-    the test's links to its sub-instances, series and files.
+    The export page's contribution: consensus exclusions, analysis timestamp
+    and the test's links to its sub-instances, series and files.
 
     Parameters
     ----------
@@ -545,8 +545,8 @@ def export_graph(
     writer : InstanceWriter
         The writer.
     export_data : dict or None, optional
-        ``dyn:isAssessmentOverridden`` / ``dyn:hasOverrideReason``;
-        defaults to ``state.export_form_data``.
+        The consensus exclusions and their reason; defaults to
+        ``state.export_form_data``.
     timestamp : str or None, optional
         ISO ``dyn:hasAnalysisTimestamp``; defaults to now.
     page_keys : set of str or None, optional
@@ -626,7 +626,7 @@ def build_page_graphs(
     user : str or None, optional
         ``dyn:hasUser`` on the equipment graph.
     export_data : dict or None, optional
-        Override flag / reason for the export graph.
+        Consensus exclusions / reason for the export graph.
     stage : {"analysis", "setup"}, optional
         ``"setup"``: the equipment graph and the gauge links only.
 
@@ -1567,7 +1567,7 @@ def write_test_bundle(
         Stage into a temporary folder outside the data tree, gate, and
         write nothing.
     export_data : dict or None, optional
-        Override flag / reason; defaults to ``state.export_form_data``.
+        Consensus exclusions / reason; defaults to ``state.export_form_data``.
     page_graphs : dict or None, optional
         The wizard's recorded page graphs; ``None`` builds them.
     writer : InstanceWriter or None, optional

@@ -37,7 +37,10 @@ Ontology Terms
 - ``dyn:hasChecksum`` — on the raw ``dyn:AnalysisFile``, compared with the
   CSV when it is loaded (:attr:`TestTTLLoader.raw_file_status`)
 - ``dyn:ScienceTrustCard`` + ``dqv:QualityMeasurement`` — DQV trust
-  card extracted into ``state.metrics_form_data``
+  card extracted into ``state.metrics_form_data``.  The labels and flags
+  of a record written before 2026-12-28 (``dqv:hasQualityAnnotation``,
+  ``dyn:hasCriticalFailure``, ``dyn:isAssessmentOverridden``,
+  ``dyn:hasOverrideReason``) are ignored, so a re-export drops them
 - ``dyn:hasTransmittedShift`` / ``dyn:hasReflectedShift`` /
   ``dyn:hasShiftSearchRegion`` / ``dyn:hasShiftSearch`` /
   ``dyn:hasFrontIndex`` — the alignment's requested box (into
@@ -98,7 +101,6 @@ DYN = Namespace(DYN_NS)
 QUDT = Namespace("http://qudt.org/schema/qudt/")
 UNIT = Namespace("http://qudt.org/vocab/unit/")
 DQV = Namespace("http://www.w3.org/ns/dqv#")
-OA = Namespace("http://www.w3.org/ns/oa#")
 
 # Target unit for state.sampling_interval (SHPB-native timescale)
 _SAMPLING_INTERVAL_TARGET_UNIT = str(UNIT.MicroSEC)
@@ -111,6 +113,10 @@ CONSENSUS_EXCLUSION_FIELDS = (
     f"{DYN_NS}isExcludedFromRiseTimeConsensus",
     f"{DYN_NS}hasConsensusExclusionReason",
 )
+
+#: What a trust card held before 2026-12-28 and no writer writes: the quality
+#: labels and the critical-failure flag.  Never loaded.
+_RETIRED_CARD_PREDICATES = (str(DQV.hasQualityAnnotation), f"{DYN_NS}hasCriticalFailure")
 
 # Properties on SHPBCompression that are not equipment form data: links to
 # sub-instances, values the export computes, and the provenance stamps the
@@ -507,7 +513,7 @@ class TestTTLLoader:
                 f"{DYN_NS}hasValidityNotes",
                 f"{DYN_NS}hasValidityOverrideReason",
                 f"{DYN_NS}isValidityOverridden",
-                # New DQV fields
+                # The assessment override (written until 2026-12-28)
                 f"{DYN_NS}isAssessmentOverridden",
                 f"{DYN_NS}hasOverrideReason",
                 # Consensus exclusions (export page, 2026-12-10)
@@ -688,7 +694,10 @@ class TestTTLLoader:
         """
         # New DQV format
         for tc_uri in self._graph.subjects(RDF.type, DYN.ScienceTrustCard):
-            state.metrics_form_data = self._extract_properties(tc_uri)
+            card = self._extract_properties(tc_uri)
+            for retired in _RETIRED_CARD_PREDICATES:
+                card.pop(retired, None)
+            state.metrics_form_data = card
             return
         # Legacy format — load into equilibrium_form_data for old files
         for eq_uri in self._graph.subjects(RDF.type, DYN.EquilibriumMetrics):
@@ -698,7 +707,9 @@ class TestTTLLoader:
     def _load_export_form_data(self, state: SHPBStateLike) -> None:
         """Extract export metadata into state.export_form_data.
 
-        Handles both new DQV fields and legacy validity fields for backward compat.
+        The test type and the consensus exclusions.  The assessment
+        override of an older record (and the validity override before it)
+        is ignored.
         """
         form_data = {}
 
@@ -706,29 +717,11 @@ class TestTTLLoader:
         if test_type:
             form_data[f"{DYN_NS}hasTestType"] = str(test_type)
 
-        # New DQV override fields
-        override_flag = self._get_literal(self._test_uri, DYN.isAssessmentOverridden)
-        if override_flag is not None:
-            form_data[f"{DYN_NS}isAssessmentOverridden"] = bool(override_flag)
-
-        override_reason = self._get_literal(self._test_uri, DYN.hasOverrideReason)
-        if override_reason is not None:
-            form_data[f"{DYN_NS}hasOverrideReason"] = str(override_reason)
-
         # Consensus exclusions (export page, 2026-12-10)
         for field in CONSENSUS_EXCLUSION_FIELDS:
             value = self._get_literal(self._test_uri, URIRef(field))
             if value is not None:
                 form_data[field] = str(value) if field.endswith("Reason") else bool(value)
-
-        # Legacy validity fields (backward compat with old TTL files)
-        if not override_flag:
-            old_flag = self._get_literal(self._test_uri, DYN.isValidityOverridden)
-            if old_flag is not None:
-                form_data[f"{DYN_NS}isAssessmentOverridden"] = bool(old_flag)
-            old_reason = self._get_literal(self._test_uri, DYN.hasValidityOverrideReason)
-            if old_reason is not None:
-                form_data[f"{DYN_NS}hasOverrideReason"] = str(old_reason)
 
         if form_data:
             state.export_form_data = form_data
@@ -847,8 +840,6 @@ class TestTTLLoader:
             return extract_quantity_value_dict(self._graph, obj)
         if self._is_quality_measurement(obj):
             return self._extract_quality_measurement(obj)
-        if self._is_quality_annotation(obj):
-            return self._extract_quality_annotation(obj)
         return str(obj)
 
     # -- DQV BNode helpers -------------------------------------------------
@@ -891,33 +882,6 @@ class TestTTLLoader:
         for obj in self._graph.objects(bnode, DYN.windowSpec):
             if isinstance(obj, Literal):
                 result['window'] = str(obj)
-            break
-
-        return result
-
-    def _is_quality_annotation(self, node) -> bool:
-        """Check if an RDF node is a dqv:QualityCertificate blank node."""
-        if not isinstance(node, BNode):
-            return False
-        return (node, RDF.type, DQV.QualityCertificate) in self._graph
-
-    def _extract_quality_annotation(self, bnode: BNode) -> dict[str, Any]:
-        """Extract dict from a dqv:QualityCertificate BNode.
-
-        Returns dict compatible with InstanceWriter's quality_annotation pattern.
-        """
-        result: dict[str, Any] = {'pattern': 'quality_annotation'}
-
-        for obj in self._graph.objects(bnode, OA.hasTarget):
-            result['target'] = str(obj)
-            break
-
-        for obj in self._graph.objects(bnode, OA.hasBody):
-            result['body'] = str(obj)
-            break
-
-        for obj in self._graph.objects(bnode, OA.motivatedBy):
-            result['motivation'] = str(obj)
             break
 
         return result

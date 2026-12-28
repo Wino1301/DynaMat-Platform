@@ -206,7 +206,7 @@ class TestReloadDatasetForwarding:
     def test_applies_excluded_tests_after_the_load(self, captured):
         _reload_dataset(
             ontology_manager=None, material_uri="dyn:SS316",
-            config_form_data=None, qm_criteria=None, qa_criteria=None,
+            config_form_data=None, qm_criteria=None,
             excluded_test_uris=[f"{DYN_NS}Test_X"],
         )
         assert captured["_exclusions"] == [f"{DYN_NS}Test_X"]
@@ -216,7 +216,7 @@ class TestReloadDatasetForwarding:
     def test_skips_exclusion_pass_when_none_recorded(self, captured):
         _reload_dataset(
             ontology_manager=None, material_uri="dyn:SS316",
-            config_form_data=None, qm_criteria=None, qa_criteria=None,
+            config_form_data=None, qm_criteria=None,
             excluded_test_uris=None,
         )
         assert "_exclusions" not in captured
@@ -224,7 +224,7 @@ class TestReloadDatasetForwarding:
     def test_forwards_batch_uris(self, captured):
         _reload_dataset(
             ontology_manager=None, material_uri="dyn:SS316",
-            config_form_data=None, qm_criteria=None, qa_criteria=None,
+            config_form_data=None, qm_criteria=None,
             batch_uris=["dyn:BatchA"],
         )
         assert captured["batch_uris"] == ["dyn:BatchA"]
@@ -232,7 +232,7 @@ class TestReloadDatasetForwarding:
     def test_omits_batch_uris_when_none(self, captured):
         _reload_dataset(
             ontology_manager=None, material_uri="dyn:SS316",
-            config_form_data=None, qm_criteria=None, qa_criteria=None,
+            config_form_data=None, qm_criteria=None,
             batch_uris=None,
         )
         assert "batch_uris" not in captured
@@ -248,7 +248,7 @@ class TestReloadDatasetForwarding:
                 f"{DYN_NS}hasMinStressThreshold": 15.0,
                 f"{DYN_NS}hasMinStrainThreshold": 0.001,
             },
-            qm_criteria=None, qa_criteria=None,
+            qm_criteria=None,
         )
         assert captured["stress_drop_fraction"] == 0.95
         assert captured["min_stress_threshold"] == 15.0
@@ -258,7 +258,7 @@ class TestReloadDatasetForwarding:
         _reload_dataset(
             ontology_manager=None, material_uri="dyn:SS316",
             config_form_data={f"{DYN_NS}hasStressDropFraction": 0.9},
-            qm_criteria=None, qa_criteria=None,
+            qm_criteria=None,
         )
         assert captured["stress_drop_fraction"] == 0.9
         assert "min_stress_threshold" not in captured
@@ -270,7 +270,7 @@ class TestReloadDatasetForwarding:
         _reload_dataset(
             ontology_manager=None, material_uri="dyn:SS316",
             config_form_data={f"{DYN_NS}hasForwardEvalPoints": 1000},
-            qm_criteria=None, qa_criteria=None,
+            qm_criteria=None,
         )
         assert "hasForwardEvalPoints" not in captured
         # ``model`` is always passed (the run's model family); nothing
@@ -283,7 +283,7 @@ class TestReloadDatasetForwarding:
         # than whatever card is newest at reload time.
         _reload_dataset(
             ontology_manager=None, material_uri="dyn:SS316",
-            config_form_data=None, qm_criteria=None, qa_criteria=None,
+            config_form_data=None, qm_criteria=None,
             bounds_uri=f"{DYN_NS}SS316_JCBounds_001",
         )
         assert captured["bounds_uri"] == f"{DYN_NS}SS316_JCBounds_001"
@@ -293,7 +293,7 @@ class TestReloadDatasetForwarding:
         # resolution — no bounds_uri kwarg at all.
         _reload_dataset(
             ontology_manager=None, material_uri="dyn:SS316",
-            config_form_data=None, qm_criteria=None, qa_criteria=None,
+            config_form_data=None, qm_criteria=None,
             bounds_uri=None,
         )
         assert "bounds_uri" not in captured

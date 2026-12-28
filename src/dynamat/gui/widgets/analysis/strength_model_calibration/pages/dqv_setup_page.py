@@ -3,8 +3,8 @@
 Page 1 of the Strength-Model Calibration Wizard.  The user picks a
 material, optionally narrows the specimens by manufacturing method
 and/or by specimen batch (the two intersect — see
-``_resolve_batch_filter``), configures DQV
-gates (metric + assessment-label), picks the bounds card the run will
+``_resolve_batch_filter``), configures the
+numeric DQV metric gates, picks the bounds card the run will
 consume (the card selector — Auto resolves the newest live versioned
 card; an explicit pick pins that card through the loader's Level-0
 resolution), previews the resolved corridor for either constitutive
@@ -19,7 +19,6 @@ Outputs persisted to :class:`CalibrationState` for the
 - ``material_uri`` / ``material_name``
 - ``selected_method_uris``
 - ``quality_measurement_criteria``
-- ``quality_assessment_criteria``
 - ``batch_uris`` — the intersection of the two filters; ``None`` when
   neither constrains anything.  Written to the run's
   ``dyn:CalibrationConfig`` as ``dyn:hasSpecimenBatchFilter``, so
@@ -52,7 +51,7 @@ from PyQt6.QtCore import Qt
 from ....base.base_wizard_page import BaseWizardPage
 from .....builders.customizable_form_builder import CustomizableFormBuilder
 from ......ontology.query.binding_helpers import bind_uri, finalize
-from ...shared.gates import AssessmentGateWidget, MetricGateWidget
+from ...shared.gates import MetricGateWidget
 from ..constants import (
     CALIBRATION_CONFIG_URI, MATERIAL_URI,
     MODEL_JOHNSON_COOK, MODEL_ZERILLI_ARMSTRONG,
@@ -82,7 +81,6 @@ class DQVSetupPage(BaseWizardPage):
         self._mfg_method_list: QListWidget | None = None
         self._batch_list: QListWidget | None = None
         self._metric_gate: MetricGateWidget | None = None
-        self._assessment_gate: AssessmentGateWidget | None = None
         self._bounds_table: QTableWidget | None = None
         self._bounds_model_combo: QComboBox | None = None
         self._bounds_card_combo: QComboBox | None = None
@@ -114,7 +112,6 @@ class DQVSetupPage(BaseWizardPage):
         content_layout.setSpacing(6)
 
         self._build_filter_group(content_layout)
-        self._build_assessment_gate_group(content_layout)
         self._build_metric_gate_group(content_layout)
         self._build_bounds_group(content_layout)
         self._build_calibration_config_group(content_layout)
@@ -156,14 +153,6 @@ class DQVSetupPage(BaseWizardPage):
         )
         gl.addWidget(self._batch_list)
 
-        parent_layout.addWidget(group)
-
-    def _build_assessment_gate_group(self, parent_layout: QVBoxLayout) -> None:
-        """DQV assessment-label gates (annotation presence / absence)."""
-        group = self._create_group_box("Assessment Label Gates")
-        gl = QVBoxLayout(group)
-        self._assessment_gate = AssessmentGateWidget(self.ontology_manager)
-        gl.addWidget(self._assessment_gate)
         parent_layout.addWidget(group)
 
     def _build_metric_gate_group(self, parent_layout: QVBoxLayout) -> None:
@@ -335,15 +324,13 @@ class DQVSetupPage(BaseWizardPage):
                 self._calib_config_form, self.state.calibration_config_form_data,
             )
 
-        # Restore DQV metric + assessment gates so a Fork / Continue
-        # launch (which seeds state from the parent run) pre-populates
-        # the two gate widgets without the user having to re-tick them.
+        # Restore the DQV metric gates so a Fork / Continue launch
+        # (which seeds state from the parent run) pre-populates the gate
+        # widget without the user having to re-tick them.
         # Back-navigation from a later page hits the same code path —
-        # the widgets are otherwise empty on each visit.
+        # the widget is otherwise empty on each visit.
         if self._metric_gate is not None and self.state.quality_measurement_criteria:
             self._metric_gate.set_criteria(self.state.quality_measurement_criteria)
-        if self._assessment_gate is not None and self.state.quality_assessment_criteria:
-            self._assessment_gate.set_criteria(self.state.quality_assessment_criteria)
 
     def _on_material_changed(self, index: int) -> None:
         """Material picked → repopulate manufacturing-method list + bounds preview."""
@@ -797,9 +784,6 @@ class DQVSetupPage(BaseWizardPage):
 
         self.state.quality_measurement_criteria = (
             self._metric_gate.get_criteria() if self._metric_gate else None
-        ) or None
-        self.state.quality_assessment_criteria = (
-            self._assessment_gate.get_criteria() if self._assessment_gate else None
         ) or None
 
         # CalibrationConfig form data (consumed by the writer at export time).

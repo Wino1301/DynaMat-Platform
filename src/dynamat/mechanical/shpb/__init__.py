@@ -47,8 +47,8 @@ three subpackage docstrings for their respective URI inventories.
 ``core`` is ontology-free; ``io`` consumes specimen / equipment /
 material individuals and writes ``dyn:DataSeries`` /
 ``dyn:AnalysisFile`` triples; ``metrics`` materialises
-``dyn:Metric_*`` measurement BNodes plus ``dqv:hasQualityMeasurement``
-/ ``dqv:hasQualityAnnotation`` lists through ``metrics.bridge``.
+``dyn:Metric_*`` measurement BNodes (``dqv:hasQualityMeasurement``)
+through ``metrics.bridge``.
 
 Related Modules
 ---------------

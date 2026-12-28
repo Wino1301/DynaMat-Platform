@@ -29,8 +29,7 @@ Related Modules
   (state, page base, SHACL input contract; shared pages, components,
   gates)
 - :mod:`dynamat.ontology.query.calibration_experiment_loader` —
-  consumer of :class:`MetricGateWidget` / :class:`AssessmentGateWidget`
-  criteria
+  consumer of the :class:`MetricGateWidget` criteria
 - :mod:`dynamat.models.calibration.pinn` — backing model trained by this wizard
 """
 

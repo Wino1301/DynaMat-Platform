@@ -28,8 +28,6 @@ Related Modules
 ---------------
 - :mod:`dynamat.ontology.query.calibration_experiment_loader` —
   consumer of :meth:`MetricGateWidget.get_criteria`
-- :mod:`dynamat.gui.widgets.analysis.shared.gates.assessment_gate_widget` —
-  sibling gate editor for ``skos:Concept`` assessment labels
 """
 
 import logging
@@ -81,11 +79,6 @@ class MetricGateWidget(QWidget):
         Emitted with the result of :meth:`get_criteria` whenever a
         metric is checked, unchecked, its operator changed, or its
         threshold changed.
-
-    See Also
-    --------
-    AssessmentGateWidget : Sibling editor that gates ``skos:Concept``
-        labels with required / excluded semantics.
 
     Examples
     --------

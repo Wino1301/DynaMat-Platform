@@ -51,7 +51,7 @@ from .base.entity_selector import (
 from .validation_results_dialog import ValidationResultsDialog
 
 # Quality-gate editors (relocated under analysis/shared/gates in Phase 5h)
-from .analysis.shared.gates import AssessmentGateWidget, MetricGateWidget
+from .analysis.shared.gates import MetricGateWidget
 
 # SHPB analysis wizard (relocated under analysis/ in Phase 5a)
 from .analysis.shpb import SHPBAnalysisWizard
@@ -71,7 +71,6 @@ __all__ = [
     "EntitySelectorDialog",
 
     # Chrome
-    "AssessmentGateWidget",
     "MetricGateWidget",
     "ValidationResultsDialog",
 

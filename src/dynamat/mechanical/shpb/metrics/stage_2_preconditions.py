@@ -25,7 +25,7 @@ Related Modules
 ---------------
 - :mod:`metrics.evaluator` — calls all five (TC only on the elastic
   path).
-- :mod:`metrics.thresholds` — ``GDI_OPTIMAL_*`` / ``DSI_*`` / ``SRI_*``
+- :mod:`metrics.thresholds` — ``DSI_*`` / ``SRI_*``
   / ``TC_*`` thresholds + corresponding ``assess_*`` functions.
 
 Public API

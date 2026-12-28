@@ -63,8 +63,7 @@ _QUANTITIES = ("strain", "strain_rate", "tstar")
 #: The state fields a selection carries.
 _FIELDS = (
     "material_uri", "material_name", "model_family", "batch_uris", "excluded_test_uris",
-    "quality_measurement_criteria", "quality_assessment_criteria",
-    "calibration_config_form_data",
+    "quality_measurement_criteria", "calibration_config_form_data",
 )
 
 def bounds_card_of(
@@ -153,7 +152,7 @@ class TestSelection:
         ``"johnson_cook"`` or ``"zerilli_armstrong"``.
     batch_uris, excluded_test_uris : list of str or None
         The batches loaded and the tests left out by hand.
-    quality_measurement_criteria, quality_assessment_criteria : dict or None
+    quality_measurement_criteria : dict or None
         The trust-card filters.
     calibration_config_form_data : dict or None
         The loading-window settings.
@@ -167,7 +166,6 @@ class TestSelection:
     batch_uris: list[str] | None = None
     excluded_test_uris: list[str] | None = None
     quality_measurement_criteria: dict[str, Any] | None = None
-    quality_assessment_criteria: dict[str, Any] | None = None
     calibration_config_form_data: dict[str, Any] | None = None
 
     @classmethod

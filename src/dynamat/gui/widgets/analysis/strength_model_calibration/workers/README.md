@@ -58,7 +58,6 @@ self._worker = DataLoaderWorker(
     self.ontology_manager,
     material_uri=self.state.material_uri,
     quality_measurement_criteria=self.state.quality_measurement_criteria,
-    quality_assessment_criteria=self.state.quality_assessment_criteria,
     batch_uris=self.state.batch_uris,
     parent=self,
 )

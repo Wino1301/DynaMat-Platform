@@ -44,8 +44,6 @@ Eager (no torch / scipy dependency):
 
 - :data:`MEASUREMENT_CRITERIA_DEFAULTS` — DQV numeric gates
   (``{metric_uri: (operator, threshold)}``).
-- :data:`ASSESSMENT_CRITERIA_DEFAULTS` — DQV annotation gates
-  (``{annotation_uri: True/False}``).
 
 Subpackages are explicit imports — there's no lazy magic at the
 ``dynamat.models`` level.  Consumers reach the writers through
@@ -53,12 +51,8 @@ Subpackages are explicit imports — there's no lazy magic at the
 runner / predictor through ``dynamat.models.calibration.pinn``.
 """
 
-from .calibration_defaults import (
-    ASSESSMENT_CRITERIA_DEFAULTS,
-    MEASUREMENT_CRITERIA_DEFAULTS,
-)
+from .calibration_defaults import MEASUREMENT_CRITERIA_DEFAULTS
 
 __all__ = [
     "MEASUREMENT_CRITERIA_DEFAULTS",
-    "ASSESSMENT_CRITERIA_DEFAULTS",
 ]

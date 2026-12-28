@@ -1,10 +1,10 @@
 # `metrics/` — SHPB Contextual-Validity Metrics
 
-Pure-Python computation layer that scores an SHPB test against the 41 `dqv:Metric` individuals declared in `ontology/class_individuals/metrics_individuals.ttl` (`evaluate_all` emits 40, `evaluate_elastic` 11), organised across 9 stages (0-7 score, 8 annotates), and emits the form-data dict consumed by `InstanceWriter` for DQV trust-card serialisation.
+Pure-Python computation layer that scores an SHPB test against the 41 `dqv:Metric` individuals declared in `ontology/class_individuals/metrics_individuals.ttl` (`evaluate_all` emits 40, `evaluate_elastic` 11), organised across 8 stages (0-7), and emits the form-data dict consumed by `InstanceWriter` for DQV trust-card serialisation.
 
 ## Role in the Platform
 
-Bridge `state.calculation_results_si` (calculator SI output) + `state.specimen_data` / `state.equipment_properties` / `state.alignment_form_data` (setup metadata) into a `MetricsResult` aggregate, then translate that into a flat `dyn:hasQualityMeasurement` / `dyn:hasQualityAnnotation` BNode-list form-data dict.
+Bridge `state.calculation_results_si` (calculator SI output) + `state.specimen_data` / `state.equipment_properties` / `state.alignment_form_data` (setup metadata) into a `MetricsResult` aggregate, then translate that into a flat `dqv:hasQualityMeasurement` BNode-list form-data dict.  The record keeps the metrics and the window they were computed in, and nothing that judges the test: whether a test is good enough belongs to its use, and a calibration selects its tests with numeric criteria.
 
 The package operates entirely on pre-extracted SI scalars + numpy arrays — **no RDF, no Qt**.  All ontology coupling lives in `bridge.py` at the boundaries.
 
@@ -14,12 +14,10 @@ None directly read or written by the orchestration layer.  At form-data assembly
 
 | URI                                | Shape                                     |
 |------------------------------------|-------------------------------------------|
-| `dyn:hasCriticalFailure`           | scalar `bool`                             |
 | `dyn:hasStagesCompleted`           | scalar `int` (0–8)                        |
 | `dyn:hasScienceWindowStart`        | scalar `int`                              |
 | `dyn:hasScienceWindowEnd`          | scalar `int`                              |
 | `dqv:hasQualityMeasurement`        | list of QualityMeasurement BNode patterns |
-| `dqv:hasQualityAnnotation`         | list of QualityAnnotation BNode patterns  |
 
 Each measurement BNode carries `dyn:Metric_<name>`, `qudt:numericValue`, optional `qudt:unit`, optional `qudt:standardUncertainty`, and `dqv:computedOn` pointing at the test individual.  Stage-4 measurements additionally carry a dynamic `window` annotation derived from `ScienceWindow.low_fraction` / `.high_fraction`.
 
@@ -27,7 +25,7 @@ Each measurement BNode carries `dyn:Metric_<name>`, `qudt:numericValue`, optiona
 
 ```python
 from dynamat.mechanical.shpb.metrics import (
-    evaluate_all,           # full pipeline, Stages 0-8 (specimen tests)
+    evaluate_all,           # full pipeline, Stages 0-7 (specimen tests)
     evaluate_elastic,       # reduced pipeline (bar-to-bar elastic)
     MetricsResult,          # per-test aggregate
     MetricValue,            # per-metric record
@@ -71,14 +69,13 @@ metrics_result = evaluate_metrics(state, ontology_manager)   # after pipeline.ca
 | 5     | `stage_5_conservation.py`    | E_bal, MCI, EAE, KEI                                                       |
 | 6     | `stage_6_sanity.py`          | SNR_trs, TailTruncation, ATR, CPI, WHR_SNR                                 |
 | 7     | `stage_7_posttest.py`        | VCI, BI, SVC                                                               |
-| 8     | `stage_8_annotations.py`     | (no MetricValues — emits fitness + diagnostic string lists)                |
 
-Stages 0/3/4/5/6 skip on critical-failure (SCD > 0 or PSC < 1.0).  Stages 2/7 always run when their inputs are present.  Stage 8 always runs.
+Stages 0/3/4/5/6 skip on critical-failure (SCD > 0 or PSC < 1.0).  Stages 2/7 always run when their inputs are present.  `MetricsResult.critical_failure` drives the banner on screen and is not written.  Until 2026-12-28 a Stage 8 turned metric limits into 31 fitness / diagnostic labels saved with the test; they are gone, and older records' labels are ignored.
 
 ## Notes
 
 - **SI invariant.**  Every array input to `evaluate_all` arrives in SI units: stress (Pa), strain (dimensionless), strain rate (1/s), time (s), force (N), velocity (m/s), temperature (K).  Scalar properties (lengths, densities, wave speeds, gauge distances, sampling intervals) are converted to SI at the bridge boundary via `OntologyManager.domain_queries.convert_property_to_si`, which logs a one-shot warning per property whose `dyn:hasUnit` annotation is missing.  See commit `05b0f70` for the architectural fix that made this invariant hold (previously a broken display→SI roundtrip in the bridge silently delivered display-unit arrays to the metrics, scaling ATR + ISC by a factor of 1e6).
-- **`Assessment` NamedTuple.**  Every `T.assess_*(value)` returns an `Assessment(label, tier)` NamedTuple — tuple-compatible with the legacy `assessment, tier = ...` unpacking style at all 9 stage call sites, but type-annotates the two-string contract.  Construction sites use `Assessment("HighTrust", "Pass")` for explicit intent.
+- **`Assessment` NamedTuple.**  Every `T.assess_*(value)` returns an `Assessment(label, tier)` NamedTuple — tuple-compatible with the legacy `assessment, tier = ...` unpacking style at every stage call site, but type-annotates the two-string contract.  Construction sites use `Assessment("HighTrust", "Pass")` for explicit intent.
 - **Science window.**  Stage 4 metrics + Stage 6's `WHR_SNR` all evaluate inside the 15 %–85 % pulse-duration window produced by `science_window.compute_science_window`.  The fractions are stored on the `ScienceWindow` instance so consumers can introspect without re-reading constants; `metrics_result_to_form_data` derives the per-measurement `window` label from those fractions rather than a hardcoded string.
 - **The response end (2026-12-10).**  `evaluate_all(response_end_idx=...)` (the bridge passes `pipeline.response_end(state)`, the operator's `dyn:hasResponseEndIndex`) cuts every aligned-frame array there before any stage reads it, and `pulse_end_idx` with it, so every metric judges the response the operator kept.  Two exceptions: `TailTruncation` reads the whole transmitted trace (it asks whether the segment cut the pulse), and the science window keeps its fractions of the whole pulse, its end capped at the response end (`compute_science_window(end_cap=...)`).  Raw signals (Stages 0-1) are never cut; `evaluate_elastic` has no response end.
 - **`bar_density` missing path.**  Bridge logs a warning + coerces to `0.0` when the bar material URI is missing or its `dyn:hasDensity` triple is absent.  Stage 2 (`IMR`) + Stage 5 (`MCI`, `KEI`, residual-KE) skip on `bar_density <= 0`, so the metric set degrades gracefully instead of contaminating non-C350 tests with a hardcoded maraging-steel default (the prior behaviour).

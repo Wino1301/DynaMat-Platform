@@ -40,7 +40,6 @@ def _identity(name="JCPINN_SS316_001", **over) -> RunIdentity:
         batch_uris=("dyn:BATCH_A",),
         excluded_test_uris=(),
         qm_criteria=(("ccc", "0.9"),),
-        qa_criteria=(),
         seed=1,
         snapshot_stage="final",
         # Conforming means fully conforming: a passed surface gate.
@@ -410,7 +409,6 @@ class TestMergedSelection:
         member = CalibrationState(
             calibration_config_form_data={"dyn:hasStressDropFraction": 0.9},
             quality_measurement_criteria={"dyn:CCCMetric": (">=", 0.9)},
-            quality_assessment_criteria={"dyn:Usable": True},
             batch_uris=["dyn:BATCH_A"], excluded_test_uris=["dyn:T3"],
         )
         seeds = [SimpleNamespace(seed=i, label=f"s{i}", snapshot_stage="final") for i in range(3)]
@@ -472,7 +470,6 @@ class TestMergedSelection:
         assert merge(_trio())["calibration_config"] == {
             "dyn:hasStressDropFraction": 0.9,
             "quality_measurement_criteria": {"dyn:CCCMetric": (">=", 0.9)},
-            "quality_assessment_criteria": {"dyn:Usable": True},
             "batch_uris": ["dyn:BATCH_A"], "excluded_test_uris": ["dyn:T3"],
         }
 

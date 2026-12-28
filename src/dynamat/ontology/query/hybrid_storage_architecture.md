@@ -647,7 +647,7 @@ Every measurement is now a `qudt:QuantityValue` blank node carrying `qudt:numeri
 - Write path: `dynamat.gui.parsers.rdf_core.create_quantity_value`
 
 ### DQV Quality Gating (ScienceTrustCard)
-Each test instance may carry a `dyn:ScienceTrustCard` with `dqv:hasQualityMeasurement` (numeric metrics) and `dqv:hasQualityAnnotation` (pass/fail tags via `oa:hasBody`).  `CalibrationExperimentLoader._apply_quality_gate` filters tests against operator-based criteria (`>=`, `<=`, `>`, `<`, `==`).
+Each test instance may carry a `dyn:ScienceTrustCard` with `dqv:hasQualityMeasurement` (numeric metrics; it holds no verdict on the test).  `CalibrationExperimentLoader._apply_quality_gate` filters tests against operator-based criteria (`>=`, `<=`, `>`, `<`, `==`).
 - Implication for the SQLite index: promoting `is_valid` to a concrete DQV-backed column would require flattening whichever metric (e.g. `dyn:Metric_FBC_Plateau`) matters for the specific UI gate.
 - Current approach: gating happens on TTL parse (not in the index) because the criteria are caller-specified.
 

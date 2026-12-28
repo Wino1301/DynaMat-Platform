@@ -12,8 +12,8 @@
 # =============================================================================
 # DynaMat Platform — SHPB Contextual Validity Metric Individuals
 #
-# W3C DQV-compliant metric definitions, quality dimensions, and
-# fitness/diagnostic annotation body individuals.
+# W3C DQV-compliant metric definitions and quality dimensions, and the
+# deprecated quality labels that archived records still name.
 #
 # Counts (the single statement; code and docs that quote a metric or
 # stage count carry these numbers):
@@ -23,10 +23,9 @@
 #        Channel / component variants (FSR_inc/ref/trs, BQI_offset/drift,
 #        RPFI_noise/trend, DSI/DSI_trs, VCI/VCI_vel, WHR_CCC/WHR_SNR) are
 #        separate individuals and count separately.
-#   - 9  pipeline stages, 0-8: Stages 0-7 score metrics, Stage 8 emits
-#        the annotations below and no metric.
-#   - 11 Fitness annotation individuals (positive labels)
-#   - 20 Diagnostic annotation individuals (flags/warnings)
+#   - 8  pipeline stages, 0-7.
+#   - 31 deprecated label individuals (11 fitness, 20 diagnostic): written
+#        until 2026-12-28 by a Stage 8 that is gone.
 # =============================================================================
 
 
@@ -442,136 +441,169 @@ dyn:Metric_SVC a dqv:Metric ;
 
 #################################################################
 #    Fitness Annotation Individuals (Section 7.3 — positive labels)
-#    Used as oa:hasBody targets for dqv:QualityCertificate BNodes
+#    Deprecated 2026-12-28: test records written before then name them as
+#    oa:hasBody of a dqv:QualityCertificate; nothing writes or reads them.
 #################################################################
 
 dyn:ValidForPlasticFlow a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Valid for Plastic Flow"@en ;
     rdfs:comment "FBC_30-85 > 0.95, CCC > 0.93. Plastic flow data is trustworthy."@en .
 
 dyn:ValidForRateSensitivity a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Valid for Rate Sensitivity"@en ;
     rdfs:comment "SRCV < 0.10, RPFI_trend < 0.08, RPFI_noise < 0.08. Constant, well-characterized strain rate."@en .
 
 dyn:ValidForElasticModulus a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Valid for Elastic Modulus"@en ;
     rdfs:comment "EYR > 1.0, FBC > 0.90 at yield, ISC_max < 0.05. Elastic data is trustworthy."@en .
 
 dyn:ValidForYieldStress a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Valid for Yield Stress"@en ;
     rdfs:comment "EYR >= 0.8, FBC > 0.90 at yield. Yield stress measurement is valid."@en .
 
 dyn:ValidForFailureStrain a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Valid for Failure Strain"@en ;
     rdfs:comment "Tail Truncation PASS, SVC in [0.90, 1.10], KEI < 0.05. Complete strain history captured."@en .
 
 dyn:HighConfidenceForJC a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "High Confidence for JC"@en ;
     rdfs:comment "Composite: ValidForPlasticFlow AND ValidForRateSensitivity AND GDI in [0.5, 1.5] AND SVC in [0.90, 1.10] AND SPC in [0.90, 1.10] AND BI < 1.05."@en .
 
 dyn:ConsistentConservation a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Consistent Conservation"@en ;
     rdfs:comment "E_bal in [0.9, 1.1] AND MCI in [0.95, 1.05]. Both energy and momentum balance."@en .
 
 dyn:InternallyConsistent a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Internally Consistent"@en ;
     rdfs:comment "SPC in [0.95, 1.05]. Two independent work calculations agree."@en .
 
 dyn:ValidForEnergyAnalysis a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Valid for Energy Analysis"@en ;
     rdfs:comment "ECC >= 0.90, CPI = 1.0. Energy-derived series (SED, total energy, SEA) are trustworthy."@en .
 
 dyn:ValidForHardeningAnalysis a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Valid for Hardening Analysis"@en ;
     rdfs:comment "WHR_CCC >= 0.70, WHR_SNR >= 5 dB. Work hardening rate is reliable for Kocks-Mecking and constitutive model calibration."@en .
 
 dyn:HighConfidenceForJC_Enhanced a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "High Confidence for JC — Enhanced"@en ;
     rdfs:comment "HighConfidenceForJC AND ValidForHardeningAnalysis AND ValidForEnergyAnalysis. Full derived-series quality validation on top of base JC confidence."@en .
 
 
 #################################################################
 #    Diagnostic Annotation Individuals (Section 7.3 — flags/warnings)
-#    Used as oa:hasBody targets for dqv:QualityCertificate BNodes
+#    Deprecated 2026-12-28: test records written before then name them as
+#    oa:hasBody of a dqv:QualityCertificate; nothing writes or reads them.
 #################################################################
 
 dyn:SignalClipped a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Signal Clipped"@en ;
     rdfs:comment "SCD > 0. ADC saturation detected — unrecoverable signal loss."@en .
 
 dyn:PulseOverlap a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Pulse Overlap"@en ;
     rdfs:comment "PSC < 1.0. Incident and reflected pulses overlap at the strain gauge."@en .
 
 dyn:LowSNR_ExpectedFromImpedance a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Low SNR Expected From Impedance"@en ;
     rdfs:comment "IMR < 0.1 AND SNR_trs < 20 dB. Low transmitted SNR is expected from impedance mismatch."@en .
 
 dyn:DispersionUncorrected a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Dispersion Uncorrected"@en ;
     rdfs:comment "DSI > 0.10. Oscillations may be dispersion artifacts requiring Pochhammer-Chree correction."@en .
 
 dyn:SecondaryReflectionRisk a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Secondary Reflection Risk"@en ;
     rdfs:comment "SRI < 1.5. Signal tail may be contaminated by bar secondary reflections."@en .
 
 dyn:InertiaRisk a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Inertia Risk"@en ;
     rdfs:comment "GDI > 1.5. Specimen too thick — axial inertia may overestimate stress."@en .
 
 dyn:FrictionRisk a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Friction Risk"@en ;
     rdfs:comment "GDI < 0.5. Specimen too thin — interface friction may cause apparent hardening."@en .
 
 dyn:InertiaContaminated a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Inertia Contaminated"@en ;
     rdfs:comment "ISC_max > 0.05 in science window. Measured stress includes significant inertia contribution."@en .
 
 dyn:BarrelingDetected a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Barreling Detected"@en ;
     rdfs:comment "BI > 1.05. Non-uniform deformation from friction — stress is an average, not uniaxial."@en .
 
 dyn:IncompleteDeformation a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Incomplete Deformation"@en ;
     rdfs:comment "KEI > 0.10. Specimen still in motion at pulse end — strain integration incomplete."@en .
 
 dyn:EnergyDriftDetected a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Energy Drift Detected"@en ;
     rdfs:comment "E_bal in [0.9, 1.1] AND MCI not in [0.95, 1.05]. Energy conserved but momentum imbalance indicates asymmetric drift."@en .
 
 dyn:InelasticOnsetDetected a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Inelastic Onset Detected"@en ;
     rdfs:comment "EPR absorption rate deviation exceeds 2-sigma threshold. Elastic-to-plastic transition detected."@en .
 
 dyn:SignificantThermalSoftening a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Significant Thermal Softening"@en ;
     rdfs:comment "ATR > 50 K. Adiabatic heating affects constitutive response — thermal term required."@en .
 
 dyn:VelocityMismatch a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Velocity Mismatch"@en ;
     rdfs:comment "VCI_vel outside [0.90, 1.10]. Incident particle velocity inconsistent with gate-measured striker velocity — check gauge calibration or alignment."@en .
 
 dyn:ContactLoss a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Contact Loss"@en ;
     rdfs:comment "CPI < 0.95. Specimen separated from transmission bar — transmitted pulse and all stress calculations are unreliable."@en .
 
 dyn:NoisyHardeningRate a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Noisy Hardening Rate"@en ;
     rdfs:comment "WHR_SNR < 5 dB. Work hardening rate derivative amplifies noise invisible in stress-strain. Constitutive fitting from raw theta is unreliable."@en .
 
 dyn:EnergyMethodDisagreement a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Energy Method Disagreement"@en ;
     rdfs:comment "ECC < 0.90. 1-wave and 3-wave strain energy density diverge — energy-derived series (SED, total energy, SEA) are unreliable."@en .
 
 dyn:PowerDensityDisagreement a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Power Density Disagreement"@en ;
     rdfs:comment "PDC < 0.80. 1-wave and 3-wave power density diverge — power_density series is unreliable for adiabatic shear analysis."@en .
 
 dyn:HardeningRateDisagreement a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Hardening Rate Disagreement"@en ;
     rdfs:comment "WHR_CCC < 0.70. 1-wave and 3-wave work hardening rates diverge — theta is unreliable for constitutive model calibration."@en .
 
 dyn:VelocityStrainRateInconsistency a skos:Concept ;
+    owl:deprecated true ;
     skos:prefLabel "Velocity-Strain Rate Inconsistency"@en ;
     rdfs:comment "VDC >= 0.25. Deformation velocity (all 3 pulses) disagrees with strain_rate_1w x L0 (reflected only) — cross-check fails between velocity and strain-rate domains."@en .
 

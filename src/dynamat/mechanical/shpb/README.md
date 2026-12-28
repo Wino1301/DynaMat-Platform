@@ -63,7 +63,7 @@ None at the package facade level.  Each subpackage declares its own URI inventor
 
 - **`core/`** — none directly; all calculator inputs/outputs are plain numpy arrays + Python floats.  Detection / alignment / segmentation parameter URIs and `dyn:SeriesType` mappings are owned by the wizard pages and `io.series_config` respectively.
 - **`io/`** — reads specimen / equipment / material / gauge individuals via `SHPBDomainQueries`; writes `dyn:DataSeries` + `dyn:AnalysisFile` instances with full provenance triples (`dyn:derivedFrom`, `qudt:relativeStandardUncertainty`).
-- **`metrics/`** — materialises `dyn:Metric_*` measurement BNodes, `dyn:hasScienceWindow*` scalars, and `dqv:hasQualityMeasurement` / `dqv:hasQualityAnnotation` BNode lists through `metrics.bridge` at form-data assembly time.
+- **`metrics/`** — materialises `dyn:Metric_*` measurement BNodes, `dyn:hasScienceWindow*` scalars, and the `dqv:hasQualityMeasurement` BNode list through `metrics.bridge` at form-data assembly time.
 - **`planning/`** — reads the launch conditions of every `dyn:SHPBCompression` and the bars', strikers' and materials' catalog values; writes nothing.
 
 ## Public API

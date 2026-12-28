@@ -4,10 +4,10 @@ Role
 ----
 Owns the multi-stage ordering of the metrics pipeline: which evaluator
 runs in which stage, the early-abort decision on Stage 0 critical
-failure, the science-window computation between Stages 3 and 4, and
-the final Stage 8 annotation pass.  Imports every stage's evaluators
-+ the threshold module + the science-window builder + the dataclasses,
-and assembles the per-test :class:`MetricsResult`.
+failure, and the science-window computation between Stages 3 and 4.
+Imports every stage's evaluators + the threshold module + the
+science-window builder + the dataclasses, and assembles the per-test
+:class:`MetricsResult`.
 
 Extracted from ``metrics/__init__.py`` in commit ``87a7753`` so the
 package init can be a thin public-API re-export façade per the
@@ -26,17 +26,17 @@ Related Modules
   builds the kwargs dict consumed by :func:`evaluate_all`.
 - :mod:`metrics.science_window` — produces the
   :class:`ScienceWindow` slicer between Stages 3 and 4.
-- :mod:`metrics.stage_0_critical` … :mod:`metrics.stage_8_annotations`
-  — the nine per-stage evaluator modules orchestrated here.
+- :mod:`metrics.stage_0_critical` … :mod:`metrics.stage_7_posttest`
+  — the eight per-stage evaluator modules orchestrated here.
 - :mod:`metrics.dataclasses` — :class:`MetricValue` /
   :class:`MetricsResult` carriers.
 
 Public API
 ----------
-- :func:`evaluate_all` — full pipeline, Stages 0-8 (specimen tests);
+- :func:`evaluate_all` — full pipeline, Stages 0-7 (specimen tests);
   emits 40 of the 41 ``dqv:Metric`` individuals (all but ``TC``).
 - :func:`evaluate_elastic` — reduced pipeline (elastic bar-to-bar
-  tests): Stages 0, 1, 2 (partial), 6 (partial), 8; emits 11 metrics.
+  tests): Stages 0, 1, 2 (partial), 6 (partial); emits 11 metrics.
   Counts are stated once, in
   ``ontology/class_individuals/metrics_individuals.ttl``.
 
@@ -55,11 +55,17 @@ when that comes first (``compute_science_window(end_cap=...)``).  The raw
 signals of Stages 0-1 are the recording, never cut.
 
 ``MetricsResult.evaluation_stages_completed`` reaches 8 unconditionally
-because Stage 7 (always-runnable) sets it inside an unconditional
-block.  On the critical-failure path Stages 1 / 3 / 4 / 5 / 6 are
+(the eight stages 0-7) because Stage 7 (always-runnable) sets it
+inside an unconditional block.  On the critical-failure path Stages 1 / 3 / 4 / 5 / 6 are
 skipped but the counter still ends at 8.  Treat the field as
-"highest stage attempted" rather than "all stages produced data" —
+"stages attempted" rather than "all stages produced data" —
 the trust card UI keys on ``critical_failure`` instead.
+
+**No verdict on the test** (2026-12-28).  The evaluation ends with the
+metrics: until then a Stage 8 turned metric limits into fitness and
+diagnostic labels.  Whether a test is good enough belongs to its use; a
+calibration selects tests with numeric criteria
+(``CalibrationExperimentLoader.load(quality_measurement_criteria=...)``).
 """
 
 import logging
@@ -100,7 +106,6 @@ from .stage_7_posttest import (
     calculate_volume_conservation, calculate_barreling_index,
     calculate_strain_verification,
 )
-from .stage_8_annotations import generate_annotations
 
 logger = logging.getLogger(__name__)
 
@@ -181,15 +186,14 @@ def evaluate_all(
     # The operator's end of the response (exclusive, aligned frame)
     response_end_idx: int | None = None,
 ) -> MetricsResult:
-    """Evaluate the full SHPB contextual-validity pipeline, Stages 0-8.
+    """Evaluate the full SHPB contextual-validity pipeline, Stages 0-7.
 
     Stages run in order with early-skip behaviour on Stage 0 critical
     failure: when SCD > 0 (any clipped channel) or PSC < 1.0 (pulse
     overlap), ``critical_failure`` is set and Stages 1 / 3 / 4 / 5 / 6
     are skipped.  Stages 2 (pre-conditions) and 7 (post-test) always
-    run when their inputs are present; Stage 8 (annotations) always
-    runs.  Stage 4's metrics evaluate inside the science window
-    computed between Stages 3 and 4.
+    run when their inputs are present.  Stage 4's metrics evaluate
+    inside the science window computed between Stages 3 and 4.
 
     Parameters
     ----------
@@ -268,9 +272,8 @@ def evaluate_all(
     -------
     MetricsResult
         Aggregate covering 40 named metrics (every individual but
-        ``TC``) + fitness / diagnostic
-        annotations + the science-window descriptor (when no critical
-        failure) + the highest-stage-attempted counter.
+        ``TC``) + the science-window descriptor (when no critical
+        failure) + the stages-attempted counter.
     """
     metrics: dict[str, MetricValue] = {}
     stages_completed = 0
@@ -519,16 +522,8 @@ def evaluate_all(
         ))
     stages_completed = 8
 
-    # =========================================================================
-    # Stage 8 — Annotation Generation
-    # =========================================================================
-    logger.debug("Stage 8: Generating annotations")
-    fitness_annotations, diagnostic_annotations = generate_annotations(metrics)
-
     return MetricsResult(
         metrics=metrics,
-        fitness_annotations=fitness_annotations,
-        diagnostic_annotations=diagnostic_annotations,
         critical_failure=critical_failure,
         science_window=science_window,
         evaluation_stages_completed=stages_completed,
@@ -567,7 +562,6 @@ def evaluate_elastic(
       and transmission coefficient (TC).
     * **Stage 6 (partial)** — transmitted SNR (SNR_trs).  Skipped on
       critical failure.
-    * **Stage 8** — annotations (always runs).
 
     Parameters
     ----------
@@ -592,8 +586,7 @@ def evaluate_elastic(
     Returns
     -------
     MetricsResult
-        Aggregate carrying the elastic metric subset + Stage 8
-        annotations.  ``science_window`` is always ``None`` (the
+        Aggregate carrying the elastic metric subset.  ``science_window`` is always ``None`` (the
         elastic path skips Stage 4) and
         ``evaluation_stages_completed`` is fixed at 3.
     """
@@ -642,13 +635,8 @@ def evaluate_elastic(
             raw_signals, aligned_transmitted, pulse_start_idx, pulse_end_idx,
         ))
 
-    # Annotations
-    fitness_annotations, diagnostic_annotations = generate_annotations(metrics)
-
     return MetricsResult(
         metrics=metrics,
-        fitness_annotations=fitness_annotations,
-        diagnostic_annotations=diagnostic_annotations,
         critical_failure=critical_failure,
         science_window=None,
         evaluation_stages_completed=3,  # Stages 0, 1, 2 (partial), 6 (partial)
