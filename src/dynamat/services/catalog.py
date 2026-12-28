@@ -32,7 +32,10 @@ an agent or a CLI can curate the catalog without hand-writing TTL:
    per material and model, the file routed by the export-control flag
    (an edit that flips it moves the entry between the open and the
    restricted file).
-5. **Gate and write**: the candidate graph through
+5. **Gate and write**: a bounds card (``dyn:JCParameterBounds`` /
+   ``dyn:ZAParameterBounds``) is stamped with the checksum of its values
+   (:func:`~dynamat.ontology.card_digest.stamp_card_digest`, as every
+   other card writer does), then the candidate graph goes through
    :meth:`~dynamat.gui.parsers.IndividualWriter.validate_individual_graph`
    (the ``InputContract`` save gate: SHACL, storage units, form rules),
    then :class:`~dynamat.gui.parsers.IndividualWriter` appends, updates in
@@ -52,6 +55,9 @@ Ontology Terms
   ``"Consensus"`` value, which names the tests behind it (kept)
 - ``dyn:isExportControlled`` -- routes the entry to the restricted tree
 - ``dyn:hasTargetMaterial`` -- one bounds card per material and model
+- ``dyn:hasChecksum`` / ``dyn:hasChecksumAlgorithm`` /
+  ``dyn:SHA256_ValueDigest`` -- the checksum of a bounds card's values,
+  stamped by the service (not a form field)
 - ``dyn:hasModel`` -- a batch's FEA models, written by the Model Designer
   (read-only here, kept on update)
 - ``dyn:hasCreatedBy`` / ``dyn:hasModifiedBy`` / ``dyn:hasAppVersion`` --
@@ -65,6 +71,8 @@ Related Modules
   (shared with the editor)
 - :mod:`dynamat.services._form_values` -- normalisation and derivation
 - :mod:`dynamat.ontology.provenance` -- the record stamps
+- :mod:`dynamat.ontology.card_digest` -- the checksum of a bounds card's
+  values
 - :mod:`dynamat.gui.parsers.individual_writer` -- the writer and its gate
 - :mod:`dynamat.services.catalog_cli` -- ``dynamat catalog``
 
@@ -93,6 +101,15 @@ editor's complete state: a field left out is cleared.  Start from
 not the editor's (non-form predicates, a batch's ``dyn:hasModel``, a
 ``"Consensus"`` value) are kept.
 
+**A bounds card's checksum.**  Every save of a bounds card, create or
+update, open or restricted tree, stamps ``dyn:hasChecksum`` with the
+checksum of the values it is saved with (its corridors and reference
+strain rate; :mod:`dynamat.ontology.card_digest`), in place of the stored
+one, so a run that recorded the card's checksum can tell whether the card
+changed since.  An update that leaves the values as they were gives the
+same checksum.  It is not a form field: it is neither exported nor taken
+as input.
+
 **Not the editor's.**  Delete stays in the editor; the service never
 pushes to the hub (the editor pushes after its save; the next sync
 publishes a CLI save) and never reloads the ontology (the caller does,
@@ -114,6 +131,7 @@ from rdflib.namespace import DCTERMS, RDF, RDFS
 
 from dynamat.config import config
 from dynamat.ontology import catalog
+from dynamat.ontology.card_digest import stamp_card_digest
 from dynamat.ontology.provenance import STAMP_PREDICATES, read_creation_stamps
 from dynamat.ontology.query.quantity_helpers import BOUNDS_PATTERN
 from dynamat.ontology.rules.rule_evaluator import record_values
@@ -139,6 +157,8 @@ _RDF_TYPE_KEYS = ("rdf:type", str(RDF.type))
 _LABEL_KEYS = ("rdfs:label", str(RDFS.label))
 _COMMENT_KEYS = ("rdfs:comment", str(RDFS.comment))
 _URI_KEYS = ("uri",)
+# A bounds card's value checksum: the service's, stamped anew on every save.
+_CHECKSUM_PREDICATES = (_DYN + "hasChecksum", _DYN + "hasChecksumAlgorithm")
 #: Language tag of a label / comment given as a plain string (the
 #: editor's language combo opens on English).
 DEFAULT_LANGUAGE = "en"
@@ -629,7 +649,8 @@ class _CatalogSave:
         read-only links other tools write (a batch's ``dyn:hasModel``), a
         ``"Consensus"`` measurement, and, for a bootstrap save without a
         user, the stamps.  Governed: the form fields, the label and
-        comment, ``rdf:type`` and the stamps.  Removes the kept fields
+        comment, ``rdf:type``, the stamps and a bounds card's checksum
+        (:meth:`_value_stamp` writes it anew).  Removes the kept fields
         from *final*; a supplied value that would change one is an error.
         """
         if stored_graph is None:
@@ -643,7 +664,9 @@ class _CatalogSave:
         governed = set(fields) | {str(RDFS.label), str(RDFS.comment), str(RDF.type)}
         if user:
             governed |= set(STAMP_PREDICATES)
-        keep_props = {prop for prop, every in consensus.items() if every}
+        if self._bounds_card:
+            governed |= set(_CHECKSUM_PREDICATES)
+        keep_props ={prop for prop, every in consensus.items() if every}
         for prop in self._linked_fields():
             if prop in supplied and not _same_links(supplied[prop], stored.get(prop)):
                 self.errors.append(
@@ -689,6 +712,8 @@ class _CatalogSave:
         graph = writer.build_individual_graph(self.rdf_type, self.uri, data)
         for triple in extra:
             graph.add(triple)
+        if self._bounds_card:
+            extra += self._value_stamp(graph)
         gate = writer.validate_individual_graph(graph)
         common = dict(values=data, derived=derived, graph=graph, gate=gate,
                       ttl_path=path, moved_from=moved_from)
@@ -709,6 +734,25 @@ class _CatalogSave:
             self.errors.append(f"Write failed: {exc}")
             return self._result(**common)
         return self._result(written=True, **common)
+
+    @property
+    def _bounds_card(self) -> bool:
+        """Whether the entry is a bounds card, whose values the save checksums."""
+        return catalog.class_local_name(self.form_class or "") in catalog.BOUNDS_CARD_SUFFIXES
+
+    def _value_stamp(self, graph: Graph) -> list[tuple]:
+        """
+        Stamp the checksum of the card's values on *graph*; return its triples.
+
+        *graph* holds the card as it is saved (an update's stored stamp is
+        governed, so not in it).  The triples go to the writer with the
+        other extra triples, which is how they reach the file.  A card
+        without a value gets none (as every card writer).
+        """
+        node = URIRef(self.uri)
+        stamp_card_digest(graph, node)
+        return [(node, URIRef(prop), obj) for prop in _CHECKSUM_PREDICATES
+                for obj in graph.objects(node, URIRef(prop))]
 
     # -- helpers ---------------------------------------------------------
 

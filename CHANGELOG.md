@@ -40,6 +40,7 @@ Preparation of the first public release.
 - A mesh k-file written on Windows had CRLF line ends and the locale encoding, so the same mesh had different bytes, and a different checksum, on Windows and on Linux. The k-file exporters (`KFileExporter`, `AleKFileExporter`) now write UTF-8 with LF line ends on every machine.
 - A Qt that did not load stopped every command, `--check-ontology` and `--set-data-dir` included, because the command line imported the GUI at startup. Only the window launch imports Qt now; it says what failed and exits 1, and `--info` reports PyQt6 as not loadable.
 - Re-saving a stored calibration run wrote the assessment CSV's quality values over the card's and dropped the card's applicability ranges and MAT_224 table links. A re-save, a reopened run and each ensemble member now state what the card states, and every card writer takes its quality values from one shared table.
+- A bounds card saved from the catalog (the catalog editor or `dynamat catalog`) now carries the checksum of its values, as every other card does; each save stamps it anew from the values saved, so an unchanged card keeps its checksum.
 
 ### Removed
 

@@ -10,7 +10,8 @@ differently: a Material with provenanced measurements (subclass combo,
 citation, contributor / created stamps), a Bar (the cross-section rule,
 the stock-derived URI), a JC bounds card (corridors), a flat vocabulary
 class (label and comment only) and a User; and for an update (load,
-edit, save).
+edit, save), also of a bounds card, whose value checksum (not a form
+field) a re-save keeps and an edit restamps.
 
 Workflow steps (per case):
   1. Build the class's form in the editor, fill it (``set_form_data``,
@@ -278,6 +279,72 @@ def test_update_a_loaded_entry(editor, qtbot, om, pushed):
               "rdfs:label": "GUI gauge", "uri": uri}
     result = save_individual("dyn:StrainGauge", edited, USER, mode="update", dry_run=False,
                              ontology_manager=om)
+    assert result.written, (result.errors, result.gate_violations)
+    _assert_isomorphic(gui, _entry(path, uri))
+    om.reload_ontology()
+
+
+def test_update_a_loaded_bounds_card_restamps_its_values(editor, qtbot, om, pushed):
+    """A re-save keeps the card's one checksum; an edit restamps it from the new values.
+
+    The checksum is not a form field: the load hands it to the form, which
+    has no widget for it, and the save stamps it from the values saved.
+    """
+    from dynamat.ontology.card_digest import card_value_digest
+    from dynamat.ontology.payload_checksum import VALUE_DIGEST, read_checksums
+
+    material = save_individual("dyn:Material", {
+        "rdf:type": "dyn:SteelAlloy", "rdfs:label": "GUI stamped",
+        "hasMaterialName": "GUI stamped", "hasMaterialCode": "GUISTAMP"},
+        USER, dry_run=False, ontology_manager=om)
+    assert material.written, (material.errors, material.gate_violations)
+    om.reload_ontology()
+    fields = {
+        DYN + "hasTargetMaterial": DYN + "GUISTAMP",
+        DYN + "hasReferenceStrainRate": _qv(1000.0, "PER-SEC"),
+        DYN + "hasJCYieldStrength": _bounds(150.0, 400.0, "MegaPA"),
+        DYN + "hasHardeningConstant": _bounds(100.0, 900.0, "MegaPA"),
+        DYN + "hasJCHardeningExponent": _bounds(0.05, 0.6),
+        DYN + "hasStrainRateCoefficient": _bounds(0.001, 0.2),
+        DYN + "hasThermalSofteningCoefficient": _bounds(0.8, 1.4),
+    }
+    created = save_individual("dyn:JCParameterBounds", {**fields, "rdfs:label": "GUI stamped JC"},
+                              USER, dry_run=False, ontology_manager=om)
+    assert created.written, (created.errors, created.gate_violations)
+    om.reload_ontology()
+    uri, path, node = created.individual_uri, created.ttl_path, URIRef(created.individual_uri)
+    original = path.read_bytes()
+    first = read_checksums(_entry(path, uri), node, VALUE_DIGEST)
+    assert len(first) == 1
+
+    editor.current_class_uri = "dyn:JCParameterBounds"
+    editor._generate_form_for_class("dyn:JCParameterBounds")
+    loaded = editor.individual_writer.read_individual_data(uri)
+    assert DYN + "hasChecksum" in loaded
+    assert DYN + "hasChecksum" not in editor.current_form_widget.form_fields
+    editor.form_builder.set_form_data(
+        editor.current_form_widget,
+        {k: v for k, v in loaded.items() if k.startswith(DYN) and "Created" not in k
+         and "Modified" not in k and "AppVersion" not in k})
+    editor._populate_rdf_metadata(uri)
+    editor.current_individual_uri, editor.is_edit_mode = uri, True
+    qtbot.wait(50)
+    editor.save_individual()                                  # nothing edited
+    assert read_checksums(_entry(path, uri), node, VALUE_DIGEST) == first
+
+    edited = _bounds(100.0, 1200.0, "MegaPA")
+    editor.form_builder.set_form_data(editor.current_form_widget,
+                                      {DYN + "hasHardeningConstant": edited})
+    qtbot.wait(50)
+    editor.save_individual()
+    gui = _entry(path, uri)
+    assert read_checksums(gui, node, VALUE_DIGEST) == {card_value_digest(gui, node)} != first
+
+    path.write_bytes(original)
+    om.reload_ontology()
+    result = save_individual("dyn:JCParameterBounds", {
+        **fields, DYN + "hasHardeningConstant": edited, "rdfs:label": "GUI stamped JC",
+        "uri": uri}, USER, mode="update", dry_run=False, ontology_manager=om)
     assert result.written, (result.errors, result.gate_violations)
     _assert_isomorphic(gui, _entry(path, uri))
     om.reload_ontology()
