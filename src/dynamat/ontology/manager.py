@@ -164,10 +164,10 @@ class OntologyManager:
         Builds :class:`ClassMetadata` payloads for form construction.
     disk_reload_count : int
         Counter bumped by GUI writers after producing a user-data TTL;
-        :meth:`get_instance_index` re-scans a builder whose snapshot
-        lags it.  Not bumped by headless producers or sync pulls, so the
-        reverse-reference indices (:meth:`get_reference_index`) do not
-        rely on it.
+        :meth:`get_instance_index` re-indexes every file of a builder
+        whose snapshot lags it.  Not bumped by headless producers or
+        sync pulls, so no index relies on it to see a change: both
+        disk-backed indices re-stat their files on every read.
     reload_count : int
         Monotonically increasing sentinel bumped by every call to
         :meth:`reload_ontology`.  Downstream components that hold their
@@ -187,20 +187,22 @@ class OntologyManager:
         self.ontology_dir = Path(ontology_dir)
         self.reload_count: int = 0
 
-        # Counter bumped by every writer that produces a TTL under
+        # Counter bumped by the GUI writers that produce a TTL under
         # user_data/ — specimens, mechanical tests, lattice designs,
         # manufacturing / FEA model bundles.  Mirrors ``reload_count``
         # but tracks disk state, not ontology state, so the two can
-        # advance independently.  See :meth:`get_instance_index` for the
-        # consumer protocol and :meth:`bump_disk_reload_count` for the
-        # producer side.
+        # advance independently.  A bump forces a full re-index on the
+        # next read; new and changed files are found by stat without it.
+        # See :meth:`get_instance_index` for the consumer protocol and
+        # :meth:`bump_disk_reload_count` for the producer side.
         self.disk_reload_count: int = 0
 
         # Shared :class:`InstanceQueryBuilder` registry keyed by
         # ``(resolved_directory, class_uri, file_pattern, recursive)``.
         # Each entry pairs the builder with its snapshot of
-        # ``disk_reload_count`` taken at last scan; a mismatch on read
-        # triggers a re-scan in place (preserving builder identity).
+        # ``disk_reload_count`` taken at last scan.  Every read refreshes
+        # the builder in place by file stamp (preserving builder
+        # identity); a counter mismatch forces a full re-index.
         # Cleared by :meth:`reload_ontology` because builders capture
         # the namespace registry at construction.
         from .query.instance_query_builder import InstanceQueryBuilder
@@ -657,8 +659,11 @@ class OntologyManager:
         Increments :attr:`disk_reload_count`; cached
         :class:`InstanceQueryBuilder` snapshots in
         :attr:`_instance_indices` detect the mismatch on next read and
-        re-scan in place.  Call this from every writer whose output is
-        indexed by :meth:`get_instance_index` — currently
+        re-index every file in place.  Not needed for the index to see
+        a new or changed file (each read re-stats the files); it covers
+        a rewrite that kept the file's size and mtime.  Call this from
+        every writer whose output is indexed by
+        :meth:`get_instance_index` — currently
         :class:`InstanceWriter.write_instance` /
         ``write_multi_instance_file`` / ``update_instance``, the
         lattice :func:`write_model_bundle`, and
@@ -685,11 +690,15 @@ class OntologyManager:
         boilerplate.  Cache key is
         ``(resolved_directories, class_uri, file_pattern, recursive)``;
         first call for a key constructs the builder and scans, later
-        calls return the same builder.  When :attr:`disk_reload_count`
-        has advanced since the last scan (a writer bumped it), the
-        builder is re-scanned in place before return so the index
-        graph stays current without breaking widgets that hold the
-        builder reference.
+        calls return the same builder, refreshed in place first
+        (:meth:`InstanceQueryBuilder.refresh`): files that are new or
+        whose ``(st_mtime_ns, st_size)`` changed are re-indexed and
+        vanished ones dropped, whoever wrote them — a GUI writer, a
+        ``dynamat`` CLI in another process, a data-repo pull.  When
+        :attr:`disk_reload_count` has advanced since the last read (a
+        platform writer bumped it), every file is re-indexed, which
+        also catches a rewrite that kept size and mtime.  Widgets that
+        hold the builder reference keep a current index.
 
         Parameters
         ----------
@@ -726,6 +735,10 @@ class OntologyManager:
         In the common case the prefetch finished long before the user
         navigated here and the wait is zero.
 
+        **Every later call pays a stat pass** over the indexed files
+        (about 0.1 s for the ~290 specimen records on the real data
+        tree) plus a parse of each changed file.
+
         Safe to call from any thread; :attr:`_instance_lock` is held
         only for registry reads and writes, never across a scan.
         """
@@ -744,30 +757,26 @@ class OntologyManager:
 
         with self._instance_lock:
             entry = self._instance_indices.get(key)
-            if entry is not None and entry[1] == self.disk_reload_count:
-                return entry[0]
 
-        if entry is not None:
-            # Stale — re-scan in place, *outside* the lock: the scan is
-            # seconds of disk I/O and must not stall readers of other
-            # keys.  The builder's index_graph is not cleared before
-            # rescanning, mirroring the long-standing behaviour of
-            # pre-Layer-2 callers that called ``scan_and_index`` again
-            # on the same builder after a save.
-            builder = entry[0]
-            current = self.disk_reload_count
-            for d in directories:
-                if d.exists():
-                    builder.scan_and_index(
-                        d, class_uri, file_pattern, recursive=recursive,
-                    )
+        if entry is None:
+            return self._build_instance_index(
+                directories, key, class_uri, file_pattern, recursive,
+            )
+
+        # Refresh in place, *outside* the lock: a forced re-parse is
+        # seconds of disk I/O and must not stall readers of other keys.
+        # The counter is read before refreshing, so a bump during the
+        # refresh leaves the entry stale for the next read.
+        builder, snapshot = entry
+        current = self.disk_reload_count
+        builder.refresh(
+            directories, class_uri, file_pattern, recursive=recursive,
+            force=snapshot != current,
+        )
+        if snapshot != current:
             with self._instance_lock:
                 self._instance_indices[key] = (builder, current)
-            return builder
-
-        return self._build_instance_index(
-            directories, key, class_uri, file_pattern, recursive,
-        )
+        return builder
 
     def _instance_index_key(
         self,

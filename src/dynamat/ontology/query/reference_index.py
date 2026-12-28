@@ -49,9 +49,10 @@ Related Modules
 - :mod:`dynamat.ontology.manager` — :meth:`OntologyManager.get_reference_index`,
   the shared registry keyed by resolved root tuple.
 - :mod:`dynamat.ontology.query.instance_query_builder` — the other
-  disk-backed index; it is refreshed by the writer-driven
-  ``disk_reload_count`` instead, which this module deliberately does not
-  rely on (see :class:`ReferenceIndex` Notes).
+  disk-backed index, refreshed by the same stamp rule; it also takes
+  the writer-driven ``disk_reload_count`` as a signal to re-index
+  everything, which this module does not use (see
+  :class:`ReferenceIndex` Notes).
 """
 from __future__ import annotations
 
@@ -177,7 +178,8 @@ class ReferenceIndex:
     network shares) or when a tool restores the old mtime.
 
     **Why not ``disk_reload_count``.**  :class:`OntologyManager` exposes
-    a counter that GUI writers bump, and the instance index trusts it.
+    a counter that GUI writers bump; the instance index uses it only to
+    force a full re-index on top of its own stamp refresh.
     This index ignores it: the headless calibration producers never bump
     it and a sync pull has no writer to bump it, so using it even as an
     early-out that skips the stat pass would serve stale answers after
