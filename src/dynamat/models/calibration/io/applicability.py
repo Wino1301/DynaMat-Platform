@@ -7,12 +7,15 @@ calibration wizard, the in-place rewrites included) builds its
 writes it.  Each condition names the property that says what the range is of:
 strain and T* are both dimensionless, so the corridor node alone does not.
 
-Every consumer of a card reads the ranges back here (:func:`read_ranges`)
-and checks what it asks of the card against them: a history (a planned
-shot, a simulation's boundary signal) with :func:`check_history`, one value
-(a prediction grid's edge) with :func:`check_value`, and a dataset against
-the span a bounds card was derived over with :func:`check_span`.  A check
-only warns; nothing is refused.
+A stored card's ranges are read back here (:func:`read_ranges`, which
+fills ``CalibrationRunSummary.applicability``), and every consumer checks
+what it asks of a card with the rule below: a history (a planned shot, a
+recorded test, a simulation's boundary signal) with :func:`check_history`,
+one value (a prediction grid's edge, before the card is written: against
+the dataset's ranges, which it will state) with :func:`check_value`, and
+the tests a calibration trains on against the span its bounds card was
+derived over with :func:`check_span`.  A check only warns; nothing is
+refused.
 
 Ontology Terms
 --------------
@@ -24,6 +27,20 @@ Names, for the writer, and reads, for the consumers:
 - ``qkdv:DimensionlessRatio`` / ``qkdv:StrainRate`` and ``unit:UNITLESS`` /
   ``unit:PER-SEC``: each property's declared quantity kind and unit.
 - ``qudt:lowerBound`` / ``qudt:upperBound``: the corridor read back.
+
+Related Modules
+---------------
+The consumers:
+
+- :mod:`dynamat.mechanical.shpb.planning.shot` — ``history_warnings``, the
+  history check over the calibration loader's window (Shot Predictor:
+  plans and recorded tests).
+- :mod:`dynamat.mechanical.shpb.sim.applicability` — the FEA deck's
+  boundary signal, through the same history check.
+- :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.state.bounds_span`
+  — the bounds-card span before training.
+- ``strength_model_calibration.pages.forward_predictions_page`` — the
+  forward grid's end rates and T0.
 
 Public API
 ----------
