@@ -24,6 +24,12 @@ Validates that:
 - ``_next_run_sequence`` returns 1 when the material directory
   doesn't exist; otherwise returns ``max(existing seq) + 1``;
   ignores directories with foreign prefixes or dates.
+- a number a record still names (a simulation's card, a fork's parent
+  activity, a literal) is never handed out, by the allocator, the
+  destination resolver or the ensemble seed slots; it frees itself once
+  no record names it; the scan stays in a scratch tree's own roots;
+  ``records_holding_runs`` leaves out the runs' own files and the
+  selection, ``describe_holding_records`` counts past five.
 - ``resolve_calibration_destination`` builds
   ``<base>/<slug>/<prefix>_<YYYY-MM-DD>_<NNN>`` and the resulting
   path does NOT yet exist on disk.
@@ -235,6 +241,146 @@ class TestNextRunSequence:
         assert cw._next_run_sequence(
             ensemble_dir, "PINN", "SS316", ensemble=True,
         ) == 4
+
+
+# ============================================================================
+# Held run numbers: a number a record still names is never handed out
+# ============================================================================
+
+_SIM_TTL = (
+    "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+    "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+    "dyn:SIM_{n} prov:used dyn:{card} .\n"
+)
+
+
+class TestHeldRunNumbers:
+    """A record naming a run's card or activity holds the run's number."""
+
+    @pytest.fixture
+    def data(self, tmp_path):
+        """A scratch data tree: ``calibration/SS316/single_seed`` + siblings."""
+        single = tmp_path / "data" / "calibration" / "SS316" / "single_seed"
+        single.mkdir(parents=True)
+        return tmp_path / "data"
+
+    @staticmethod
+    def _record(path: Path, card: str, n: int = 1) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(_SIM_TTL.format(n=n, card=card), encoding="utf-8")
+        return path
+
+    def test_a_deleted_top_run_named_by_a_simulation_is_not_reused(self, data):
+        single = data / "calibration" / "SS316" / "single_seed"
+        (single / "JCPINN_SS316_001").mkdir()
+        (single / "JCPINN_SS316_002").mkdir()
+        self._record(data / "specimens" / "S1" / "S1_SimRun_1" / "sim.ttl",
+                     "JCPINN_SS316_003_CalibCard")
+        assert cw._next_run_sequence(single, "JCPINN", "SS316", ensemble=False) == 4
+
+    def test_a_fork_naming_the_activity_holds_it(self, data):
+        single = data / "calibration" / "SS316" / "single_seed"
+        fork = single / "JCPINN_SS316_002"
+        fork.mkdir()
+        (fork / "JCPINN_SS316_002_calibration_activity.ttl").write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+            "dyn:JCPINN_SS316_002_CalibActivity prov:wasInformedBy "
+            "<https://dynamat.utep.edu/ontology#JCPINN_SS316_007_CalibActivity> .\n",
+            encoding="utf-8",
+        )
+        assert cw._next_run_sequence(single, "JCPINN", "SS316", ensemble=False) == 8
+
+    def test_the_number_frees_itself_once_no_record_names_it(self, data):
+        single = data / "calibration" / "SS316" / "single_seed"
+        (single / "JCPINN_SS316_002").mkdir()
+        sim = self._record(data / "batches" / "B1" / "sim.ttl", "JCPINN_SS316_005_CalibCard")
+        assert cw._next_run_sequence(single, "JCPINN", "SS316", ensemble=False) == 6
+        sim.unlink()
+        assert cw._next_run_sequence(single, "JCPINN", "SS316", ensemble=False) == 3
+
+    def test_a_literal_mention_holds_too(self, data):
+        single = data / "calibration" / "SS316" / "single_seed"
+        (data / "individuals").mkdir()
+        (data / "individuals" / "notes.ttl").write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            'dyn:Note dyn:hasNote "started from JCPINN_SS316_004_CalibCard" .\n',
+            encoding="utf-8",
+        )
+        assert cw._next_run_sequence(single, "JCPINN", "SS316", ensemble=False) == 5
+
+    def test_other_counters_are_not_held(self, data):
+        single = data / "calibration" / "SS316" / "single_seed"
+        for n, card in enumerate(("JCPINN_A356_009_CalibCard", "ZAPINN_SS316_009_CalibCard",
+                                  "JCPINN_SS316_Ensemble_009_CalibCard",
+                                  "XJCPINN_SS316_009_CalibCard")):
+            self._record(data / "specimens" / f"sim{n}.ttl", card, n)
+        assert cw._next_run_sequence(single, "JCPINN", "SS316", ensemble=False) == 1
+        ensemble = data / "calibration" / "SS316" / "ensemble"
+        assert cw._next_run_sequence(ensemble, "JCPINN", "SS316", ensemble=True) == 10
+
+    def test_given_held_numbers_skip_the_scan(self, data, monkeypatch):
+        single = data / "calibration" / "SS316" / "single_seed"
+        monkeypatch.setattr(cw, "_records_naming_runs",
+                            lambda *a, **k: pytest.fail("scanned"))
+        assert cw._next_run_sequence(single, "JCPINN", "SS316", ensemble=False,
+                                     held={11}) == 12
+
+    def test_resolve_skips_a_held_number(self, data):
+        s = CalibrationState(material_name="SS316", method_uri=METHOD_PINN)
+        prefix = cw._run_prefix(s)
+        self._record(data / "specimens" / "S1" / "sim.ttl", f"{prefix}_SS316_003_CalibCard")
+        dest = cw.resolve_calibration_destination(s, base_dir=data / "calibration")
+        assert dest.name == f"{prefix}_SS316_004"
+        # An explicit number is taken as given; the Export page refuses it.
+        dest = cw.resolve_calibration_destination(s, base_dir=data / "calibration", sequence=3)
+        assert dest.name == f"{prefix}_SS316_003"
+
+    def test_held_roots_of_a_scratch_tree_stay_in_it(self, data):
+        roots = cw._held_roots(data / "calibration" / "SS316" / "single_seed")
+        assert set(roots) == {data / name for name in
+                              ("calibration", "specimens", "batches", "individuals")}
+
+    def test_a_folder_outside_the_layout_gives_no_roots(self, tmp_path):
+        # /tmp/run1's "calibration root" would be the drive root.
+        assert cw._held_roots(tmp_path / "loose") == ()
+        assert cw.records_holding_runs([Path("/tmp/run1")]) == {}
+
+    def test_held_roots_of_the_configured_tree_are_every_data_root(self, tmp_path, monkeypatch):
+        from dynamat.config import config
+        from dynamat.sync.reconcile import referrer_roots
+
+        for attr in ("SPECIMENS_DIR", "CALIBRATION_DIR", "BATCHES_DIR", "USER_INDIVIDUALS_DIR",
+                     "RESTRICTED_SPECIMENS_DIR", "RESTRICTED_CALIBRATION_DIR",
+                     "RESTRICTED_BATCHES_DIR", "RESTRICTED_INDIVIDUALS_DIR"):
+            monkeypatch.setattr(config, attr, tmp_path / attr.lower())
+        run_dir = tmp_path / "calibration_dir" / "SS316" / "single_seed"
+        assert cw._held_roots(run_dir) == referrer_roots()
+        assert tmp_path / "restricted_specimens_dir" in cw._held_roots(run_dir)
+
+
+class TestRecordsHoldingRuns:
+    def test_a_runs_own_files_do_not_hold_it(self, tmp_path):
+        run = tmp_path / "calibration" / "SS316" / "single_seed" / "JCPINN_SS316_003"
+        TestHeldRunNumbers._record(run / "card.ttl", "JCPINN_SS316_003_CalibCard")
+        assert cw.records_holding_runs([run]) == {}
+
+    def test_records_outside_the_selection_are_listed(self, tmp_path):
+        single = tmp_path / "calibration" / "SS316" / "single_seed"
+        doomed = [single / "JCPINN_SS316_003", single / "JCPINN_SS316_004"]
+        # 004 is a fork of 003: deleted together, that link does not count.
+        TestHeldRunNumbers._record(doomed[1] / "card.ttl", "JCPINN_SS316_003_CalibCard")
+        sim = TestHeldRunNumbers._record(tmp_path / "specimens" / "S" / "sim.ttl",
+                                         "JCPINN_SS316_004_CalibCard")
+        assert cw.records_holding_runs(doomed) == {"JCPINN_SS316_004": [sim]}
+
+    def test_described_with_a_count_past_five(self, tmp_path):
+        paths = [tmp_path / f"S{n}" / "sim.ttl" for n in range(7)]
+        line, = cw.describe_holding_records({"JCPINN_SS316_004": paths})
+        assert line.startswith("JCPINN_SS316_004 — 7 records: S0/sim.ttl, S1/sim.ttl")
+        assert line.endswith("S4/sim.ttl and 2 more")
+        one, = cw.describe_holding_records({"JCPINN_SS316_004": paths[:1]})
+        assert one == "JCPINN_SS316_004 — 1 record: S0/sim.ttl"
 
 
 # ============================================================================
@@ -1519,6 +1665,35 @@ class TestFinalizeEnsembleExport:
             assert (slot / f"{slot.name}_calibration_activity.ttl").exists()
             assert (slot / f"{slot.name}_parameter_card.ttl").exists()
             assert (slot / "logs" / "epoch_metrics.csv").exists()
+
+    def test_per_seed_slots_skip_held_numbers(self, tmp_path, monkeypatch):
+        """A seed never takes a number a simulation still names; one scan."""
+        temp = tmp_path / "temp"
+        temp.mkdir()
+        self._stage_ensemble_temp(temp, n_seeds=2)
+        state = self._make_state(temp, n_seeds=2)
+        material_root = tmp_path / "calibration" / "A356"
+        (material_root / "single_seed" / "JCPINN_A356_001").mkdir(parents=True)
+        sim = tmp_path / "specimens" / "S1" / "sim.ttl"
+        sim.parent.mkdir(parents=True)
+        sim.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+            "dyn:SIM_1 prov:used dyn:JCPINN_A356_002_CalibCard .\n",
+            encoding="utf-8",
+        )
+        ensemble_dest = material_root / "ensemble" / "PINN_A356_Ensemble_001"
+        ensemble_dest.mkdir(parents=True)
+        scans = []
+        real = cw._records_naming_runs
+        monkeypatch.setattr(cw, "_records_naming_runs",
+                            lambda *a, **k: scans.append(a) or real(*a, **k))
+
+        cw._finalize_ensemble_export(state, ensemble_dest)
+
+        names = sorted(p.name for p in (material_root / "single_seed").iterdir())
+        assert names == ["JCPINN_A356_001", "JCPINN_A356_003", "JCPINN_A356_004"]
+        assert len(scans) == 1
 
     def test_ensemble_root_files_copied_and_prefix_renamed(self, tmp_path):
         temp = tmp_path / "temp"

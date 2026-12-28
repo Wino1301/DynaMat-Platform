@@ -1741,3 +1741,58 @@ class TestRenumberAction:
         page._on_renumber_clicked()
         assert log.errors and log.errors[0][0] == "Renumber Failed"
         assert page.state.output_dir == tmp_path / "JCPINN_SS316_287"
+
+
+# ============================================================================
+# A held run number is refused before anything is written
+# ============================================================================
+
+def _held_tree(tmp_path: Path, names: list[str]) -> Path:
+    """A scratch data tree with a simulation naming each run in *names*."""
+    for n, name in enumerate(names):
+        sim = tmp_path / "specimens" / f"S{n}_SimRun_1" / "sim.ttl"
+        sim.parent.mkdir(parents=True)
+        sim.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+            f"dyn:SIM_{n} prov:used dyn:{name}_CalibCard .\n",
+            encoding="utf-8",
+        )
+    single = tmp_path / "calibration" / "SS316" / "single_seed"
+    single.mkdir(parents=True, exist_ok=True)
+    return single
+
+
+class TestHeldRunNumber:
+    """A number a record still names is not exported into (2026-12-28)."""
+
+    def test_a_held_number_is_refused_with_its_records(self, page, tmp_path, monkeypatch):
+        single = _held_tree(tmp_path, ["JCPINN_SS316_003"])
+        shown = []
+        monkeypatch.setattr(page, "show_warning", lambda t, m, **k: shown.append((t, m)))
+        assert page._refuse_held_number(single / "JCPINN_SS316_003") is True
+        (title, text), = shown
+        assert title == "Run Number Held"
+        assert "JCPINN_SS316_003 — 1 record: S0_SimRun_1/sim.ttl" in text
+
+    def test_a_free_number_passes(self, page, tmp_path, monkeypatch):
+        single = _held_tree(tmp_path, ["JCPINN_SS316_003"])
+        monkeypatch.setattr(page, "show_warning", lambda *a, **k: pytest.fail("warned"))
+        assert page._refuse_held_number(single / "JCPINN_SS316_004") is False
+
+    def test_the_export_stops_before_writing(self, page, tmp_path, monkeypatch):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
+            calibration_writer as cw,
+        )
+
+        single = _held_tree(tmp_path, ["JCPINN_SS316_003"])
+        shown = []
+        monkeypatch.setattr(page.state, "has_training_result", lambda: True)
+        monkeypatch.setattr(page, "_resolve_destination", lambda: single / "JCPINN_SS316_003")
+        monkeypatch.setattr(page, "show_warning", lambda t, m, **k: shown.append(t))
+        monkeypatch.setattr(page, "confirm_action", lambda *a: pytest.fail("asked"))
+        monkeypatch.setattr(cw, "prepare_calibration_artefacts",
+                            lambda *a, **k: pytest.fail("wrote"))
+        page._pending_in_place = False
+        page._on_export()
+        assert shown == ["Run Number Held"]

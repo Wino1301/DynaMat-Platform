@@ -1024,6 +1024,33 @@ class CalibrationLauncherPage(BaseWizardPage):
                 blocked.append((summary.run_name, sorted(holders)))
         return blocked
 
+    @staticmethod
+    def _held_numbers_note(runs: list[CalibrationRunSummary]) -> str:
+        """Dialog paragraph naming the records outside *runs* that name them.
+
+        A fork's parent link, a simulation's card or an ensemble's member
+        outlives the run it names.  The delete goes ahead (an ensemble
+        member is blocked earlier, by :meth:`_prov_blocked_runs`); the
+        user is told which records will point at a run that is gone, and
+        that the run's number stays held, so no new run takes over those
+        links, until no record names it.  Empty when nothing outside the
+        selection names these runs.
+        """
+        from ..state.calibration_writer import (
+            describe_holding_records, records_holding_runs,
+        )
+
+        holders = records_holding_runs([Path(s.run_dir) for s in runs])
+        if not holders:
+            return ""
+        return (
+            "Records outside this selection still name these runs:\n"
+            + "\n".join(f"  • {line}" for line in describe_holding_records(holders))
+            + "\n\nThey will point at a run that no longer exists, and each "
+              "run's number stays held (no new run gets it) until no record "
+              "names it.\n\n"
+        )
+
     def _confirm_delete(self, runs: list[CalibrationRunSummary]) -> bool:
         """Confirm-gate the delete; a multi-row selection is asked twice.
 
@@ -1045,12 +1072,14 @@ class CalibrationLauncherPage(BaseWizardPage):
             ``True`` only when every dialog was accepted.
         """
         n_doomed = len(runs)
+        held = self._held_numbers_note(runs)
         if n_doomed == 1:
             summary = runs[0]
             reply = QMessageBox.question(
                 self, "Confirm Delete Run",
                 f"Permanently delete calibration run {summary.run_name}?\n\n"
                 f"Folder: {Path(summary.run_dir)}\n\n"
+                f"{held}"
                 "Every TTL, checkpoint, and log in this run is removed. "
                 "This cannot be undone.",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -1062,6 +1091,7 @@ class CalibrationLauncherPage(BaseWizardPage):
             self, "Confirm Delete Runs",
             f"Permanently delete {n_doomed} calibration runs?\n\n"
             f"{_format_run_list(runs)}\n\n"
+            f"{held}"
             "Every TTL, checkpoint, and log in each run is removed. "
             "This cannot be undone.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,

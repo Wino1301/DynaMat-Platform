@@ -1849,6 +1849,37 @@ class ExportPage(BaseWizardPage):
             sequence=sequence,
         )
 
+    def _refuse_held_number(self, destination: Path) -> bool:
+        """Refuse a run number that records outside its folder still name.
+
+        The auto slot is never held (the allocator skips held numbers);
+        a number typed into the Run # control can be: a gap left by a
+        deleted run whose card a fork or a simulation still names, or
+        another run's folder.  Exporting there would hand the new run
+        every link that named the old one.
+
+        Returns
+        -------
+        bool
+            ``True`` when the export was refused (a warning was shown).
+        """
+        from ..state.calibration_writer import (
+            describe_holding_records, records_holding_runs,
+        )
+
+        holders = records_holding_runs([destination])
+        if not holders:
+            return False
+        self.show_warning(
+            "Run Number Held",
+            "Records still name this run's card or activity:\n\n"
+            + "\n".join(f"  • {line}" for line in describe_holding_records(holders))
+            + "\n\nA new run under this number would take over their links. "
+              "Pick another Run #: a number frees itself once no record "
+              "names it.",
+        )
+        return True
+
     def _resolve_auto_destination(self) -> Path:
         """Auto-allocated destination (local next-free scan, no override)."""
         from ..state.calibration_writer import resolve_calibration_destination
@@ -2143,6 +2174,9 @@ class ExportPage(BaseWizardPage):
             )
         except Exception as e:
             self.show_error("Destination Unresolvable", str(e))
+            return
+
+        if not in_place and self._refuse_held_number(destination):
             return
 
         if not in_place and destination.exists() and any(destination.iterdir()):
