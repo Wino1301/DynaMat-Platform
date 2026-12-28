@@ -225,6 +225,43 @@ class TestOnComputePredictionsEarlyReturns:
 # _on_compute_predictions — worker launch
 # ============================================================================
 
+#: The ranges every dataset carries (the card is written with them), SS316's.
+_RANGES = {"strain_range": (0.002, 0.41), "strain_rate_range": (218.3, 4743.5),
+           "T_star_range": (6.4e-05, 0.08), "melting_point": 1648.0}
+
+
+class TestGridRangeNotes:
+    """The sweep's end rates and T0 against the card's ranges (2026-12-27)."""
+
+    @pytest.fixture
+    def notes(self, page, fresh_state):
+        fresh_state.dataset = SimpleNamespace(**_RANGES)
+        return page._grid_range_notes
+
+    def test_the_campaigns_grid_is_quiet(self, notes):
+        assert notes([500, 1000, 1500, 2000, 2500, 3000, 3500], 293.0) == []
+
+    def test_an_end_rate_past_the_card_says_so(self, notes):
+        assert notes([500, 8000], 293.0) == [
+            "The strain rate 8000 /s is above the card's range of 218.3-4744 /s."]
+
+    def test_a_cold_start_says_so(self, notes):
+        (note,) = notes([1000], 77.0)
+        assert note.startswith("T* -0.1594 is below the card's range")
+        assert note.endswith("(T0 = 77 K)")
+
+    def test_the_notes_show_with_the_result(self, page, fresh_state):
+        page.initializePage()
+        fresh_state.dataset = SimpleNamespace(**_RANGES)
+        page._forward_per_test_rates = np.array([900.0, 1100.0])
+        page._forward_rates = [500, 8000]
+        page._forward_range_notes = page._grid_range_notes([500, 8000], 293.0)
+        page._render_plots = page._render_diagnostics = lambda: None
+        page._on_forward_finished({500: object(), 8000: object()})
+        assert ("Outside the card's ranges: The strain rate 8000 /s is above"
+                in page._rate_range_label.text())
+
+
 class TestOnComputePredictionsLaunch:
     """The path past the early returns, down to ``worker.start()``.
 
@@ -262,7 +299,7 @@ class TestOnComputePredictionsLaunch:
                 strain_rate=np.array([900.0, 1100.0]),
                 w_point=np.array([1.0, 1.0]),
             ),
-        ])
+        ], **_RANGES)
         monkeypatch.setattr(
             checkpoint, "material_from_dataset", lambda ds: SimpleNamespace(),
         )
@@ -399,7 +436,7 @@ class TestComputeButtonWiring:
             w_point=np.array([1.0, 1.0]),
         )
         fresh_state.training_result = SimpleNamespace(network=net)
-        fresh_state.dataset = SimpleNamespace(tests=[test])
+        fresh_state.dataset = SimpleNamespace(tests=[test], **_RANGES)
 
         fake_worker_cls = MagicMock()
         monkeypatch.setattr(

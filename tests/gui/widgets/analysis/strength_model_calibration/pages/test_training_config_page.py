@@ -1501,3 +1501,68 @@ class TestMethodSwitchSavesTheFormBeingLeft:
         assert cfg.ensemble_mode == "bootstrap"
         assert cfg.n_members == 200
         assert cfg.seed == 42
+
+
+# ============================================================================
+# The bounds card's span, asked before training (2026-12-27)
+# ============================================================================
+
+class TestBoundsCardPrompt:
+    """Tests past the bounds card's derivation span: re-derive (recommended) or continue."""
+
+    WARNING = ("The tests' strain rate reaches 448 /s, below the 964.7-4743 /s "
+               "the bounds card was derived over.")
+
+    @pytest.fixture
+    def prompt(self, page, monkeypatch):
+        from PyQt6.QtWidgets import QMessageBox
+
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
+            bounds_span,
+        )
+
+        card = SimpleNamespace(card_uri=f"{DYN_NS}JCBOUNDS_SS316_001_Card")
+        warnings = [self.WARNING]
+        monkeypatch.setattr(bounds_span, "bounds_card_of", lambda dataset: card)
+        monkeypatch.setattr(bounds_span, "bounds_span_warnings", lambda dataset, c: warnings)
+        main_window = MagicMock()
+        monkeypatch.setattr(page, "wizard", lambda: SimpleNamespace(main_window=main_window))
+        shown = []
+
+        def click(label):
+            def exec_(box):
+                shown.append(box)
+                buttons = {b.text(): b for b in box.buttons()}
+                monkeypatch.setattr(box, "clickedButton", lambda: buttons.get(label))
+                return 0
+            monkeypatch.setattr(QMessageBox, "exec", exec_)
+            return page._bounds_card_fits_the_tests()
+
+        return SimpleNamespace(click=click, card=card, warnings=warnings,
+                               main_window=main_window, shown=shown)
+
+    def test_within_the_span_trains_without_asking(self, prompt):
+        prompt.warnings.clear()
+        assert prompt.click("Continue with this card") is True
+        assert prompt.shown == []
+
+    def test_rederive_is_recommended_and_does_not_train(self, prompt, fresh_state):
+        fresh_state.material_uri, fresh_state.material_name = f"{DYN_NS}SS316", "SS316"
+        fresh_state.excluded_test_uris = [f"{DYN_NS}T1"]
+        assert prompt.click("Re-derive bounds on these tests (recommended)") is False
+        (box,) = prompt.shown
+        assert box.defaultButton().text().startswith("Re-derive")
+        assert self.WARNING in box.text() and "JCBOUNDS_SS316_001_Card" in box.text()
+        selection, card = prompt.main_window.open_bounds_derivation.call_args.args
+        assert card is prompt.card
+        assert selection.material_uri == f"{DYN_NS}SS316"
+        assert selection.excluded_test_uris == [f"{DYN_NS}T1"]
+
+    def test_continue_trains_with_the_card(self, prompt, caplog):
+        assert prompt.click("Continue with this card") is True
+        prompt.main_window.open_bounds_derivation.assert_not_called()
+        assert "past its derivation span" in caplog.text
+
+    def test_cancel_neither_trains_nor_derives(self, prompt):
+        assert prompt.click("Cancel") is False
+        prompt.main_window.open_bounds_derivation.assert_not_called()

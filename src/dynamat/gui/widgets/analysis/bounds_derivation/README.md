@@ -24,9 +24,9 @@ Properties:
 ## Public API
 
 Classes:
-- `BoundsDerivationWidget` — the activity widget: landing table stacked with the wizard
+- `BoundsDerivationWidget` — the activity widget: landing table stacked with the wizard; `derive_on(selection, card=None)` opens a derivation on a calibration wizard's tests (from `MainWindow.open_bounds_derivation`)
 
-Everything else is internal to the activity. `BoundsDerivationWizard`, `BoundsLandingPage`, `BoundsState`, and `BoundsFitWorker` are importable from their modules but are not re-exported.
+Everything else is internal to the activity. `BoundsDerivationWizard`, `BoundsLandingPage`, `BoundsState`, and `BoundsFitWorker` are importable from their modules but are not re-exported. `BoundsDerivationWizard(..., revise_card=None, selection=None)`: a `TestSelection` replaces the revised card's tests with a calibration wizard's.
 
 ## Usage
 
@@ -54,6 +54,7 @@ widget.refresh()   # re-scan calibration/<slug>/bounds/ and repopulate the table
 - **The landing table shows superseded and deprecated cards too.** The chain is the point — a card any past run references must keep resolving forever, so cards are superseded, never deleted. `runs_referencing_card` is the deletion guard behind that rule.
 - **`BoundsState` inherits the calibration run fields and leaves them at defaults.** A derivation is not a calibration run; `method_uri`, `training_result` and friends stay unset so the shared setup/exploration pages can read the fields they expect without the export path mistaking a derivation for a run.
 - **The fit runs in a worker thread because the bootstrap is slow** — roughly 70 s for 40 replicates on the 22-test SS316 campaign, a seconds-per-replicate LM refit loop.
+- **A calibration can send its tests here (2026-12-27).** When the tests a calibration is about to train on reach past the span its bounds card was derived over, its prompt's recommended button opens this activity on those tests: `MainWindow.open_bounds_derivation(selection, card)` switches here and calls `derive_on`, and the wizard seeds from the card (predecessor, reference rate, T* slice, bootstrap settings), then from the selection (batches, exclusions, trust-card filters, window settings, model family), which wins. A derivation already open is shown as it is, not replaced. The calibration activity is cached, so its session waits.
 - **`m` defaults to held.** It is unidentifiable from adiabatic SHPB data; held parameters take their corridor from the predecessor card as `carried_over` provenance, or are flagged for manual entry when there is no predecessor.
 
 ## See Also

@@ -68,6 +68,12 @@ class BoundsDerivationWizard(QWizard):
         exclusions, reference rate / T*, bootstrap settings, and the
         card itself as the predecessor whose corridor shows in the
         Prior column — and exporting a superseding successor.
+    selection : TestSelection or None, optional
+        A calibration wizard's tests (batches, exclusions, trust-card
+        filters, window settings, model family), applied after
+        *revise_card*'s record so the derivation runs on the tests being
+        calibrated (2026-12-27).  From the calibration wizard's prompt
+        before training, through ``MainWindow.open_bounds_derivation``.
 
     Signals
     -------
@@ -89,6 +95,7 @@ class BoundsDerivationWizard(QWizard):
         qudt_manager=None,
         main_window=None,
         revise_card=None,
+        selection=None,
         parent=None,
     ):
         super().__init__(parent)
@@ -108,6 +115,10 @@ class BoundsDerivationWizard(QWizard):
         self.state.material_name = material_name
         if revise_card is not None:
             self._seed_from_card(revise_card)
+        if selection is not None:
+            # The calibration wizard's tests replace the card's own: the
+            # point is a card derived on the tests being calibrated.
+            selection.apply_to(self.state)
 
         self.setWindowTitle("Bounds Derivation")
         self.setWizardStyle(QWizard.WizardStyle.ModernStyle)

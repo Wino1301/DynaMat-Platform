@@ -1337,6 +1337,26 @@ class MainWindow(QMainWindow):
         self.content_widget.show()
         self.content_layout.addWidget(self.content_widget)
 
+    def open_bounds_derivation(self, selection, card=None) -> None:
+        """Open the Bounds Derivation Tool on a calibration wizard's tests.
+
+        The calibration wizard's prompt before training (its bounds card
+        was derived on other tests) calls this; the calibration activity
+        is cached, so its session is there to come back to.
+
+        Parameters
+        ----------
+        selection : TestSelection
+            The tests to derive over
+            (:class:`~.widgets.analysis.strength_model_calibration.state.bounds_span.TestSelection`).
+        card : BoundsCardSummary, optional
+            The card the derivation revises (it becomes the predecessor).
+        """
+        self._switch_activity("bounds_derivation")
+        widget = self.activity_widgets.get("bounds_derivation")
+        if hasattr(widget, "derive_on"):
+            widget.derive_on(selection, card)
+
     def _on_calibration_completed(self, file_path):
         """Handle calibration completion"""
         self.log_message(f"Calibration saved: {file_path}")
