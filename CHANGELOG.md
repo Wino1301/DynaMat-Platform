@@ -40,6 +40,7 @@ Preparation of the first public release.
 - A mesh k-file written on Windows had CRLF line ends and the locale encoding, so the same mesh had different bytes, and a different checksum, on Windows and on Linux. The k-file exporters (`KFileExporter`, `AleKFileExporter`) now write UTF-8 with LF line ends on every machine.
 - A Qt that did not load stopped every command, `--check-ontology` and `--set-data-dir` included, because the command line imported the GUI at startup. Only the window launch imports Qt now; it says what failed and exits 1, and `--info` reports PyQt6 as not loadable.
 - Re-saving a stored calibration run wrote the assessment CSV's quality values over the card's and dropped the card's applicability ranges and MAT_224 table links. A re-save, a reopened run and each ensemble member now state what the card states, and every card writer takes its quality values from one shared table.
+- Renumbering a specimen (the contested-ID renumber, `tools/rename_specimen.py`) left the catalog's consensus values naming the old ID: the tests a bar wave speed or a material value was computed from were not searched. Every rename (specimen or calibration run) now updates the records that name the ID in every data root, the catalog included, and reads them again afterwards. A rename also rewrote each record it touched through rdflib, which reformatted the file and cut the stored pulse speed to 7 significant digits; it now changes the ID and nothing else.
 
 ### Removed
 

@@ -503,8 +503,9 @@ def renumber_run(
     3. Rename the run (:func:`~dynamat.sync.reconcile.rename_calibration_run`).
     4. Delete the moved-aside occupant through
        :func:`~dynamat.gui.parsers.rdf_core.safe_delete_path`.
-    5. Retarget external referrers across the specimen, calibration and
-       batch roots — not calibration alone.  An FEA ``SimRun`` bundle
+    5. Retarget external referrers across every root a record may name
+       the run from (:func:`~dynamat.sync.reconcile.referrer_roots`) —
+       not calibration alone.  An FEA ``SimRun`` bundle
        records ``prov:used <card_uri>`` under ``batches/``, and
        :func:`~dynamat.models.calibration.io.run_names.run_name_from_card_uri`
        exists precisely because that link carries the run identity.
@@ -538,7 +539,9 @@ def renumber_run(
         completes — the engine is idempotent.
     """
     from dynamat.gui.parsers import rdf_core
-    from dynamat.sync.reconcile import rename_calibration_run, rewrite_referrers
+    from dynamat.sync.reconcile import (
+        referrer_roots, rename_calibration_run, rewrite_referrers,
+    )
 
     path = Path(run_dir)
     if verdict is None:
@@ -579,10 +582,7 @@ def renumber_run(
         logger.info("Deleted the run replaced at slot %s", new_name)
 
     referrers = rewrite_referrers(
-        old_name, new_name,
-        (*config.calibration_roots(), *config.specimen_roots(),
-         *config.batches_roots()),
-        skip_dir=new_dir,
+        old_name, new_name, referrer_roots(), skip_dir=new_dir,
     )
     residual = _residual_token_hits(new_dir, old_name)
     if residual:

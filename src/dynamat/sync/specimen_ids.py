@@ -298,10 +298,12 @@ def renumber_specimen(folder: Path, old_id: str, new_id: str) -> Path:
 
     The contested-ID path: :func:`reconcile.rename_specimen` rewrites
     the ID token through the bundle (URIs, literals, file and folder
-    names), then :func:`reconcile.rewrite_referrers` retargets
-    references from other bundles in the local specimen, calibration
-    and batch roots (usually none for a new specimen).  Safe within one
-    coherent data tree, where every reference means this specimen.
+    names), then :func:`reconcile.rewrite_referrers` retargets the
+    records elsewhere that name it, in every root
+    (:func:`reconcile.referrer_roots`: specimens, calibration runs,
+    batches and the catalog, whose consensus values name the tests they
+    were computed from; usually none for a new specimen).  Safe within
+    one coherent data tree, where every reference means this specimen.
 
     Parameters
     ----------
@@ -314,13 +316,23 @@ def renumber_specimen(folder: Path, old_id: str, new_id: str) -> Path:
     -------
     pathlib.Path
         The renamed bundle folder.
+
+    Notes
+    -----
+    Afterwards the renamed bundle and every rewritten record are read
+    again: one that still names *old_id* is logged as an error, with its
+    path (the rename itself stands).
     """
     new_folder = reconcile.rename_specimen(folder, old_id, new_id)
     referrers = reconcile.rewrite_referrers(
-        old_id, new_id,
-        (*config.specimen_roots(), *config.calibration_roots(), *config.batches_roots()),
-        skip_dir=new_folder,
+        old_id, new_id, reconcile.referrer_roots(), skip_dir=new_folder,
     )
     if referrers:
         logger.info("Retargeted %d referrer(s) to %s", len(referrers), new_id)
+    stale = reconcile.find_referrers(old_id, (new_folder, *referrers))
+    if stale:
+        logger.error(
+            "Renumber %s -> %s: %d record(s) still name %s: %s",
+            old_id, new_id, len(stale), old_id, ", ".join(str(p) for p in stale[:5]),
+        )
     return new_folder

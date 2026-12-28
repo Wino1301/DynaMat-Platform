@@ -276,6 +276,28 @@ def _no_copies_in_the_real_data_tree(monkeypatch):
     monkeypatch.setattr(kept_analyses, "_write_copy", guarded)
 
 
+@pytest.fixture(autouse=True)
+def _no_renames_in_the_real_data_tree(monkeypatch):
+    """Fail a test that would rewrite a record of the real data tree.
+
+    A rename rewrites every record that names the old ID, under every
+    root :func:`dynamat.sync.reconcile.referrer_roots` lists; a test
+    that renames a tmp run or specimen without pointing those roots at
+    its tmp tree would rewrite the lab's records that happen to share
+    the name.
+    """
+    from dynamat.sync import reconcile
+
+    rewrite = reconcile._rewrite_ttl_tokens
+
+    def guarded(path, replacements):
+        if any(Path(path).resolve().is_relative_to(root) for root in _REAL_DATA_ROOTS):
+            pytest.fail(f"this test would rewrite a record of the real data tree: {path}")
+        return rewrite(path, replacements)
+
+    monkeypatch.setattr(reconcile, "_rewrite_ttl_tokens", guarded)
+
+
 @pytest.fixture
 def pin_code(monkeypatch):
     """Set the code this process runs (``Config.CODE``) for one test.

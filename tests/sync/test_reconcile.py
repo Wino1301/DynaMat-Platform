@@ -11,6 +11,9 @@ model folder, with the identity token embedded in URIs, the
   URIs, literals, filenames, nested folders, and the bundle folder
 - ``rewrite_referrers`` retargets cross-bundle references (a calibration
   run that ``prov:used`` a renamed specimen's test) and skips the bundle
+- the token rewrite keeps every other byte of a file (line ends, exact
+  numbers) and refuses a file where text and graph rewrites differ;
+  ``find_referrers`` / ``referrer_roots`` find the records that name an ID
 - ``rename_calibration_run`` applies the shared rename engine to a
   calibration run folder (single-spelling token: TTL URIs, JSON text,
   filename prefixes, folder) for the export-time contested re-claim
@@ -20,10 +23,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from rdflib import Graph, URIRef
 
 from dynamat.sync import (
     classify,
+    find_referrers,
+    referrer_roots,
     rename_calibration_run,
     rename_specimen,
     rewrite_referrers,
@@ -329,3 +335,155 @@ class TestRenameCalibrationRun:
         assert f"{_DYN}DYNML_SS316_0500_SHPBTest" in used  # renamed
         assert f"{_DYN}DYNML_SS316_0099_SHPBTest" in used  # untouched sibling
         assert f"{_DYN}DYNML_SS316_0009_SHPBTest" not in used
+
+
+# -- the token rewrite keeps every other byte; the referrer search ------
+
+
+_EXACT_SPEED = "4923.970707188033"
+
+
+def _referrer_bytes(sid: str) -> bytes:
+    """A CRLF calibration record with odd spacing and a 16-digit double."""
+    u = sid.replace("-", "_")
+    text = (
+        "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+        "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+        "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\n"
+        "dyn:RUN_X_001_CalibActivity   a dyn:JCCalibrationActivity ;\n"
+        f'    dyn:hasNote "read {sid} on its first day"^^xsd:string ;\n'
+        f'    dyn:hasPulseSpeed "{_EXACT_SPEED}"^^xsd:double ;\n'
+        f"    prov:used dyn:{u}_SHPBTest .\n"
+    )
+    return text.replace("\n", "\r\n").encode("utf-8")
+
+
+class TestTokenRewriteKeepsBytes:
+    def test_referrer_keeps_every_other_byte(self, tmp_path):
+        old, new = "DYNML-SS316-0009", "DYNML-SS316-0099"
+        calibration = tmp_path / "calibration"
+        calibration.mkdir()
+        record = calibration / "run.ttl"
+        before = _referrer_bytes(old)
+        record.write_bytes(before)
+
+        assert rewrite_referrers(old, new, (calibration,)) == [record]
+
+        expected = before.replace(b"DYNML_SS316_0009", b"DYNML_SS316_0099").replace(
+            b"DYNML-SS316-0009", b"DYNML-SS316-0099")
+        assert record.read_bytes() == expected
+        assert f'"{_EXACT_SPEED}"'.encode() in record.read_bytes()
+
+    def test_bundle_keeps_exact_numbers(self, tmp_path):
+        old, new = "DYNML-A356-0001", "DYNML-A356-0099"
+        bundle = _make_bundle(tmp_path / "t", old)
+        test_ttl = bundle / "DYNML_A356_0001_SHPBTest.ttl"
+        test_ttl.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\n"
+            "dyn:DYNML_A356_0001_SHPBTest a dyn:SHPBCompressionTest ;\n"
+            f'    dyn:hasPulseSpeed "{_EXACT_SPEED}"^^xsd:double .\n',
+            encoding="utf-8",
+        )
+
+        new_dir = rename_specimen(bundle, old, new)
+
+        text = (new_dir / "DYNML_A356_0099_SHPBTest.ttl").read_text(encoding="utf-8")
+        assert f'"{_EXACT_SPEED}"' in text
+        assert "dyn:DYNML_A356_0099_SHPBTest" in text
+
+    def test_refuses_a_token_the_text_does_not_spell_out(self, tmp_path):
+        # An escaped underscore: the parsed literal holds the token, the
+        # text does not, so a text replacement cannot give the rewritten
+        # graph.  The file must be left as it was.
+        old, new = "DYNML-SS316-0009", "DYNML-SS316-0099"
+        calibration = tmp_path / "calibration"
+        calibration.mkdir()
+        record = calibration / "run.ttl"
+        before = (
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n\n"
+            "dyn:RUN_X_001_CalibActivity dyn:hasNote \"DYNML\\u005FSS316_0009\" ;\n"
+            "    dyn:hasOtherNote \"DYNML-SS316-0009\" .\n"
+        ).encode("utf-8")
+        record.write_bytes(before)
+
+        with pytest.raises(ValueError, match="was not changed"):
+            rewrite_referrers(old, new, (calibration,))
+        assert record.read_bytes() == before
+
+
+class TestFindReferrers:
+    def test_both_spellings_outside_the_skipped_folder(self, tmp_path):
+        old = "DYNML-SS316-0009"
+        specimens = tmp_path / "specimens"
+        calibration = tmp_path / "calibration"
+        individuals = tmp_path / "individuals"
+        bundle = _make_bundle(specimens, old)
+        calibration.mkdir()
+        individuals.mkdir()
+        by_uri = calibration / "run.ttl"
+        by_uri.write_text(_calibration_ttl(old), encoding="utf-8")
+        by_literal = individuals / "bar_individuals.ttl"
+        by_literal.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            'dyn:C350 dyn:hasNote "consensus over DYNML-SS316-0009" .\n',
+            encoding="utf-8",
+        )
+        (calibration / "other.ttl").write_text(_calibration_ttl("DYNML-SS316-0010"), encoding="utf-8")
+
+        found = find_referrers(old, (specimens, calibration, individuals, calibration), skip_dir=bundle)
+
+        assert found == sorted([by_uri, by_literal])
+
+    def test_rewrite_touches_exactly_the_files_found(self, tmp_path):
+        old, new = "DYNML-SS316-0009", "DYNML-SS316-0099"
+        roots = [tmp_path / name for name in ("calibration", "individuals")]
+        for root in roots:
+            root.mkdir()
+        (roots[0] / "run.ttl").write_text(_calibration_ttl(old), encoding="utf-8")
+        (roots[1] / "consensus.ttl").write_text(_calibration_ttl(old, "DYNML-SS316-0010"), encoding="utf-8")
+        untouched = roots[0] / "unrelated.ttl"
+        untouched.write_text(_calibration_ttl("DYNML-SS316-0010"), encoding="utf-8")
+        stamp = untouched.stat().st_mtime_ns
+
+        found = find_referrers(old, roots)
+        assert rewrite_referrers(old, new, roots) == found
+        assert find_referrers(old, roots) == []
+        assert untouched.stat().st_mtime_ns == stamp
+
+
+    def test_a_file_root_is_checked_itself(self, tmp_path):
+        old = "DYNML-SS316-0009"
+        named = tmp_path / "run.ttl"
+        named.write_text(_calibration_ttl(old), encoding="utf-8")
+        other = tmp_path / "other.ttl"
+        other.write_text(_calibration_ttl("DYNML-SS316-0010"), encoding="utf-8")
+        assert find_referrers(old, [named, other, tmp_path / "gone.ttl"]) == [named]
+
+    def test_rewrite_of_listed_files_searches_nothing_else(self, tmp_path):
+        old, new = "DYNML-SS316-0009", "DYNML-SS316-0099"
+        listed = tmp_path / "listed.ttl"
+        unlisted = tmp_path / "unlisted.ttl"
+        for record in (listed, unlisted):
+            record.write_text(_calibration_ttl(old), encoding="utf-8")
+        assert rewrite_referrers(old, new, (tmp_path,), files=[listed]) == [listed]
+        assert find_referrers(old, (tmp_path,)) == [unlisted]
+
+
+class TestReferrerRoots:
+    def test_a_data_tree_gives_its_four_folders(self, tmp_path):
+        assert referrer_roots(tmp_path) == tuple(
+            tmp_path / name for name in ("specimens", "calibration", "batches", "individuals")
+        )
+
+    def test_the_configured_roots_include_the_catalog(self, tmp_path, monkeypatch):
+        from dynamat.config import config
+
+        for attr in ("SPECIMENS_DIR", "CALIBRATION_DIR", "BATCHES_DIR", "USER_INDIVIDUALS_DIR",
+                     "RESTRICTED_SPECIMENS_DIR", "RESTRICTED_CALIBRATION_DIR",
+                     "RESTRICTED_BATCHES_DIR", "RESTRICTED_INDIVIDUALS_DIR"):
+            monkeypatch.setattr(config, attr, tmp_path / attr.lower())
+        roots = referrer_roots()
+        assert tmp_path / "user_individuals_dir" in roots
+        assert tmp_path / "restricted_individuals_dir" in roots
+        assert len(roots) == 8 == len(set(roots))

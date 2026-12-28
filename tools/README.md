@@ -41,7 +41,7 @@ These write to a user data tree. Both are dry-run by default; read `--help` firs
 
 | Script | What it does |
 |---|---|
-| `rename_specimen.py` | Renumbers a specimen within one data tree and rewrites every cross-bundle reference to it. |
+| `rename_specimen.py` | Renumbers a specimen within one data tree and rewrites every cross-bundle reference to it (calibration runs, models, catalog consensus values); exits 1 when a record still names the old ID afterwards. |
 | `reconcile_user_data.py` | Merges one specimen tree into another, reconciling IDs the two share. |
 
 Entering specimens is not a script here: `dynamat specimen create | update | export` (the package CLI, `src/dynamat/services/cli.py`) saves specimens from a CSV or JSON file under the specimen form's rules, with the same dry-run-by-default / `--apply` convention.  SHPB tests likewise: `dynamat shpb setup` (conditions from a lab log) and `dynamat shpb analyze` (the wizard's analysis on a raw CSV, with acceptance checks and a diagnostic plot; `src/dynamat/services/shpb_cli.py`).  Catalog entries (materials, bars, strain gauges, pulse shapers, batches, users, bounds cards, vocabularies): `dynamat catalog create | update | export | fields` (`src/dynamat/services/catalog_cli.py`), under the catalog editor's rules.  See `src/dynamat/services/README.md`.

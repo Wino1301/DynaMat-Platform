@@ -13,8 +13,9 @@ it operates within.
 Related Modules
 ---------------
 - :mod:`dynamat.sync.manager` — :class:`SyncManager` and the full contract
-- :mod:`dynamat.sync.reconcile` — specimen-ID reconciliation and the
-  calibration-run rename engine
+- :mod:`dynamat.sync.reconcile` — specimen-ID reconciliation, the rename
+  engine for specimens and calibration runs, and the search for the
+  records that name a renamed ID (:func:`find_referrers`)
 - :mod:`dynamat.sync.specimen_ids` — the specimen-ID allocator (next
   free ``DYNML-{code}-{NNNN}``)
 - :mod:`dynamat.config` — the repository-root / export-control boundary
@@ -28,6 +29,8 @@ from .reconcile import (
     BundleComparison,
     Verdict,
     classify,
+    find_referrers,
+    referrer_roots,
     rename_calibration_run,
     rename_specimen,
     rewrite_referrers,
@@ -46,6 +49,8 @@ __all__ = [
     "BundleComparison",
     "Verdict",
     "classify",
+    "find_referrers",
+    "referrer_roots",
     "rename_calibration_run",
     "rename_specimen",
     "rewrite_referrers",

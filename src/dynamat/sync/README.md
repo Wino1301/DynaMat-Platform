@@ -36,12 +36,14 @@ Classes:
 Functions:
 - `classify(local_dir, incoming_dir) -> BundleComparison` — verdict two same-ID bundles
 - `union_into(local_dir, incoming_dir) -> list[str]` — copy incoming-only files into the local bundle
-- `rename_specimen(bundle_dir, old_id, new_id) -> Path` — rewrite a bundle's identity token (graph + on disk)
-- `rewrite_referrers(old_id, new_id, search_roots, ...)` — rewrite a renamed token in TTLs outside its bundle
+- `rename_specimen(bundle_dir, old_id, new_id) -> Path` — rewrite a bundle's identity token (file text + names on disk)
+- `rewrite_referrers(old_id, new_id, search_roots, *, skip_dir=None, files=None)` — rewrite a renamed token in TTLs outside its bundle
+- `find_referrers(old_id, search_roots, *, skip_dir=None) -> list[Path]` — the TTLs that name an ID (what `rewrite_referrers` would rewrite); a root may be a file, checked itself
+- `referrer_roots(data_root=None) -> tuple[Path, ...]` — every root a record may name a specimen, test or run from: specimens, calibration, batches and the catalog (`individuals/`), open and restricted
 - `next_specimen_sequence(material_code, roots=None) -> int` — the specimen-ID allocator: `max(N) + 1` over the `DYNML-{code}-{N}` folders of both specimen roots
 - `next_free_specimen_id(material_code, roots=None) -> str` / `format_specimen_id(material_code, sequence) -> str` — the composed `DYNML-{code}-{NNNN}`
 - `claim_specimen_id(sync_manager, specimen_id, folder) -> (status, report)` — push a new bundle as its ID claim; `claim_status(report)` maps a push report to `confirmed` / `contested` / `provisional` (`local` when sync is off or the folder is outside the synced tree, `in_synced_tree`)
-- `renumber_specimen(folder, old_id, new_id) -> Path` — the contested-ID renumber: `rename_specimen` + `rewrite_referrers` over the local specimen / calibration / batch roots; `material_code_of(specimen_id)` reads the code back
+- `renumber_specimen(folder, old_id, new_id) -> Path` — the contested-ID renumber: `rename_specimen` + `rewrite_referrers` over `referrer_roots()`, then the bundle and the rewritten records are read again and any still naming the old ID is logged as an error; `material_code_of(specimen_id)` reads the code back
 
 ## Usage
 
@@ -83,6 +85,8 @@ if report.conflict:                       # overlapping edit — needs human rec
 - **Opt-in, off by default.** A fresh install never syncs its data tree (the launch-time update of the *code* checkout is separate: `dynamat.updater`), and the toolbar shows no hub read-out. Turn sync on per machine with `dynamat --set-sync on` (writes `"sync_enabled": true` to the machine-local `paths.json`, read into `Config.SYNC_ENABLED` at import) or per session with `dynamat --sync`; `--no-sync` overrides a machine-level opt-in for one session, and a non-empty `DYNAMAT_NO_SYNC` environment variable (test suite, CI) vetoes every opt-in. When sync is off but the data tree is a git clone with a remote and nobody recorded a choice, launch logs a one-line notice pointing at `--set-sync`; `--set-sync off` silences it.
 - **One specimen-ID allocator (2026-10-13).** `specimen_ids.next_specimen_sequence` is the only next-ID computation: the form's generated ID (through `GenerationEngine`) and its contested-ID renumber both call it; the renumber used to carry its own copy, which matched whole folder names only (`^DYNML-{code}-(\d+)$`), so a renamed-aside `DYNML-X-0007-old` folder did not count and its number could be proposed again. Matching is start-anchored and case-insensitive; a missing root counts as empty, any other `OSError` propagates. The ID is local until the hub accepts the push. The claim mapping (accepted push = `confirmed`, rebase conflict = `contested`, anything else = `provisional`, sync off or restricted tree = `local`) and the renumber path live here too, so the form (async, badge on the ID widget, renumber on the user's yes) and the headless save service (synchronous, renumber only with `renumber=True`, at most 3 rounds) cannot drift. The allocator is not sync-gated.
 - **`reconcile` is not sync-gated.** `rename_specimen` / `rename_calibration_run` / `rewrite_referrers` are the platform's rename engine (specimen-ID change, calibration-run renumber) and run with sync off.
+- **A rename changes the ID and nothing else (2026-12-28).** The engine replaces the token in each TTL's text, so a file keeps its line ends, layout and every number as written; it used to parse and re-serialise, which wrote each double back at rdflib's 7 significant digits (the exact `dyn:hasPulseSpeed` a test stores was clipped by every specimen rename) and rewrote whole files. The new text is parsed and must hold the same triples as the old graph rewritten term by term, else the file is refused unchanged (`ValueError`). On a real specimen (DYNML-SS316-0040: 17 bundle TTLs, 89 records naming it) no file differed from its old bytes beyond the ID.
+- **The catalog names tests too (2026-12-28).** A consensus value (bar wave speed, material and pulse-shaper values) names the tests it was computed from, and the renames did not search `individuals/`: renumbering a specimen left those links on the old ID. Every caller now takes its roots from `referrer_roots()`; the run renumber and the export's contested re-claim, which searched the calibration roots only, included.
 
 ## See Also
 

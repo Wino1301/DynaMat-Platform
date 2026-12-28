@@ -52,23 +52,50 @@ Related Modules
   collisions reconciled here
 - :mod:`dynamat.gui.widgets.analysis.strength_model_calibration.state.run_renumber`
   — drives :func:`rename_calibration_run`, the same rename engine
+- :mod:`dynamat.sync.specimen_ids` — :func:`renumber_specimen`, the
+  in-app specimen renumber, and ``tools/rename_specimen.py``, its
+  command-line counterpart
+
+Notes
+-----
+A rename rewrites the identity token in the *text* of each TTL it
+touches (:func:`_rewrite_ttl_tokens`), so every other byte of the file is
+kept: its line ends, its layout and every number as written.  Parsing
+and re-serialising instead would write each double back with rdflib's 7
+significant digits, which clips the exact ``dyn:hasPulseSpeed`` a test
+record stores (see :func:`dynamat.gui.parsers.rdf_core.save_graph`).
+Before a file is written, its new text is parsed and compared with the
+term-by-term rewrite of the old graph; a file where the two differ is
+refused, not written.
+
+Records that may name a renamed specimen, test or run live under every
+data root (:func:`referrer_roots`): specimen bundles (a simulation names
+the card it ran on), calibration runs (a run names the tests it read, a
+fork names its parent), batches (model generations) and the catalog (a
+consensus value names the tests it was computed from).
 """
 
 from __future__ import annotations
 
 import logging
 import shutil
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 
-from rdflib import Graph, Literal, URIRef
+from rdflib import BNode, Graph, Literal, URIRef
 from rdflib.compare import isomorphic, to_isomorphic
 
 logger = logging.getLogger(__name__)
 
 _TTL_GLOB = "*.ttl"
+
+# Stands in for every blank node when a rewritten file is compared with
+# the term-by-term rewrite of its old graph (blank-node labels differ
+# between two parses of the same text).
+_BLANK = object()
 
 
 class Verdict(Enum):
@@ -361,8 +388,9 @@ def _rename_bundle(bundle_dir: Path, replacements: list[tuple[str, str]]) -> Pat
     Shared engine behind :func:`rename_specimen` and
     :func:`rename_calibration_run`:
 
-    1. every TTL is parsed and each term rewritten
-       (:func:`_rewrite_term` — URIs and literals);
+    1. every TTL has the token replaced in its text
+       (:func:`_rewrite_ttl_tokens`: URIs and literals, every other byte
+       kept);
     2. every JSON is text-rewritten (calibration ``training_card.json``
        carries no run URIs today, but the blanket pass keeps the engine
        safe if a future field embeds the token);
@@ -371,18 +399,7 @@ def _rename_bundle(bundle_dir: Path, replacements: list[tuple[str, str]]) -> Pat
     4. the bundle folder itself is renamed.
     """
     for ttl in _rel_files(bundle_dir, pattern=_TTL_GLOB).values():
-        graph = Graph()
-        graph.parse(str(ttl), format="turtle")
-        rewritten = Graph()
-        for prefix, ns in graph.namespaces():
-            rewritten.bind(prefix, ns)
-        for s, p, o in graph:
-            rewritten.add((
-                _rewrite_term(s, replacements),
-                _rewrite_term(p, replacements),
-                _rewrite_term(o, replacements),
-            ))
-        rewritten.serialize(destination=str(ttl), format="turtle")
+        _rewrite_ttl_tokens(ttl, replacements)
 
     for json_path in sorted(bundle_dir.rglob("*.json")):
         try:
@@ -412,7 +429,159 @@ def _rename_bundle(bundle_dir: Path, replacements: list[tuple[str, str]]) -> Pat
     return new_dir
 
 
+def _masked_triples(graph: Graph) -> Counter:
+    """The triples of *graph*, every blank node replaced by :data:`_BLANK`."""
+    def mask(term: object) -> object:
+        return _BLANK if isinstance(term, BNode) else term
+
+    return Counter((mask(s), mask(p), mask(o)) for s, p, o in graph)
+
+
+def _rewrite_ttl_tokens(path: Path, replacements: list[tuple[str, str]]) -> bool:
+    """
+    Replace the identity token in the text of the TTL file *path*.
+
+    Every other byte is kept (line ends, layout, numbers as written).
+    The new text is checked before it is written: parsed, it must hold
+    the same triples as the old graph with each term rewritten by
+    :func:`_rewrite_term` (blank nodes compared by count and position,
+    not label).
+
+    Parameters
+    ----------
+    path : pathlib.Path
+        The TTL file to rewrite in place.
+    replacements : list of (str, str)
+        ``(old, new)`` token pairs, applied in order.
+
+    Returns
+    -------
+    bool
+        ``True`` when the file mentioned a token and was rewritten.
+
+    Raises
+    ------
+    ValueError
+        When the new text does not hold the rewritten graph (the token
+        sits somewhere a term rewrite would not reach); the file is left
+        as it was.
+    """
+    text = path.read_bytes().decode("utf-8")
+    new_text = text
+    for old, new in replacements:
+        new_text = new_text.replace(old, new)
+    if new_text == text:
+        return False
+    base = path.resolve().as_uri()
+    before = Graph().parse(data=text, format="turtle", publicID=base)
+    expected = Graph()
+    for s, p, o in before:
+        expected.add((
+            _rewrite_term(s, replacements),
+            _rewrite_term(p, replacements),
+            _rewrite_term(o, replacements),
+        ))
+    after = Graph().parse(data=new_text, format="turtle", publicID=base)
+    if _masked_triples(after) != _masked_triples(expected):
+        raise ValueError(
+            f"{path}: replacing the identity token in its text does not give "
+            "the same triples as rewriting its graph; the file was not changed."
+        )
+    path.write_bytes(new_text.encode("utf-8"))
+    return True
+
+
 # -- cross-bundle referrers -------------------------------------------
+
+
+def referrer_roots(data_root: Path | None = None) -> tuple[Path, ...]:
+    """
+    Every root whose records may name a specimen, a test or a calibration run.
+
+    Specimen bundles (a simulation names the card it ran on), calibration
+    runs (a run names the tests it read, a fork its parent, an ensemble
+    its members), batches (model generations) and the catalog (a
+    consensus value names the tests it was computed from), the
+    export-controlled roots included.
+
+    Parameters
+    ----------
+    data_root : pathlib.Path or None, default None
+        A data tree to search instead of the configured one: its
+        ``specimens/``, ``calibration/``, ``batches/`` and
+        ``individuals/`` folders.
+
+    Returns
+    -------
+    tuple of pathlib.Path
+        The roots, each once; a root that does not exist is kept (the
+        searches skip it).
+    """
+    if data_root is not None:
+        root = Path(data_root)
+        return tuple(root / name for name in ("specimens", "calibration", "batches", "individuals"))
+    from dynamat.config import config
+    roots = (
+        *config.specimen_roots(),
+        *config.calibration_roots(),
+        *config.batches_roots(),
+        *config.individuals_roots(),
+    )
+    return tuple(dict.fromkeys(Path(r) for r in roots))
+
+
+def find_referrers(
+    old_id: str,
+    search_roots: Iterable[Path],
+    *,
+    skip_dir: Path | None = None,
+) -> list[Path]:
+    """
+    Return every TTL under *search_roots* that names *old_id*, outside *skip_dir*.
+
+    The files :func:`rewrite_referrers` would rewrite: read-only, for a
+    rename's confirmation (which records will change) and for its check
+    afterwards (none may still name the old ID: pass the renamed folder
+    and the rewritten files, so the check reads only those).
+
+    Parameters
+    ----------
+    old_id : str
+        A specimen ID (either spelling is searched) or a run name.
+    search_roots : Iterable of pathlib.Path
+        Directories searched recursively, or TTL files checked
+        themselves; missing ones are skipped, overlapping ones read once.
+    skip_dir : pathlib.Path or None, default None
+        A folder left out: the renamed bundle or run itself.
+
+    Returns
+    -------
+    list of pathlib.Path
+        Sorted; empty when nothing names *old_id*.
+    """
+    needles = [old for old, _ in _identity_tokens(old_id, old_id)]
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for root in search_roots:
+        root = Path(root)
+        if not root.exists():
+            continue
+        candidates = [root] if root.is_file() else root.rglob(_TTL_GLOB)
+        for ttl in candidates:
+            resolved = ttl.resolve()
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            if skip_dir is not None and _is_within(ttl, skip_dir):
+                continue
+            try:
+                text = ttl.read_text(encoding="utf-8")
+            except OSError as exc:
+                logger.warning("find_referrers: could not read %s: %s", ttl, exc)
+                continue
+            if any(needle in text for needle in needles):
+                found.append(ttl)
+    return sorted(found)
 
 
 def _is_within(path: Path, directory: Path) -> bool:
@@ -429,6 +598,7 @@ def rewrite_referrers(
     search_roots: Iterable[Path],
     *,
     skip_dir: Path | None = None,
+    files: Iterable[Path] | None = None,
 ) -> list[Path]:
     """
     Rewrite a renamed specimen's identity token in TTLs *outside* its bundle.
@@ -457,15 +627,19 @@ def rewrite_referrers(
     ----------
     old_id, new_id : str
         Hyphen-form specimen IDs (e.g. ``DYNML-SS316-0009`` →
-        ``DYNML-SS316-0099``).
+        ``DYNML-SS316-0099``), or run names.
     search_roots : Iterable[Path]
-        Directories to scan recursively for referring TTLs (typically
-        ``config.specimen_roots()`` + ``calibration_roots()`` +
-        ``batches_roots()``).  Non-existent roots are skipped.
+        Directories to scan recursively for referring TTLs: normally
+        :func:`referrer_roots`, every root a record may name the ID from
+        (the catalog included).  Non-existent roots are skipped.
     skip_dir : Path, optional
         The renamed bundle's folder; any TTL inside it is left untouched
         (``rename_specimen`` already rewrote it, and its references are
         intra-bundle, not referrers).
+    files : Iterable of Path or None, default None
+        The referrers a confirmation already listed
+        (:func:`find_referrers`), rewritten without searching the roots
+        again; ``None`` searches *search_roots*.
 
     Returns
     -------
@@ -473,51 +647,29 @@ def rewrite_referrers(
         The TTL files that were modified.  Empty when nothing referenced
         the specimen (the common case for a freshly created one).
 
+    Raises
+    ------
+    ValueError
+        From :func:`_rewrite_ttl_tokens`, when a file's token sits where
+        a term rewrite would not reach; that file and the ones after it
+        are left unchanged, and a retry after the fix completes the pass.
+
     Notes
     -----
-    A cheap substring pre-check skips files that never mention the token,
-    so untouched TTLs are neither parsed nor re-serialised (no spurious
-    git churn).  The token spellings are equal-length, zero-padded
-    sequences, so no ID is a substring-prefix of another — the same
-    rewrite assumption :func:`rename_specimen` relies on.
+    The files are those :func:`find_referrers` lists: a cheap substring
+    pre-check skips files that never mention the token, so untouched
+    TTLs are neither parsed nor rewritten.  A rewritten file keeps every
+    byte but the token (:func:`_rewrite_ttl_tokens`).  The token
+    spellings are equal-length, zero-padded sequences, so no ID is a
+    substring-prefix of another — the same rewrite assumption
+    :func:`rename_specimen` relies on.
     """
     replacements = _identity_tokens(old_id, new_id)
-    needles = [old for old, _ in replacements]
+    if files is None:
+        files = find_referrers(old_id, search_roots, skip_dir=skip_dir)
     modified: list[Path] = []
-    seen: set[Path] = set()
-
-    for root in search_roots:
-        root = Path(root)
-        if not root.exists():
-            continue
-        for ttl in root.rglob(_TTL_GLOB):
-            resolved = ttl.resolve()
-            if resolved in seen:  # overlapping roots — rewrite once
-                continue
-            seen.add(resolved)
-            if skip_dir is not None and _is_within(ttl, skip_dir):
-                continue
-            try:
-                text = ttl.read_text(encoding="utf-8")
-            except OSError as exc:
-                logger.warning("rewrite_referrers: could not read %s: %s", ttl, exc)
-                continue
-            if not any(needle in text for needle in needles):
-                continue
-
-            graph = Graph()
-            graph.parse(str(ttl), format="turtle")
-            rewritten = Graph()
-            for prefix, ns in graph.namespaces():
-                rewritten.bind(prefix, ns)
-            for s, p, o in graph:
-                rewritten.add((
-                    _rewrite_term(s, replacements),
-                    _rewrite_term(p, replacements),
-                    _rewrite_term(o, replacements),
-                ))
-            rewritten.serialize(destination=str(ttl), format="turtle")
+    for ttl in files:
+        if _rewrite_ttl_tokens(ttl, replacements):
             modified.append(ttl)
             logger.info("Rewrote referrer %s (%s → %s)", ttl.name, old_id, new_id)
-
     return modified

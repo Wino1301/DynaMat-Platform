@@ -152,6 +152,7 @@ class TestClaimHelpers:
         from dynamat.sync.specimen_ids import renumber_specimen
 
         calls = {}
+        monkeypatch.setattr(reconcile, "referrer_roots", lambda: (tmp_path / "roots",))
         monkeypatch.setattr(reconcile, "rename_specimen",
                             lambda folder, old, new: calls.setdefault("rename", (folder, old, new))
                             and tmp_path / new)
@@ -162,3 +163,43 @@ class TestClaimHelpers:
         assert new_folder == tmp_path / "DYNML-X-0002"
         assert calls["rename"] == (tmp_path / "DYNML-X-0001", "DYNML-X-0001", "DYNML-X-0002")
         assert calls["rewrite"] == ("DYNML-X-0001", "DYNML-X-0002", tmp_path / "DYNML-X-0002")
+
+    def _configured_tree(self, tmp_path, monkeypatch):
+        from dynamat.config import config
+
+        for attr, name in (("SPECIMENS_DIR", "specimens"), ("CALIBRATION_DIR", "calibration"),
+                           ("BATCHES_DIR", "batches"), ("USER_INDIVIDUALS_DIR", "individuals")):
+            monkeypatch.setattr(config, attr, tmp_path / name)
+            monkeypatch.setattr(config, f"RESTRICTED_{attr.replace('USER_', '')}", tmp_path / f"restricted_{name}")
+        bundle = tmp_path / "specimens" / "DYNML-X-0001"
+        bundle.mkdir(parents=True)
+        (bundle / "DYNML_X_0001_SHPBTest.ttl").write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "dyn:DYNML_X_0001_SHPBTest a dyn:SHPBCompressionTest .\n", encoding="utf-8")
+        catalog = tmp_path / "individuals" / "bar_individuals.ttl"
+        catalog.parent.mkdir()
+        catalog.write_text(
+            "@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n"
+            "@prefix prov: <http://www.w3.org/ns/prov#> .\n"
+            "dyn:C350_WaveSpeed_Consensus prov:used dyn:DYNML_X_0001_SHPBTest .\n", encoding="utf-8")
+        return bundle, catalog
+
+    def test_renumber_retargets_a_catalog_consensus_value(self, tmp_path, monkeypatch):
+        from dynamat.sync.specimen_ids import renumber_specimen
+
+        bundle, catalog = self._configured_tree(tmp_path, monkeypatch)
+        renumber_specimen(bundle, "DYNML-X-0001", "DYNML-X-0002")
+        text = catalog.read_text(encoding="utf-8")
+        assert "dyn:DYNML_X_0002_SHPBTest" in text and "0001" not in text
+
+    def test_renumber_logs_a_record_still_naming_the_old_id(self, tmp_path, monkeypatch, caplog):
+        import dynamat.sync.reconcile as reconcile
+        from dynamat.sync.specimen_ids import renumber_specimen
+
+        bundle, catalog = self._configured_tree(tmp_path, monkeypatch)
+        # A rewrite that reports the catalog record but leaves it naming
+        # the old ID: the check afterwards reads it again and logs it.
+        monkeypatch.setattr(reconcile, "rewrite_referrers", lambda *a, **k: [catalog])
+        with caplog.at_level("ERROR", logger="dynamat.sync.specimen_ids"):
+            renumber_specimen(bundle, "DYNML-X-0001", "DYNML-X-0002")
+        assert "still name DYNML-X-0001" in caplog.text and str(catalog) in caplog.text

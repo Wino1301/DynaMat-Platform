@@ -2709,13 +2709,13 @@ class ExportPage(BaseWizardPage):
         The rename engine (:func:`dynamat.sync.reconcile.
         rename_calibration_run`) rewrites the run-name token through
         every TTL URI/literal, JSON, filename, and the folder itself;
-        :func:`rewrite_referrers` then sweeps the calibration roots as
-        a safety net (a freshly exported single-seed run normally has
-        no external referrers).
+        :func:`rewrite_referrers` then sweeps every data root
+        (:func:`~dynamat.sync.reconcile.referrer_roots`) as a safety net
+        (a freshly exported single-seed run normally has no external
+        referrers).
         """
-        from dynamat.config import config
         from dynamat.sync.reconcile import (
-            rename_calibration_run, rewrite_referrers,
+            referrer_roots, rename_calibration_run, rewrite_referrers,
         )
         from ..state.calibration_writer import (
             _material_slug, _next_run_sequence, _run_prefix,
@@ -2741,8 +2741,7 @@ class ExportPage(BaseWizardPage):
         try:
             new_dir = rename_calibration_run(exported, old_name, new_name)
             referrers = rewrite_referrers(
-                old_name, new_name, config.calibration_roots(),
-                skip_dir=new_dir,
+                old_name, new_name, referrer_roots(), skip_dir=new_dir,
             )
         except Exception as e:
             logger.error(

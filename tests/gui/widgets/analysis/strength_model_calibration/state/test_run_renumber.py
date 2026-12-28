@@ -121,6 +121,12 @@ def tree(tmp_path, monkeypatch):
         "dynamat.gui.parsers.rdf_core._resolved_data_roots",
         lambda: (tmp_path.resolve(),),
     )
+    monkeypatch.setattr(
+        "dynamat.sync.reconcile.referrer_roots",
+        lambda data_root=None: (
+            root, tmp_path / "specimens", tmp_path / "batches", tmp_path / "individuals",
+        ),
+    )
     return single
 
 
