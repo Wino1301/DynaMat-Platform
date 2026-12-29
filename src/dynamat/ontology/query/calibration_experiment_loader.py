@@ -142,6 +142,12 @@ _MIN_EQUILIBRIUM_GATED_POINTS = 500
 # excluded.  Paired with ``TestManifestEntry.excluded_by_user``.
 _MANUAL_EXCLUSION_REASON = "excluded by user"
 
+# Manifest ``exclusion_reason`` of a test held out of training as the
+# validation set (:meth:`CalibrationDataset.with_validation_set`): out of
+# the training set, but scored.  Paired with
+# ``TestManifestEntry.in_validation_set``.
+_VALIDATION_SET_REASON = "validation set"
+
 # Calibration-config key the OOD Surfaces page pins the run's surface
 # slice under (dyn:hasSurfaceTstarRef); the same property on a bounds
 # card is the card's recommended slice.
@@ -336,8 +342,15 @@ class TestManifestEntry:
         excluded test is always one that passed every gate.
     file_uri, file_checksum, analysis_uri : str
         The processed CSV read, its SHA-256 and the analysis that made it,
-        on an included test only: the runs and bounds derivations record
-        what they used.
+        on an included test or one in the validation set: the runs and
+        bounds derivations record what they used, and the manifest keeps
+        what the validation scores were computed on.
+    in_validation_set : bool
+        ``True`` when the operator held this test out of training to score
+        the card on (:meth:`CalibrationDataset.with_validation_set`).
+        ``included`` is then ``False`` and the test is in
+        :attr:`CalibrationDataset.validation_tests`.  Never set together
+        with ``excluded_by_user``.
     """
 
     test_uri: str
@@ -353,6 +366,7 @@ class TestManifestEntry:
     file_uri: str = ""
     file_checksum: str = ""
     analysis_uri: str = ""
+    in_validation_set: bool = False
 
 
 def _compute_normalisation_ranges(
@@ -415,9 +429,16 @@ class CalibrationDataset:
     material_uri, material_name : str
         Full URI and display name of the calibrated material.
     tests : list of TestData
-        Included tests that passed DQV gating and CSV loading.
+        Included tests that passed DQV gating and CSV loading: the
+        training set.
     manifest : list of TestManifestEntry
         Audit of every discovered test (included + excluded).
+    validation_tests : list of TestData
+        Tests held out of training to score the card on
+        (:meth:`with_validation_set`); empty when none is held out.
+        Nothing trains on them and they do not move the normalisation
+        ranges; the assessors score the card on them apart from the
+        training tests.
     density : float
         Mass density in kg/m³ (SI).
     specific_heat : float
@@ -515,14 +536,17 @@ class CalibrationDataset:
     # What load() was asked for, defaults filled in
     load_settings: Optional[Dict[str, Any]] = None
 
-    # What :meth:`with_exclusions` thinned this dataset from; read it
-    # through :attr:`as_loaded`.
+    # Tests held out of training to score the card on
+    validation_tests: List[TestData] = field(default_factory=list)
+
+    # What :meth:`with_exclusions` / :meth:`with_validation_set` thinned
+    # this dataset from; read it through :attr:`as_loaded`.
     _as_loaded: Optional["CalibrationDataset"] = field(
         default=None, repr=False, compare=False)
 
     @property
     def as_loaded(self) -> "CalibrationDataset":
-        """This dataset before any manual exclusion; itself when there is none.
+        """This dataset before any manual exclusion or validation set; itself when there is none.
 
         It still holds the excluded tests' arrays, so an exclusion can be
         taken back: ``dataset.as_loaded.with_exclusions(still_excluded)``.
@@ -758,6 +782,72 @@ class CalibrationDataset:
         return replace(
             self,
             tests=kept,
+            manifest=manifest,
+            strain_range=strain_range,
+            strain_rate_range=strain_rate_range,
+            T_star_range=T_star_range,
+            _as_loaded=self.as_loaded,
+        )
+
+    def with_validation_set(
+        self, test_uris: Optional[Iterable[str]]
+    ) -> "CalibrationDataset":
+        """Return a copy with *test_uris* moved from the training set to the validation set.
+
+        A held-out test leaves :attr:`tests`, so the trainer, the fit and
+        the normalisation ranges never see it (as for
+        :meth:`with_exclusions`), and joins :attr:`validation_tests`,
+        which the assessors score the card on.  Applied after
+        :meth:`with_exclusions`: ``as_loaded.with_exclusions(excluded)
+        .with_validation_set(held_out)``.
+
+        Parameters
+        ----------
+        test_uris : iterable of str or None
+            Tests to hold out.  ``None`` or empty returns ``self``.  A URI
+            that names no training test is ignored, as a stale exclusion
+            is: a gate-rejected or excluded test cannot be held out.
+
+        Returns
+        -------
+        CalibrationDataset
+            A new dataset, or ``self`` when nothing moves.  ``self`` is
+            never mutated and stays reachable through :attr:`as_loaded`.
+
+        Notes
+        -----
+        A held-out entry of the manifest keeps its file, checksum and
+        analysis: they say what the validation scores were computed on.
+        """
+        hold = {u for u in (test_uris or ()) if u}
+        if not hold:
+            return self
+        moved = [t for t in self.tests if t.test_uri in hold]
+        if not moved:
+            return self
+        kept = [t for t in self.tests if t.test_uri not in hold]
+        manifest = [
+            replace(
+                e,
+                included=False,
+                in_validation_set=True,
+                exclusion_reason=_VALIDATION_SET_REASON,
+            )
+            if (e.included and e.test_uri in hold)
+            else e
+            for e in self.manifest
+        ]
+        strain_range, strain_rate_range, T_star_range = (
+            _compute_normalisation_ranges(kept)
+        )
+        logger.info(
+            "Validation set: %d of %d tests held out, %d train",
+            len(moved), len(self.tests), len(kept),
+        )
+        return replace(
+            self,
+            tests=kept,
+            validation_tests=[*self.validation_tests, *moved],
             manifest=manifest,
             strain_range=strain_range,
             strain_rate_range=strain_rate_range,
