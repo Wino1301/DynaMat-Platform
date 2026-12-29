@@ -23,6 +23,7 @@ Preparation of the first public release.
 
 ### Changed
 
+- Every quality metric of an SHPB test computed from signal samples records the samples it was computed from, as a start and end index (`dyn:hasStartIndex`, `dyn:hasEndIndex`) on the measurement; each metric declares whether they count on the raw record or on the aligned segment (`dyn:hasIndexSpace`). Until now only the science-window metrics said where they were computed, as the text "15%-85% pulse duration" (`dyn:windowSpec`, now deprecated). `tools/migrations/backfill_measurement_windows.py` adds the indices to stored tests whose values a replay of the test reproduces.
 - The save gate checks a stored SHPB test's pulse duration and amplitudes against the bar wave speed the test was saved with, not the catalog's current one. A stored speed the catalog no longer gives is reported as information and no longer fails the record.
 - Licensing is now split by artefact type: source code under MIT, ontology files under CC BY 4.0.
 - Data sync is opt-in and off by default. A default install never syncs its data tree and shows no hub indicator; its only network access is the update check.
@@ -34,6 +35,7 @@ Preparation of the first public release.
 
 ### Fixed
 
+- The transmitted signal-to-noise ratio (`SNR_trs`) was missing from every elastic (bar-on-bar) test's trust card: it was given the incident pulse's position on the raw record to read the aligned segment, an empty range. It now reads the pulse on the segment. Elastic tests analysed before have it after their next analysis.
 - A non-editable `pip install` shipped no ontology files and a stray top-level package; the wheel now contains every ontology and stylesheet file, and CI checks it against git.
 - The test suite no longer assumes the lab data tree or a notebook environment is present; tests that need lab data skip on a fresh clone.
 - Module READMEs referred to functions that had been renamed (`fit_parameters`, `aggregate_params`, `get_params`, `rebuild_cache`) and to files outside the repository.
