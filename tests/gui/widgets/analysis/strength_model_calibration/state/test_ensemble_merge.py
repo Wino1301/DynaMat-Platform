@@ -229,6 +229,7 @@ class TestComparabilityBlockers:
         "bounds": ({"bounds_uri": "dyn:Other_Bounds_002"}, "Mixed bounds cards"),
         "batches": ({"batch_uris": ("dyn:BATCH_B",)}, "Mixed dataset selections"),
         "excluded": ({"excluded_test_uris": ("dyn:T9",)}, "Mixed dataset selections"),
+        "held_out": ({"validation_test_uris": ("dyn:T8",)}, "Mixed dataset selections"),
         "gates": ({"qm_criteria": (("ccc", "0.5"),)}, "Mixed DQV"),
         "stage": ({"snapshot_stage": "best_clean"}, "Mixed snapshot stages"),
         "degenerate": ({"surface_gate": 0.0}, "Degenerate member"),
@@ -410,6 +411,7 @@ class TestMergedSelection:
             calibration_config_form_data={"dyn:hasStressDropFraction": 0.9},
             quality_measurement_criteria={"dyn:CCCMetric": (">=", 0.9)},
             batch_uris=["dyn:BATCH_A"], excluded_test_uris=["dyn:T3"],
+            validation_test_uris=["dyn:T4"],
         )
         seeds = [SimpleNamespace(seed=i, label=f"s{i}", snapshot_stage="final") for i in range(3)]
         monkeypatch.setattr(CalibrationState, "from_run_folder", lambda *_a: member)
@@ -466,11 +468,12 @@ class TestMergedSelection:
                 for i, (card, digest) in enumerate(recorded, 1)]
         assert merge(runs)["bounds_digests"] == {f"dyn:{c}": d for c, d in digests.items()}
 
-    def test_gates_batches_and_exclusions_reach_the_writer(self, merge):
+    def test_gates_batches_exclusions_and_validation_set_reach_the_writer(self, merge):
         assert merge(_trio())["calibration_config"] == {
             "dyn:hasStressDropFraction": 0.9,
             "quality_measurement_criteria": {"dyn:CCCMetric": (">=", 0.9)},
             "batch_uris": ["dyn:BATCH_A"], "excluded_test_uris": ["dyn:T3"],
+            "validation_test_uris": ["dyn:T4"],
         }
 
 

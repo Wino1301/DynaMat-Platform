@@ -116,6 +116,14 @@ class CalibrationState:
         activity as ``dyn:hasExcludedTest`` and replayed on
         Load / Fork / Continue so a reproduced run trains on the same
         tests rather than the gate-only superset.
+    validation_test_uris : list[str] or None
+        Gate-passing tests the operator held out of training on Page 2's
+        Validation column, to score the card on.  ``None`` or empty means
+        "no validation set".  Applied by Page 2 through
+        :meth:`CalibrationDataset.with_validation_set` after the
+        exclusions; disjoint from :attr:`excluded_test_uris`.  Recorded on
+        the activity as ``dyn:hasValidationSet`` and replayed on
+        Load / Fork / Continue.
     calibration_config_form_data : dict or None
         ``dyn:CalibrationConfig`` form body keyed by property URI.
         Populated by the auto-built form on Page 1; consumed by the
@@ -205,6 +213,7 @@ class CalibrationState:
     quality_measurement_criteria: dict[str, Any] | None = None
     batch_uris: list[str] | None = None
     excluded_test_uris: list[str] | None = None
+    validation_test_uris: list[str] | None = None
     calibration_config_form_data: dict[str, Any] | None = None
     selected_bounds_uri: str | None = None
 
@@ -498,6 +507,10 @@ class CalibrationState:
           tests the operator unchecked on the Dataset Exploration page;
           captured into :attr:`excluded_test_uris`.  Omitted when empty,
           read as "no test was manually dropped".
+        - ``"validation_test_uris"`` (``[test_uri, …]``) — gate-passing
+          tests held out of training as the validation set; captured into
+          :attr:`validation_test_uris`.  Omitted when empty, read as "no
+          validation set".
 
         Earlier code passed only ``calibration_config_form_data`` to
         the writer, which silently dropped the criteria dict —
@@ -522,6 +535,8 @@ class CalibrationState:
             cfg["batch_uris"] = list(self.batch_uris)
         if self.excluded_test_uris:
             cfg["excluded_test_uris"] = list(self.excluded_test_uris)
+        if self.validation_test_uris:
+            cfg["validation_test_uris"] = list(self.validation_test_uris)
         return cfg
 
     def is_ensemble(self) -> bool:
@@ -765,6 +780,11 @@ class CalibrationState:
           today but is not on the run's own list (``prov:wasInformedBy``).
           ``None`` when there is none of either.  Fork and Continue inherit
           it with the rest of the restored state.
+        - ``validation_test_uris`` — the members of the run's
+          ``dyn:hasValidationSet``, held out again through
+          :meth:`CalibrationDataset.with_validation_set` after the
+          exclusions, so a loaded run neither trains on them nor counts
+          them as excluded.  ``None`` when the run held none out.
         - An ensemble merged before 2026-12-19 recorded neither gates,
           batches nor exclusions: they are read from its first member.
         - ``quality_measurement_criteria`` — re-extracted from the

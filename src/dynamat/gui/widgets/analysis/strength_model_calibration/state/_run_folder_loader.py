@@ -39,7 +39,11 @@ Reads only -- no triples are emitted:
   ``dyn:hasEnsembleSize`` / ``dyn:hasSeed`` /
   ``dyn:hasForwardEvalPoints`` / ``dyn:hasMeasurementCriterion`` /
   ``dyn:hasSpecimenBatchFilter`` /
-  ``dyn:hasExcludedTest``.
+  ``dyn:hasExcludedTest`` / ``dyn:hasValidationSet``.
+- ``prov:hadMember`` for the validation set's tests.
+- ``dqv:hasQualityMeasurement`` / ``dqv:isMeasurementOf`` / ``dqv:value``
+  on the card; ``dqv:computedOn`` marks a measurement over the
+  validation set (read apart from the fit's).
 - ``prov:hadMember`` for ensemble->seed card linkage.
 - ``prov:wasInformedBy`` -- the tests the run rests on; the reloaded
   dataset holds no other (:func:`_keep_run_tests`).
@@ -183,6 +187,9 @@ class RunIdentity:
         The dataset selection — which specimen batches were in scope
         and which tests the user unchecked.  Together with the criteria
         below these determine the actual training set.
+    validation_test_uris : tuple of str
+        The tests the run held out of training to score its card on
+        (``dyn:hasValidationSet``); empty when it held none out.
     qm_criteria : tuple
         DQV metric gates, as sorted ``(key, value)`` pairs so two runs
         compare by value.
@@ -233,6 +240,8 @@ class RunIdentity:
     # Empty for a run written before checksums were recorded.
     used_files: tuple[tuple[str, str], ...] = ()
     bounds_digests: tuple[tuple[str, str], ...] = ()
+    # Empty for a run that held no test out.
+    validation_test_uris: tuple[str, ...] = ()
 
 
 def _as_sorted_pairs(mapping: Any) -> tuple:
@@ -311,6 +320,9 @@ def read_run_identity(run_dir: Path) -> RunIdentity:
         batch_uris=tuple(sorted(_parse_batch_filter(activity_graph, activity_uri) or [])),
         excluded_test_uris=tuple(
             sorted(_parse_excluded_tests(activity_graph, activity_uri) or [])
+        ),
+        validation_test_uris=tuple(
+            _parse_validation_set(activity_graph, activity_uri) or ()
         ),
         qm_criteria=_as_sorted_pairs(
             _parse_quality_measurement_criteria(activity_graph, activity_uri)
@@ -519,7 +531,7 @@ def _load_single_seed(
     material_name = _resolve_material_label(ontology_manager, material_uri)
 
     config_form_data = _parse_calibration_config(activity_graph, activity_uri)
-    qm_criteria, batch_uris, excluded_test_uris = (
+    qm_criteria, batch_uris, excluded_test_uris, validation_test_uris = (
         _parse_dataset_selection(activity_graph, activity_uri)
     )
     used_bounds_uri = _read_used_bounds(activity_graph, activity_uri)
@@ -534,6 +546,7 @@ def _load_single_seed(
         ontology_manager, material_uri, config_form_data,
         qm_criteria, model_family=run_model.family,
         batch_uris=batch_uris, excluded_test_uris=excluded_test_uris,
+        validation_test_uris=validation_test_uris,
         bounds_uri=used_bounds_uri,
     )
     dataset, excluded_test_uris = _keep_run_tests(
@@ -574,6 +587,7 @@ def _load_single_seed(
         quality_measurement_criteria=qm_criteria,
         batch_uris=batch_uris,
         excluded_test_uris=excluded_test_uris,
+        validation_test_uris=validation_test_uris,
         calibration_config_form_data=config_form_data,
         selected_bounds_uri=used_bounds_uri,
         dataset=dataset,
@@ -650,7 +664,7 @@ def _load_ensemble(
         # Ensembles merged before 2026-12-19 recorded neither gates, batches
         # nor excluded tests; their members did, and share one selection.
         selection = _parse_dataset_selection(seed_activity_graph, seed_activity_uri)
-    qm_criteria, batch_uris, excluded_test_uris = selection
+    qm_criteria, batch_uris, excluded_test_uris, validation_test_uris = selection
     pinn_form_data = None
     simplified_form_data = None
     if seed_activity_graph is not None and seed_activity_uri is not None:
@@ -671,6 +685,7 @@ def _load_ensemble(
         ontology_manager, material_uri, config_form_data,
         qm_criteria, model_family=run_model.family,
         batch_uris=batch_uris, excluded_test_uris=excluded_test_uris,
+        validation_test_uris=validation_test_uris,
         bounds_uri=used_bounds_uri,
     )
     dataset, excluded_test_uris = _keep_run_tests(
@@ -722,6 +737,7 @@ def _load_ensemble(
         quality_measurement_criteria=qm_criteria,
         batch_uris=batch_uris,
         excluded_test_uris=excluded_test_uris,
+        validation_test_uris=validation_test_uris,
         calibration_config_form_data=config_form_data,
         selected_bounds_uri=used_bounds_uri,
         dataset=dataset,
@@ -1098,12 +1114,13 @@ def _parse_dataset_selection(g, activity_uri):
     Returns
     -------
     tuple
-        ``(qm_criteria, batch_uris, excluded_test_uris)``.
+        ``(qm_criteria, batch_uris, excluded_test_uris, validation_test_uris)``.
     """
     return (
         _parse_quality_measurement_criteria(g, activity_uri),
         _parse_batch_filter(g, activity_uri),
         _parse_excluded_tests(g, activity_uri),
+        _parse_validation_set(g, activity_uri),
     )
 
 
@@ -1131,6 +1148,25 @@ def _parse_excluded_tests(g, activity_uri):
     trained on.
     """
     return _parse_config_uri_set(g, activity_uri, "hasExcludedTest")
+
+
+def _parse_validation_set(g, activity_uri):
+    """Parse dyn:hasValidationSet into the state's ``validation_test_uris`` shape.
+
+    Returns the set's member tests (``prov:hadMember``), sorted, or
+    ``None`` when the run held no test out, which is also what a run
+    written before the predicate existed looks like.  Without it a
+    reloaded run would train on its held-out tests, since they pass the
+    gates and the run's own list does not name them.
+    """
+    cfg_bnode = g.value(activity_uri, URIRef(f"{_DYN}hasCalibrationConfig"))
+    if cfg_bnode is None:
+        return None
+    set_uri = g.value(cfg_bnode, URIRef(f"{_DYN}hasValidationSet"))
+    if set_uri is None:
+        return None
+    members = g.objects(set_uri, URIRef(f"{_PROV}hadMember"))
+    return sorted(str(m) for m in members) or None
 
 
 def _parse_config_uri_set(g, activity_uri, local_name):
@@ -1267,13 +1303,21 @@ def _enrich_identifiability_from_card(uncertainty, card_graph, card_uri, model):
     return uncertainty
 
 
-def _read_dqv_metrics(g, card_uri):
-    """Read DQV quality measurement values off a card."""
+def _read_dqv_metrics(g, card_uri, validation=False):
+    """Read DQV quality measurement values off a card.
+
+    The fit's values by default: the measurements without
+    ``dqv:computedOn``.  ``validation=True`` reads the others, the card's
+    values over its run's validation set (H34); the two share metric
+    names, so a single read would let one overwrite the other.
+    """
     DQV = "http://www.w3.org/ns/dqv#"
     out = {}
     for _s, _p, meas in g.triples(
         (card_uri, URIRef(f"{DQV}hasQualityMeasurement"), None)
     ):
+        if (g.value(meas, URIRef(f"{DQV}computedOn")) is not None) != validation:
+            continue
         metric_uri = g.value(meas, URIRef(f"{DQV}isMeasurementOf"))
         value = g.value(meas, URIRef(f"{DQV}value"))
         if metric_uri is None or value is None:
@@ -1294,6 +1338,7 @@ def _reload_dataset(
     ontology_manager, material_uri, config_form_data,
     qm_criteria, model_family="johnson_cook",
     batch_uris=None, excluded_test_uris=None, bounds_uri=None,
+    validation_test_uris=None,
 ):
     """Reload the CalibrationDataset for material_uri under ``model_family``.
 
@@ -1321,6 +1366,9 @@ def _reload_dataset(
       ``None`` = nothing was hand-excluded.  Replaying the gates without it
       would re-admit every manually dropped test, so the browsed dataset
       would silently disagree with the one the run trained on.
+    - *validation_test_uris* moves the tests recorded on
+      ``dyn:hasValidationSet`` out of training into the validation set,
+      after the exclusions.  ``None`` = none held out.
     - *bounds_uri* pins the bounds card recorded on ``dyn:usedJCBounds`` /
       ``dyn:usedZABounds``, so the reloaded dataset carries the corridor
       (and reference strain rate) the run actually trained under — not
@@ -1345,6 +1393,8 @@ def _reload_dataset(
     dataset = loader.load(material_uri, model=model_family, **kwargs)
     if excluded_test_uris:
         dataset = dataset.with_exclusions(excluded_test_uris)
+    if validation_test_uris:
+        dataset = dataset.with_validation_set(validation_test_uris)
     return dataset
 
 
@@ -1359,7 +1409,10 @@ def _keep_run_tests(dataset, tests, excluded_test_uris, run_name):
     Parameters
     ----------
     dataset : CalibrationDataset
-        The reloaded dataset, gates and recorded exclusions applied.
+        The reloaded dataset, gates, recorded exclusions and validation
+        set applied.  Its validation tests are not training tests, so
+        they are not left out here although the run's list does not name
+        them.
     tests : list of str
         The tests the run rests on (:func:`~dynamat.ontology.run_inputs.run_tests`).
         Empty for a run that recorded none, whose dataset stays as it is.
@@ -1869,6 +1922,7 @@ def _quality_from_card(assessment, card_graph, card_uri, run_name):
     values = _read_dqv_metrics(card_graph, card_uri)
     if not values:
         return assessment
+    validation = quality_summary(_read_dqv_metrics(card_graph, card_uri, validation=True))
     unknown = sorted(set(values) - _CARD_METRICS)
     if unknown:
         logger.warning(
@@ -1884,39 +1938,47 @@ def _quality_from_card(assessment, card_graph, card_uri, run_name):
     if named is not None:
         summary["surface_profile"], summary["surface_profile_version"] = named
     out["summary"] = summary
+    # The validation set's values follow the card the same way; the CSV
+    # keeps its count and IQRs.  No values on the card: none on a re-save.
+    kept = {key: value for key, value in (out.get("validation_summary") or {}).items()
+            if key not in _CARD_SUMMARY_KEYS}
+    out["validation_summary"] = {**kept, **validation} if validation else None
     return out
 
 
 def _reconstruct_assessment(run_dir):
-    """Read assessment/per_test_metrics.csv + material_summary.csv."""
+    """Read the assessment CSVs: the training tests' and the validation set's.
+
+    ``per_test_metrics.csv`` + ``material_summary.csv``, then
+    ``validation_per_test_metrics.csv`` + ``validation_summary.csv`` when
+    the run held tests out (``validation_summary`` is ``None`` otherwise).
+    """
     assessment_dir = run_dir / "assessment"
     per_test_csv = assessment_dir / "per_test_metrics.csv"
     summary_csv = assessment_dir / "material_summary.csv"
     if not per_test_csv.exists() and not summary_csv.exists():
         return None
 
-    per_test = []
-    if per_test_csv.exists():
-        with per_test_csv.open("r", newline="") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                per_test.append({
-                    k: _coerce_csv_value(v) for k, v in row.items()
-                })
-
-    summary = {}
-    if summary_csv.exists():
-        with summary_csv.open("r", newline="") as f:
-            reader = csv.DictReader(f)
-            for row in reader:
-                summary = {k: _coerce_csv_value(v) for k, v in row.items()}
-                break
-
+    validation_rows = _read_csv_rows(assessment_dir / "validation_per_test_metrics.csv")
     return {
-        "per_test": per_test,
-        "summary": summary,
+        "per_test": _read_csv_rows(per_test_csv),
+        "summary": next(iter(_read_csv_rows(summary_csv)), {}),
         "per_test_arrays": {},
+        "validation_per_test": validation_rows,
+        "validation_summary": next(
+            iter(_read_csv_rows(assessment_dir / "validation_summary.csv")), None,
+        ),
+        "validation_per_test_arrays": {},
     }
+
+
+def _read_csv_rows(path):
+    """Rows of an assessment CSV, cells coerced; ``[]`` when it does not exist."""
+    if not path.exists():
+        return []
+    with path.open("r", newline="") as f:
+        return [{k: _coerce_csv_value(v) for k, v in row.items()}
+                for row in csv.DictReader(f)]
 
 
 def _coerce_csv_value(value):

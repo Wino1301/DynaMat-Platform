@@ -151,7 +151,8 @@ class TestSelection:
     model_family : str
         ``"johnson_cook"`` or ``"zerilli_armstrong"``.
     batch_uris, excluded_test_uris : list of str or None
-        The batches loaded and the tests left out by hand.
+        The batches loaded and the tests left out: by hand, or held out
+        as the calibration's validation set.
     quality_measurement_criteria : dict or None
         The trust-card filters.
     calibration_config_form_data : dict or None
@@ -170,8 +171,19 @@ class TestSelection:
 
     @classmethod
     def of(cls, state: "CalibrationState") -> "TestSelection":
-        """The selection *state* holds (copied: the two wizards do not share it)."""
-        return cls(**{name: copy.deepcopy(getattr(state, name)) for name in _FIELDS})
+        """The selection *state* holds (copied: the two wizards do not share it).
+
+        The tests *state* holds out as its validation set are left out with
+        its exclusions: a bounds card fitted to them would carry them into
+        the training through its corridors.
+        """
+        fields = {name: copy.deepcopy(getattr(state, name)) for name in _FIELDS}
+        held_out = getattr(state, "validation_test_uris", None) or ()
+        if held_out:
+            fields["excluded_test_uris"] = sorted(
+                {*(fields["excluded_test_uris"] or ()), *held_out}
+            )
+        return cls(**fields)
 
     def apply_to(self, state: "CalibrationState") -> None:
         """Set *state*'s selection fields to this selection's."""

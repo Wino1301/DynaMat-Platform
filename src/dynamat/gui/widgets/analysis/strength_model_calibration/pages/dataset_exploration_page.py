@@ -38,11 +38,21 @@ a saved run is browsed (view mode).  The resulting URI
 set is recorded as ``dyn:hasExcludedTest`` and replayed on
 Load / Fork / Continue.
 
+The Validation column holds a test out of training without excluding
+it: the test leaves the training set (and the normalisation ranges)
+through :meth:`CalibrationDataset.with_validation_set`, and the
+assessors score the card on it.  Its Include box is cleared and locked
+while it is held out; unchecking Validation puts it back in training.
+Held-out tests are drawn dashed.  The set is recorded as
+``dyn:hasValidationSet`` and replayed like the exclusions.
+
 Ontology Terms
 --------------
 Properties:
 - ``dyn:hasExcludedTest`` — the manual exclusion set, written on the
   run's ``dyn:CalibrationConfig`` from this page's checkboxes
+- ``dyn:hasValidationSet`` — the held-out tests, from the Validation
+  checkboxes
 - ``dyn:Metric_FBC_Plateau`` — the DQV metric shown in the FBC column
 - ``dyn:hasStressDropFraction``, ``dyn:hasMinStressThreshold``,
   ``dyn:hasMinStrainThreshold``, ``dyn:hasEquilibriumGatedStart`` —
@@ -53,13 +63,15 @@ Reads from :class:`CalibrationState`:
 - ``material_uri``
 - ``quality_measurement_criteria``
 - ``batch_uris``
-- ``excluded_test_uris`` (re-applied to a fresh load)
+- ``excluded_test_uris`` and ``validation_test_uris`` (re-applied to a
+  fresh load)
 
 Writes:
 
 - ``dataset`` (set by the worker on success, re-derived on every
-  Include toggle)
+  Include or Validation toggle)
 - ``excluded_test_uris``
+- ``validation_test_uris``
 """
 
 import logging
@@ -98,9 +110,14 @@ _DIM_GRAY_ALPHA = 0.12       # excluded preamble / tail on a dimmed test (Loadin
 # Manifest column carrying the Include checkbox.  Toggling it drops the
 # test from the training set; every other column is display-only.
 _COL_INCLUDE = 4
+# Manifest column carrying the Validation checkbox: holds the test out of
+# training to score the card on.
+_COL_VALIDATION = 5
 # Manifest column carrying the exclusion reason, rewritten in place when
 # a checkbox toggles so the table never has to be rebuilt mid-edit.
-_COL_REASON = 5
+_COL_REASON = 6
+# Line style of a held-out (validation) test's curves.
+_VALIDATION_LINESTYLE = "--"
 
 # How the "settings changed" message names each loader setting.
 _SETTING_LABELS = {
@@ -209,9 +226,9 @@ class DatasetExplorationPage(BaseWizardPage):
         table_group = self._create_group_box("Discovered Tests")
         tg = QVBoxLayout(table_group)
 
-        self._manifest_table = QTableWidget(0, 6)
+        self._manifest_table = QTableWidget(0, 7)
         self._manifest_table.setHorizontalHeaderLabels([
-            "Test ID", "Specimen", "Strain Rate", "FBC", "Include", "Reason",
+            "Test ID", "Specimen", "Strain Rate", "FBC", "Include", "Validation", "Reason",
         ])
         # Let columns keep their natural width so the horizontal
         # scrollbar appears when the total exceeds the pane width —
@@ -277,7 +294,7 @@ class DatasetExplorationPage(BaseWizardPage):
         )
         self._plots["loading_windows"], self._legends["loading_windows"] = self._add_plot_tab(
             plot_tabs, "Loading Windows",
-            caption="Light gray = excluded · Color = used for training",
+            caption="Light gray = excluded · Color = used for training · Dashed = validation set",
         )
         rp.addWidget(plot_tabs, stretch=1)
 
@@ -379,8 +396,8 @@ class DatasetExplorationPage(BaseWizardPage):
     def _on_data_loaded(self, dataset) -> None:
         """Loader succeeded — stash + render.
 
-        Any manual exclusions already on state are re-applied to the
-        fresh load.  Reloading after a gate tweak is an edit to the
+        Any manual exclusions and validation set already on state are
+        re-applied to the fresh load.  Reloading after a gate tweak is an edit to the
         *gates*, so silently re-admitting tests the user had deliberately
         unchecked would undo a separate decision.  URIs that no longer
         match a discovered test (the batch filter narrowed, a gate now
@@ -388,7 +405,8 @@ class DatasetExplorationPage(BaseWizardPage):
         """
         self.hide_progress()
         self._load_btn.setEnabled(True)
-        derived = dataset.with_exclusions(self.state.excluded_test_uris)
+        derived = dataset.with_exclusions(self.state.excluded_test_uris).with_validation_set(
+            self.state.validation_test_uris)
         self.state.dataset = derived
         self._render_dataset(derived)
 
@@ -438,6 +456,10 @@ class DatasetExplorationPage(BaseWizardPage):
                 self._build_include_item(entry, entry.test_uri in checkable),
             )
             self._manifest_table.setItem(
+                row, _COL_VALIDATION,
+                self._build_validation_item(entry, entry.test_uri in checkable),
+            )
+            self._manifest_table.setItem(
                 row, _COL_REASON, QTableWidgetItem(entry.exclusion_reason or ""),
             )
         self._manifest_table.resizeColumnsToContents()
@@ -465,9 +487,24 @@ class DatasetExplorationPage(BaseWizardPage):
             return set()
         return {t.test_uri for t in self._rendered_dataset.as_loaded.tests}
 
-    @staticmethod
-    def _build_include_item(entry, checkable: bool) -> QTableWidgetItem:
+    @classmethod
+    def _build_include_item(cls, entry, checkable: bool) -> QTableWidgetItem:
         """Build the Include cell for one manifest row.
+
+        See :meth:`_style_include_item`, which a toggle reapplies in place.
+
+        Returns
+        -------
+        QTableWidgetItem
+            Checked when the test is in the training set.
+        """
+        item = QTableWidgetItem()
+        cls._style_include_item(item, entry, checkable)
+        return item
+
+    @staticmethod
+    def _style_include_item(item: QTableWidgetItem, entry, checkable: bool) -> None:
+        """Set the Include cell's check state, lock and tooltip for one row.
 
         Parameters
         ----------
@@ -478,19 +515,20 @@ class DatasetExplorationPage(BaseWizardPage):
             :meth:`_reinstatable_test_uris`).  A locked row still shows
             its state as a checkbox — greyed rather than absent, so the
             column reads uniformly — but refuses the click and explains
-            why on hover.
-
-        Returns
-        -------
-        QTableWidgetItem
-            Checked when the test is in the training set.
+            why on hover.  A held-out row is locked too, while it is held
+            out.
         """
-        item = QTableWidgetItem()
+        # Back to the palette's text color: a restyle may follow a red one.
+        item.setData(Qt.ItemDataRole.ForegroundRole, None)
         flags = item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable
-        if checkable:
+        if checkable and entry.in_validation_set:
+            item.setToolTip(
+                "Held out for validation. Uncheck Validation to train on it."
+            )
+        elif checkable:
             flags |= Qt.ItemFlag.ItemIsUserCheckable
             item.setToolTip("Uncheck to drop this test from the training set.")
-        elif entry.included or entry.excluded_by_user:
+        elif entry.included or entry.excluded_by_user or entry.in_validation_set:
             item.setToolTip(
                 "A saved run is shown with the tests it was calibrated on. "
                 "Fork it to change them."
@@ -504,6 +542,35 @@ class DatasetExplorationPage(BaseWizardPage):
         item.setFlags(flags)
         item.setCheckState(
             Qt.CheckState.Checked if entry.included else Qt.CheckState.Unchecked
+        )
+
+    @staticmethod
+    def _build_validation_item(entry, checkable: bool) -> QTableWidgetItem:
+        """Build the Validation cell for one manifest row.
+
+        Parameters
+        ----------
+        entry : TestManifestEntry
+            Row the cell belongs to.
+        checkable : bool
+            Whether the user may toggle this row, as for the Include cell.
+
+        Returns
+        -------
+        QTableWidgetItem
+            Checked when the test is held out as the validation set.
+        """
+        item = QTableWidgetItem()
+        flags = item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable
+        if checkable:
+            flags |= Qt.ItemFlag.ItemIsUserCheckable
+            item.setToolTip(
+                "Check to hold this test out of training and score the card "
+                "on it (the validation set)."
+            )
+        item.setFlags(flags)
+        item.setCheckState(
+            Qt.CheckState.Checked if entry.in_validation_set else Qt.CheckState.Unchecked
         )
         return item
 
@@ -520,9 +587,12 @@ class DatasetExplorationPage(BaseWizardPage):
         n_total = len(dataset.manifest)
         n_included = len(dataset.tests)
         n_manual = sum(1 for e in dataset.manifest if e.excluded_by_user)
-        n_gated = n_total - n_included - n_manual
+        n_held = len(dataset.validation_tests)
+        n_gated = n_total - n_included - n_manual - n_held
 
         bits = [f"{n_included} tests included"]
+        if n_held:
+            bits.append(f"{n_held} held out for validation")
         if n_gated:
             bits.append(f"{n_gated} excluded by gates")
         if n_manual:
@@ -560,10 +630,18 @@ class DatasetExplorationPage(BaseWizardPage):
         Parameters
         ----------
         item : QTableWidgetItem
-            The changed cell.  Ignored unless it is an Include cell.
+            The changed cell.  Ignored unless it is an Include or a
+            Validation cell.  Unchecking Validation puts the test back in
+            training, so its Include box is checked first.
         """
-        if self._populating or item.column() != _COL_INCLUDE:
+        if self._populating or item.column() not in (_COL_INCLUDE, _COL_VALIDATION):
             return
+        if item.column() == _COL_VALIDATION and item.checkState() == Qt.CheckState.Unchecked:
+            include = self._manifest_table.item(item.row(), _COL_INCLUDE)
+            if include is not None:
+                self._populating = True
+                include.setCheckState(Qt.CheckState.Checked)
+                self._populating = False
         self._apply_exclusions()
 
     def _apply_exclusions(self) -> None:
@@ -578,9 +656,12 @@ class DatasetExplorationPage(BaseWizardPage):
         cells are rewritten in place.  Rebuilding mid-edit would reset
         the selection and fight the click that triggered this.
         """
-        excluded = self._collect_excluded_uris()
+        held_out = self._collect_checked_uris(_COL_VALIDATION)
+        excluded = [uri for uri in self._collect_excluded_uris() if uri not in held_out]
         self.state.excluded_test_uris = excluded or None
-        derived = self._rendered_dataset.as_loaded.with_exclusions(excluded)
+        self.state.validation_test_uris = held_out or None
+        derived = self._rendered_dataset.as_loaded.with_exclusions(
+            excluded).with_validation_set(held_out)
         # A model change that found no bounds dropped the dataset from the
         # state until the next load; a toggle must not bring it back.
         if self.state.has_dataset():
@@ -588,11 +669,15 @@ class DatasetExplorationPage(BaseWizardPage):
         self._rendered_dataset = derived
         self._manifest_cache = list(derived.manifest)
 
+        checkable = self._reinstatable_test_uris()
         self._populating = True
         for row, entry in enumerate(derived.manifest):
             reason_item = self._manifest_table.item(row, _COL_REASON)
             if reason_item is not None:
                 reason_item.setText(entry.exclusion_reason or "")
+            include = self._manifest_table.item(row, _COL_INCLUDE)
+            if include is not None:
+                self._style_include_item(include, entry, entry.test_uri in checkable)
         self._populating = False
 
         self._refresh_summary(derived)
@@ -614,7 +699,8 @@ class DatasetExplorationPage(BaseWizardPage):
         Returns
         -------
         list of str
-            Test URIs to drop, in manifest order.
+            Test URIs to drop, in manifest order.  A held-out row's
+            Include box is unchecked too; the caller leaves those out.
         """
         checkable = self._reinstatable_test_uris()
         excluded = []
@@ -625,6 +711,24 @@ class DatasetExplorationPage(BaseWizardPage):
             if item is not None and item.checkState() == Qt.CheckState.Unchecked:
                 excluded.append(entry.test_uri)
         return excluded
+
+    def _collect_checked_uris(self, column: int) -> list[str]:
+        """Read the checked, user-togglable rows of *column* out of the table.
+
+        Returns
+        -------
+        list of str
+            Test URIs, in manifest order.
+        """
+        checkable = self._reinstatable_test_uris()
+        checked = []
+        for row, entry in enumerate(self._manifest_cache):
+            if entry.test_uri not in checkable:
+                continue
+            item = self._manifest_table.item(row, column)
+            if item is not None and item.checkState() == Qt.CheckState.Checked:
+                checked.append(entry.test_uri)
+        return checked
 
     # ------------------------------------------------------------------
     # Selection → highlight
@@ -693,6 +797,8 @@ class DatasetExplorationPage(BaseWizardPage):
             bits.append(f"rate={entry.strain_rate_mean:.0f}/s")
         if entry.included:
             bits.append("included")
+        elif entry.in_validation_set:
+            bits.append("held out for validation (dashed)")
         else:
             reason = entry.exclusion_reason or "gate failure"
             bits.append(f"excluded — not plotted ({reason})")
@@ -800,9 +906,11 @@ class DatasetExplorationPage(BaseWizardPage):
         :attr:`_highlight_test_id`-last order because ``add_trace``
         takes no ``zorder`` — call order is draw order.  A curve is named
         after its test and the value it is colored by, so a data export
-        carries what the colors stood for.
+        carries what the colors stood for.  Held-out (validation) tests are
+        drawn after the training tests, dashed.
         """
-        tests = dataset.tests
+        tests = [*dataset.tests, *dataset.validation_tests]
+        held = {t.test_uri for t in dataset.validation_tests}
         for plot in self._plots.values():
             if plot:
                 plot.clear()
@@ -820,7 +928,11 @@ class DatasetExplorationPage(BaseWizardPage):
         field = self._color_combo.field().among(
             [self._color_tests.index(test.test_uri) for test in tests])
         colors = field_colors(field)
-        labels = [field.tag(test.test_id, i) for i, test in enumerate(tests)]
+        labels = [
+            field.tag(test.test_id, i) + (" (validation)" if test.test_uri in held else "")
+            for i, test in enumerate(tests)
+        ]
+        styles = [_VALIDATION_LINESTYLE if t.test_uri in held else "-" for t in tests]
 
         # Stable sort on a False/True key: dimmed tests keep their
         # original order and the highlighted one moves to the end.
@@ -841,7 +953,7 @@ class DatasetExplorationPage(BaseWizardPage):
                 p1.add_trace(
                     test.strain, test.stress,
                     label=labels[i], color=c,
-                    linewidth=lw, alpha=alpha,
+                    linewidth=lw, alpha=alpha, linestyle=styles[i],
                 )
             p1.set_xlabel("True Strain")
             p1.set_ylabel("True Stress (MPa)")
@@ -860,7 +972,7 @@ class DatasetExplorationPage(BaseWizardPage):
                 p2.add_trace(
                     test.strain, test.T_star,
                     label=labels[i], color=c,
-                    linewidth=lw, alpha=alpha,
+                    linewidth=lw, alpha=alpha, linestyle=styles[i],
                 )
             p2.set_xlabel("True Strain")
             p2.set_ylabel("T* (homologous temperature)")
@@ -922,7 +1034,7 @@ class DatasetExplorationPage(BaseWizardPage):
                 p3.add_trace(
                     strain[i_s : i_e + 1], stress[i_s : i_e + 1],
                     label=labels[i], color=c,
-                    linewidth=lw, alpha=alpha,
+                    linewidth=lw, alpha=alpha, linestyle=styles[i],
                 )
             p3.set_xlabel("True Strain")
             p3.set_ylabel("True Stress (MPa)")
@@ -977,11 +1089,11 @@ class DatasetExplorationPage(BaseWizardPage):
             return False
 
         if len(self.state.dataset.tests) == 0:
-            if self.state.excluded_test_uris:
+            if self.state.excluded_test_uris or self.state.validation_test_uris:
                 self.show_warning(
                     "No Tests",
-                    "Every remaining test has been unchecked. Re-check at "
-                    "least one test in the manifest to continue.",
+                    "Every remaining test has been unchecked or held out for "
+                    "validation. Train on at least one test to continue.",
                 )
             else:
                 self.show_warning(

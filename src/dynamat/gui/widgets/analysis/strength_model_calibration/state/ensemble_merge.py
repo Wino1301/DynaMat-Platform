@@ -338,10 +338,12 @@ def check_mergeable(
 
     selections = _distinct(identities, "batch_uris")
     exclusions = _distinct(identities, "excluded_test_uris")
-    if len(selections) > 1 or len(exclusions) > 1:
+    held_out = _distinct(identities, "validation_test_uris")
+    if len(selections) > 1 or len(exclusions) > 1 or len(held_out) > 1:
         comparability.append(
-            "Mixed dataset selections (specimen batches or excluded "
-            "tests). Members were not trained against the same data."
+            "Mixed dataset selections (specimen batches, excluded or "
+            "held-out tests). Members were not trained against the same "
+            "data, or not scored on the same validation set."
         )
 
     if len(_distinct(identities, "qm_criteria")) > 1:

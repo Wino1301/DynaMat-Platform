@@ -59,7 +59,9 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.state import (
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.state._run_folder_loader import (
     _parse_batch_filter,
+    _parse_dataset_selection,
     _parse_excluded_tests,
+    _parse_validation_set,
     _read_used_bounds,
     _reload_dataset,
 )
@@ -172,6 +174,46 @@ class TestExcludedTestRoundTrip:
         assert _parse_excluded_tests(graph, activity) == [f"{DYN_NS}Test_X"]
 
 
+class TestValidationSetRoundTrip:
+    """``dyn:hasValidationSet`` — the tests held out to score the card on (H34)."""
+
+    def test_written_set_parses_back_sorted(self, writer):
+        tests = [f"{DYN_NS}Test_B", f"{DYN_NS}Test_A"]
+        graph, activity = _write_config(writer, {"validation_test_uris": tests})
+        assert _parse_validation_set(graph, activity) == sorted(tests)
+
+    def test_the_set_is_a_named_node_of_the_activity(self, writer):
+        """The card's measurements name it, so it must not be a blank node."""
+        graph, activity = _write_config(
+            writer, {"validation_test_uris": [f"{DYN_NS}Test_A"]})
+        cfg = graph.value(activity, URIRef(f"{DYN_NS}hasCalibrationConfig"))
+        set_uri = graph.value(cfg, URIRef(f"{DYN_NS}hasValidationSet"))
+        assert set_uri == URIRef(f"{DYN_NS}TestActivity_ValidationSet")
+        assert (set_uri, None, URIRef(f"{DYN_NS}ValidationSet")) in graph
+
+    def test_held_out_tests_are_not_excluded(self, writer):
+        graph, activity = _write_config(writer, {
+            "excluded_test_uris": [f"{DYN_NS}Test_X"],
+            "validation_test_uris": [f"{DYN_NS}Test_V"],
+        })
+        assert _parse_excluded_tests(graph, activity) == [f"{DYN_NS}Test_X"]
+        assert _parse_validation_set(graph, activity) == [f"{DYN_NS}Test_V"]
+
+    def test_no_set_parses_as_none(self, writer):
+        for cfg in ({}, {"validation_test_uris": []}):
+            graph, activity = _write_config(writer, cfg)
+            assert _parse_validation_set(graph, activity) is None
+            assert graph.value(predicate=URIRef(f"{DYN_NS}hasValidationSet")) is None
+
+    def test_missing_config_bnode_parses_as_none(self):
+        assert _parse_validation_set(Graph(), URIRef(f"{DYN_NS}TestActivity")) is None
+
+    def test_the_selection_carries_it(self, writer):
+        graph, activity = _write_config(
+            writer, {"validation_test_uris": [f"{DYN_NS}Test_V"]})
+        assert _parse_dataset_selection(graph, activity)[3] == [f"{DYN_NS}Test_V"]
+
+
 class TestReloadDatasetForwarding:
     """``_reload_dataset`` must re-apply every gate the TTL recorded."""
 
@@ -188,6 +230,12 @@ class TestReloadDatasetForwarding:
         class _FakeDataset:
             def with_exclusions(self, uris):
                 calls["_exclusions"] = list(uris)
+                calls.setdefault("_order", []).append("exclusions")
+                return self
+
+            def with_validation_set(self, uris):
+                calls["_validation"] = list(uris)
+                calls.setdefault("_order", []).append("validation")
                 return self
 
         class _FakeLoader:
@@ -212,6 +260,24 @@ class TestReloadDatasetForwarding:
         assert captured["_exclusions"] == [f"{DYN_NS}Test_X"]
         # Not a discovery argument — the loader must never see it.
         assert "excluded_test_uris" not in captured
+
+    def test_holds_out_the_validation_set_after_the_exclusions(self, captured):
+        _reload_dataset(
+            ontology_manager=None, material_uri="dyn:SS316",
+            config_form_data=None, qm_criteria=None,
+            excluded_test_uris=[f"{DYN_NS}Test_X"],
+            validation_test_uris=[f"{DYN_NS}Test_V"],
+        )
+        assert captured["_validation"] == [f"{DYN_NS}Test_V"]
+        assert captured["_order"] == ["exclusions", "validation"]
+        assert "validation_test_uris" not in captured
+
+    def test_skips_the_validation_pass_when_none_recorded(self, captured):
+        _reload_dataset(
+            ontology_manager=None, material_uri="dyn:SS316",
+            config_form_data=None, qm_criteria=None,
+        )
+        assert "_validation" not in captured
 
     def test_skips_exclusion_pass_when_none_recorded(self, captured):
         _reload_dataset(

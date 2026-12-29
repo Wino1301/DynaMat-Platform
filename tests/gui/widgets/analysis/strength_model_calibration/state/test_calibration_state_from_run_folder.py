@@ -1537,6 +1537,64 @@ class TestQualityFromCard:
         assert "FutureMetric" not in summary
 
 
+class TestValidationFromCard:
+    """The card's values over its validation set are read apart (H34)."""
+
+    @staticmethod
+    def _card(fit, validation):
+        g, card = _card_with_quality(fit)
+        for local, value in validation.items():
+            meas = BNode()
+            g.add((card, URIRef(DQV + "hasQualityMeasurement"), meas))
+            g.add((meas, URIRef(DQV + "isMeasurementOf"), URIRef(DYN_NS + local)))
+            g.add((meas, URIRef(DQV + "value"), Literal(value, datatype=XSD.double)))
+            g.add((meas, URIRef(DQV + "computedOn"), URIRef(DYN_NS + "Run_ValidationSet")))
+        return g, card
+
+    def test_a_validation_value_does_not_overwrite_the_fits(self):
+        g, card = self._card({"RMSEMetric": 6.1}, {"RMSEMetric": 31.0})
+        out = _quality_from_card(_stale_assessment(), g, card, "run")
+        assert out["summary"]["RMSE_median"] == 6.1
+        assert out["validation_summary"] == {"RMSE_median": 31.0}
+
+    def test_the_csv_keeps_its_count_and_spread(self):
+        g, card = self._card({"RMSEMetric": 6.1}, {"RMSEMetric": 31.0})
+        stale = {**_stale_assessment(),
+                 "validation_summary": {"RMSE_median": 29.0, "RMSE_iqr": 3.0, "n_tests": 3}}
+        out = _quality_from_card(stale, g, card, "run")
+        assert out["validation_summary"] == {"RMSE_median": 31.0, "RMSE_iqr": 3.0, "n_tests": 3}
+
+    def test_the_validation_csvs_are_read_back(self, tmp_path):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state._run_folder_loader import (
+            _reconstruct_assessment,
+        )
+        out = tmp_path / "assessment"
+        out.mkdir()
+        (out / "per_test_metrics.csv").write_text("test_id,RMSE\nT1,5.0\n")
+        (out / "material_summary.csv").write_text("RMSE_median,n_tests\n5.0,1\n")
+        (out / "validation_per_test_metrics.csv").write_text("test_id,RMSE\nV1,30.0\n")
+        (out / "validation_summary.csv").write_text("RMSE_median,n_tests\n30.0,1\n")
+        assessment = _reconstruct_assessment(tmp_path)
+        assert assessment["summary"] == {"RMSE_median": 5.0, "n_tests": 1}
+        assert assessment["validation_per_test"] == [{"test_id": "V1", "RMSE": 30.0}]
+        assert assessment["validation_summary"] == {"RMSE_median": 30.0, "n_tests": 1}
+
+    def test_a_run_that_held_nothing_out(self, tmp_path):
+        from dynamat.gui.widgets.analysis.strength_model_calibration.state._run_folder_loader import (
+            _reconstruct_assessment,
+        )
+        (tmp_path / "assessment").mkdir()
+        (tmp_path / "assessment" / "material_summary.csv").write_text("RMSE_median\n5.0\n")
+        assessment = _reconstruct_assessment(tmp_path)
+        assert assessment["validation_per_test"] == []
+        assert assessment["validation_summary"] is None
+
+    def test_no_values_on_the_card_none_on_a_resave(self):
+        g, card = self._card({"RMSEMetric": 6.1}, {})
+        stale = {**_stale_assessment(), "validation_summary": {"RMSE_median": 29.0}}
+        assert _quality_from_card(stale, g, card, "run")["validation_summary"] is None
+
+
 def _add_card_quality(card_path, values, profile):
     """Add quality values and a profile link to a hand-written card TTL."""
     g = Graph().parse(str(card_path), format="turtle")
