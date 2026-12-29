@@ -33,8 +33,11 @@ import numpy as np
 import pytest
 
 from dynamat.models.calibration.io._metrics import (
+    FIT_QUALITY_KEYS,
     autocorrelation_lag1,
     concordance_correlation,
+    fit_quality_row,
+    fit_quality_summary,
     max_abs_error,
     mean_bias,
     nrmse,
@@ -243,3 +246,50 @@ class TestAutocorrelationLag1:
     def test_returns_plain_python_float(self):
         result = autocorrelation_lag1(np.array([1.0, 2.0, 3.0]))
         assert type(result) is float
+
+
+# ============================================================================
+# fit_quality_row / fit_quality_summary
+# ============================================================================
+
+class TestFitQualityRow:
+
+    @staticmethod
+    def _test():
+        from types import SimpleNamespace
+        stress = np.array([100.0, 200.0, 300.0, 400.0, 999.0])
+        return SimpleNamespace(
+            test_id="T1", specimen_id="S1", stress=stress,
+            strain_rate=np.array([1000.0, 1000.0, 3000.0, 3000.0, 0.0]),
+            assessment_mask=np.array([True, True, True, True, False]),
+        )
+
+    def test_reduces_over_the_assessment_window(self):
+        test = self._test()
+        pred = test.stress + np.array([10.0, 10.0, 10.0, 10.0, 5000.0])
+        row = fit_quality_row(test, pred)
+        assert row["n_points"] == 4
+        assert row["mean_bias"] == pytest.approx(10.0)
+        assert row["max_abs_error"] == pytest.approx(10.0)
+        assert row["strain_rate_mean"] == pytest.approx(2000.0)
+
+    def test_carries_the_identifiers_and_the_six_metrics(self):
+        row = fit_quality_row(self._test(), self._test().stress)
+        assert list(row) == [
+            "test_id", "specimen_id", "n_points", "strain_rate_mean", *FIT_QUALITY_KEYS,
+        ]
+
+
+class TestFitQualitySummary:
+
+    def test_median_iqr_and_count(self):
+        rows = [dict.fromkeys(FIT_QUALITY_KEYS, v) for v in (1.0, 2.0, 3.0)]
+        summary = fit_quality_summary(rows)
+        assert summary["RMSE_median"] == pytest.approx(2.0)
+        assert summary["RMSE_iqr"] == pytest.approx(1.0)
+        assert summary["n_tests"] == 3
+
+    def test_no_rows_gives_none(self):
+        summary = fit_quality_summary([])
+        assert all(summary[f"{k}_median"] is None for k in FIT_QUALITY_KEYS)
+        assert summary["n_tests"] == 0

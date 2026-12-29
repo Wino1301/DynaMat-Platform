@@ -51,6 +51,7 @@ _EXPECTED_ALL = {
     # The card's quality values, from an assessment summary and back.
     "quality_measurements",
     "quality_summary",
+    "validation_measurements",
     # Run-name identity helpers — the token these writers embed in every
     # card / activity URI, parsed back out by downstream display code.
     "RUN_NAME_RE",
@@ -58,6 +59,8 @@ _EXPECTED_ALL = {
     "parse_run_name",
     "run_display_label",
     "run_name_from_card_uri",
+    # The URI of the tests a run held out, shared by its config and card.
+    "validation_set_uri",
     # Token surgery: substituting the sequence (the Export page's
     # renumber) and minting the card URI a run name names.
     "renumbered_run_name",

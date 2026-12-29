@@ -110,10 +110,13 @@ Public API
 - :func:`applicability_conditions` — a card's ``applicability`` payload
   (see :mod:`.applicability`).
 - :func:`quality_measurements` / :func:`quality_summary` — a card's quality
-  values from an assessment summary, and back (see :mod:`.quality_metrics`).
+  values from an assessment summary, and back; :func:`validation_measurements`
+  — the fit-quality values over the run's validation set (see
+  :mod:`.quality_metrics`).
 - :class:`RunName`, :func:`parse_run_name`, :func:`renumbered_run_name`,
   :func:`run_display_label`, :func:`card_local_name`,
-  :func:`run_name_from_card_uri`, :data:`RUN_NAME_RE` — the run-name
+  :func:`run_name_from_card_uri`, :func:`validation_set_uri`,
+  :data:`RUN_NAME_RE` — the run-name
   identity token these writers embed in every card / activity URI,
   parsed back out for display, renumbered in place, and mapped to and
   from the card URI it names (see :mod:`.run_names`).
@@ -121,7 +124,7 @@ Public API
 
 from .applicability import applicability_conditions
 from .ensemble_writer import EnsembleTTLWriter
-from .quality_metrics import quality_measurements, quality_summary
+from .quality_metrics import quality_measurements, quality_summary, validation_measurements
 from .json_writer import TrainingCardWriter
 from .run_names import (
     RUN_NAME_RE,
@@ -131,6 +134,7 @@ from .run_names import (
     renumbered_run_name,
     run_display_label,
     run_name_from_card_uri,
+    validation_set_uri,
 )
 from .ttl_writer import JC_PARAM_MAP, CalibrationTTLWriter
 
@@ -142,6 +146,7 @@ __all__ = [
     "applicability_conditions",
     "quality_measurements",
     "quality_summary",
+    "validation_measurements",
     "RUN_NAME_RE",
     "RunName",
     "card_local_name",
@@ -149,4 +154,5 @@ __all__ = [
     "renumbered_run_name",
     "run_display_label",
     "run_name_from_card_uri",
+    "validation_set_uri",
 ]
