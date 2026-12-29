@@ -354,7 +354,36 @@ dyn:hasExcludedTest rdf:type owl:ObjectProperty ;
     rdfs:domain dyn:CalibrationConfig ;
     rdfs:range dyn:MechanicalTest ;
     rdfs:label "Excluded Test"@en ;
-    rdfs:comment "One test the operator manually excluded from the calibration's training set despite it passing every quality gate. Repeatable — the full set of triples is the exclusion list, and no triple at all means every discovered test that passed the gates was used. Written from the Include checkboxes on the wizard's Dataset Exploration page and replayed on Load/Fork/Continue, so a recorded run reproduces the same training set rather than a gate-only superset. Gate-excluded tests are never listed here; their reason lives in the run's training_card.json manifest."@en .
+    rdfs:comment "One test the operator manually excluded from the calibration's training set despite it passing every quality gate. Repeatable — the full set of triples is the exclusion list, and no triple at all means every discovered test that passed the gates was used. Written from the Include checkboxes on the wizard's Dataset Exploration page and replayed on Load/Fork/Continue, so a recorded run reproduces the same training set rather than a gate-only superset. Gate-excluded tests are never listed here; their reason lives in the run's training_card.json manifest. A test held out to score the card is not excluded: it is in the run's dyn:hasValidationSet."@en .
+
+# ── Validation Set (held-out tests) ──
+#
+# Tests the operator held out of training to score the card on data it
+# never saw: the validation set of machine-learning practice, as in a
+# leave-out campaign (the SS316 LOBO runs held out 0039-0041).  Not an
+# exclusion: dyn:hasExcludedTest records tests judged unusable, this
+# records usable tests kept back on purpose, and the assessors score the
+# card on them.  The card states those scores as dqv:QualityMeasurement
+# nodes whose dqv:computedOn names the set; its fit metrics, computed on
+# the training tests, carry no dqv:computedOn.
+#
+# The set is a named node of the activity's file, <run>_ValidationSet, so
+# the card's measurements can name it.  A test in it is neither trained
+# on (prov:used / prov:wasInformedBy / prov:qualifiedUsage stay the
+# training set) nor in dyn:hasExcludedTest.  Authored through the
+# manifest table's Validation checkboxes and replayed on
+# Load/Fork/Continue; no GUI annotations, as dyn:hasExcludedTest.
+
+dyn:ValidationSet rdf:type owl:Class ;
+    rdfs:subClassOf prov:Collection ;
+    rdfs:label "Validation Set"@en ;
+    rdfs:comment "The tests a calibration held out of training to score its card on, one dyn:MechanicalTest per prov:hadMember. A test in it is not trained on (the run's prov:used, prov:wasInformedBy and prov:qualifiedUsage name the training tests only) and is not excluded (dyn:hasExcludedTest). The card's quality measurements computed on these tests name the set with dqv:computedOn."@en .
+
+dyn:hasValidationSet rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:CalibrationConfig ;
+    rdfs:range dyn:ValidationSet ;
+    rdfs:label "Validation Set"@en ;
+    rdfs:comment "The tests this calibration held out of training to score its card on. Absent: the run held no test out, and its card states fit metrics only. Written from the Validation checkboxes on the wizard's Dataset Exploration page and replayed on Load/Fork/Continue."@en .
 
 # ── Forward Prediction Parameters ──
 #

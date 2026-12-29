@@ -449,6 +449,32 @@ dyn:CalibrationConfigShape a sh:NodeShape ;
         sh:nodeKind sh:IRI ;
         sh:name "Excluded Test" ;
         sh:description "Gate-passing tests the operator manually dropped from the training set (absent = none dropped)" ;
+    ] ;
+
+    # ── Validation Set (optional, one) ──
+    # The named set node lives in the activity's own file, so its class
+    # can be checked; its members cannot (see dyn:hasExcludedTest).
+
+    sh:property [
+        sh:path dyn:hasValidationSet ;
+        sh:maxCount 1 ;
+        sh:class dyn:ValidationSet ;
+        sh:nodeKind sh:IRI ;
+        sh:name "Validation Set" ;
+        sh:description "Tests held out of training to score the card on (absent = none held out)" ;
+    ] .
+
+
+dyn:ValidationSetShape a sh:NodeShape ;
+    sh:targetClass dyn:ValidationSet ;
+    rdfs:comment "A calibration's held-out tests: at least one, each an IRI (the test individuals live in their specimens' files, so no class check)" ;
+
+    sh:property [
+        sh:path prov:hadMember ;
+        sh:minCount 1 ;
+        sh:nodeKind sh:IRI ;
+        sh:name "Validation Tests" ;
+        sh:description "The tests held out of training" ;
     ] .
 
 
