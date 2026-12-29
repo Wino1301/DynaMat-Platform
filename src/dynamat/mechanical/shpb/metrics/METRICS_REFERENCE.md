@@ -72,6 +72,17 @@ verdict belongs to the use. `ValidForPlasticFlow` was `FBC_Plateau > 0.90` and
 `CCC > 0.90`; write such limits as criteria. The labels on older records are
 ignored.
 
+### The samples of each measurement
+
+Since 2026-12-28 every measurement of a metric computed from signal samples
+states the samples it read: `dyn:hasStartIndex` / `dyn:hasEndIndex`, half-open,
+on the index space its metric declares (`dyn:hasIndexSpace` on the
+`dyn:Metric_*` individual): `dyn:IndexSpace_RawRecord` for SCD, BQI and FSR,
+`dyn:IndexSpace_AlignedSegment` for the 29 others. PSC, GDI, IMR, SRI, VCI and
+BI are computed from no signal and state none. Where each metric reads is
+listed in the metrics `README.md` (Notes). A gate compares values only; the
+indices tell a reader which part of the test a value describes.
+
 ### Card coverage
 
 Measured over the 141 SHPB trust cards in the data tree on 2026-07-31. A

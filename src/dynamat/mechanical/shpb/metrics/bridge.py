@@ -57,7 +57,10 @@ Written (form-data side, consumed by ``InstanceWriter`` later):
 - ``dyn:hasScienceWindowStart`` / ``dyn:hasScienceWindowEnd``
 - ``dqv:hasQualityMeasurement`` (BNode list, one per metric;
   carries ``dyn:Metric_<name>`` URIs and the per-metric ``value``,
-  ``unit``, ``uncertainty``, optional Stage 4 ``window`` annotation)
+  ``unit``, ``uncertainty``, and ``start_index`` / ``end_index``, the
+  samples it was computed from: ``dyn:hasStartIndex`` /
+  ``dyn:hasEndIndex``)
+- not ``dyn:windowSpec``: deprecated 2026-12-28, the indices replace it
 
 Related Modules
 ---------------
@@ -133,11 +136,12 @@ def metrics_result_to_form_data(
     serialiser produces no triple for them.  This keeps the trust card
     free of NaN-valued artefacts.
 
-    The ``window`` annotation on Stage-4 metrics is built from the live
-    :class:`ScienceWindow` fractions (``f"{low:.0%}-{high:.0%} pulse duration"``)
-    — never from a hardcoded "15-85%" string.  If the science window
-    is absent (e.g. critical-failure path), no window annotation is
-    emitted.
+    Each measurement of a metric computed from signal samples carries
+    them, ``MetricValue.window``, as ``start_index`` / ``end_index``
+    (half-open; the index space is the one its ``dyn:Metric_<name>``
+    declares).  Until 2026-12-28 only the Stage 4 measurements carried a
+    window, as the string ``dyn:windowSpec`` ("15%-85% pulse duration"),
+    which is no longer written.
     """
     ns = ontology_manager.namespace_manager
     DYN, DQV = str(ns.DYN), str(ns.DQV)
@@ -149,12 +153,6 @@ def metrics_result_to_form_data(
     if science_window:
         form_data[f"{DYN}hasScienceWindowStart"] = science_window.start_idx
         form_data[f"{DYN}hasScienceWindowEnd"] = science_window.end_idx
-        window_label = (
-            f"{science_window.low_fraction:.0%}-"
-            f"{science_window.high_fraction:.0%} pulse duration"
-        )
-    else:
-        window_label = None
 
     # DQV QualityMeasurement BNodes — one per non-skipped metric
     measurements = []
@@ -171,8 +169,8 @@ def metrics_result_to_form_data(
             m['unit'] = metric.unit
         if metric.uncertainty is not None:
             m['uncertainty'] = metric.uncertainty
-        if metric.stage == 4 and window_label is not None:
-            m['window'] = window_label
+        if metric.window is not None:
+            m['start_index'], m['end_index'] = metric.window
         measurements.append(m)
     form_data[f"{DQV}hasQualityMeasurement"] = measurements
 
@@ -536,8 +534,8 @@ def extract_elastic_metrics_inputs(state, ontology_manager) -> dict:
         Wizard or headless state after the calculation:
         ``equipment_properties``, ``aligned_pulses`` (``incident`` /
         ``transmitted``), ``calculation_results_si`` (or
-        ``time_vector``), ``pulse_windows``, ``raw_df``, ``daq_config``
-        (optional).
+        ``time_vector``), ``pulse_windows``, ``shift_search`` (the
+        front), ``raw_df``, ``daq_config`` (optional).
     ontology_manager : OntologyManager
         Scalar SI conversion through ``dyn:hasUnit``.
 
@@ -560,6 +558,14 @@ def extract_elastic_metrics_inputs(state, ontology_manager) -> dict:
     so on every elastic test the dispersion metrics (``DSI``,
     ``DSI_trs``) came out 1000x low and ``dyn:hasPulseRiseTime`` (the
     DSI rise time the writer stores) 1000x high.
+
+    **Two pulse ranges, one per array** (2026-12-28).  Stage 1's baseline
+    ends at the incident window on the raw record (``pulse_start_idx``);
+    SNR_trs reads the aligned transmitted segment over the incident pulse
+    on it, ``[front, front + N_p)`` (``segment_pulse_start_idx`` /
+    ``segment_pulse_end_idx``; ``None`` without a front).  Until then
+    SNR_trs was given the raw window too: its range lay past the end of
+    the segment, and the metric was skipped on every elastic test.
 
     The aligned pulses are ``state.aligned_pulses`` (gauge voltages), as
     the wizard always passed them, so the transmission coefficient
@@ -597,6 +603,19 @@ def extract_elastic_metrics_inputs(state, ontology_manager) -> dict:
         time = np.asarray(state.time_vector, dtype=float) * 1e-3   # ms -> s
     inc_window = (state.pulse_windows or {}).get('incident', (0, 0))
 
+    # The incident pulse on the aligned segment, where SNR_trs reads its
+    # signal: the same [front, front + N_p) as a specimen test's.
+    from ..pipeline import effective_pulse_points
+
+    search = getattr(state, 'shift_search', None)
+    front_idx = search.front_index if search is not None else None
+    pulse_points = effective_pulse_points(state, 'incident')
+    segment_start = segment_end = None
+    transmitted = state.aligned_pulses['transmitted']
+    if front_idx is not None and pulse_points is not None and transmitted is not None:
+        segment_start = int(front_idx)
+        segment_end = min(segment_start + int(pulse_points), len(transmitted))
+
     return {
         'raw_signals': raw_signals,
         'time': time if time is not None else np.array([]),
@@ -611,6 +630,8 @@ def extract_elastic_metrics_inputs(state, ontology_manager) -> dict:
         'pulse_end_idx': int(inc_window[1]),
         'adc_full_scale': extract_numeric_value(inc_daq.get('adc_full_scale')),
         'adc_bits': int(adc_bits_raw) if adc_bits_raw is not None else None,
+        'segment_pulse_start_idx': segment_start,
+        'segment_pulse_end_idx': segment_end,
     }
 
 

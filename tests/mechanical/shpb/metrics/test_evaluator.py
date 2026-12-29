@@ -425,3 +425,152 @@ class TestResponseEnd:
         a, b = evaluate_all(**inputs), evaluate_all(**inputs, response_end_idx=None)
         assert a.science_window.end_idx == b.science_window.end_idx
         assert a.metrics["SVC"].value == pytest.approx(b.metrics["SVC"].value)
+
+
+# ============================================================================
+# The samples each measurement was computed from (MetricValue.window, H49)
+# ============================================================================
+
+_DYN_NS = "https://dynamat.utep.edu/ontology#"
+
+
+def _declared_index_spaces() -> dict[str, str]:
+    """``{metric name: index space local name}`` from metrics_individuals.ttl."""
+    from rdflib import Graph, URIRef
+    g = Graph().parse(data=_INDIVIDUALS_TTL.read_text(encoding="utf-8"), format="turtle")
+    return {
+        str(m).rsplit("#Metric_", 1)[1]: str(space).rsplit("#", 1)[1]
+        for m, space in g.subject_objects(URIRef(_DYN_NS + "hasIndexSpace"))
+    }
+
+
+def _window_inputs(n=1000, pulse_start=200, pulse_end=800):
+    """Happy-path inputs on which every windowed metric of evaluate_all computes but EYR."""
+    inputs = _make_full_inputs(n=n, pulse_start=pulse_start, pulse_end=pulse_end)
+    ramp = np.linspace(0.0, 1.0, n)
+    shape = np.zeros(n)
+    shape[pulse_start:pulse_end] = np.sin(np.linspace(0, np.pi, pulse_end - pulse_start))
+    inputs.update(
+        stress_1w=shape * 5e8, stress_3w=shape * 5.05e8, strain_1w=ramp * 0.1,
+        sed_1w=ramp * 1e6, sed_3w=ramp * 1.01e6,
+        power_density_1w=np.full(n, 1e9), power_density_3w=np.full(n, 1.01e9),
+        whr_1w=1e9 + 1e7 * np.sin(ramp * 20), whr_3w=1.01e9 + 1e7 * np.sin(ramp * 20),
+        output_face_velocity=np.full(n, 5.0), deformation_velocity=np.full(n, 5.0),
+        striker_velocity=10.0,
+    )
+    return inputs
+
+
+def _windows(result) -> dict:
+    return {name: m.window for name, m in result.metrics.items() if not m.skipped}
+
+
+class TestMeasurementWindows:
+    """Each measurement states the samples it read, on the index space its metric declares."""
+
+    def test_window_inputs_compute_every_windowed_metric_but_eyr(self):
+        result = evaluate_all(**_window_inputs())
+        skipped = {name for name, m in result.metrics.items() if m.skipped}
+        assert skipped == {"EYR"}
+
+    def test_a_window_exactly_where_the_metric_declares_an_index_space(self):
+        declared = _declared_index_spaces()
+        full = _windows(evaluate_all(**_window_inputs()))
+        elastic = _windows(evaluate_elastic(**_elastic_inputs()))
+        for name, window in {**full, **elastic}.items():
+            assert (window is not None) == (name in declared), name
+        assert len(declared) == 35
+        assert sorted(n for n, s in declared.items() if s == "IndexSpace_RawRecord") == sorted(
+            ["SCD", "BQI_offset", "BQI_drift", "FSR_inc", "FSR_ref", "FSR_trs"])
+
+    def test_raw_metrics_read_the_raw_record(self):
+        windows = _windows(evaluate_all(**_window_inputs()))
+        for name in ("SCD", "FSR_inc", "FSR_ref", "FSR_trs"):
+            assert windows[name] == (0, 1000), name
+        # the baseline ends at the pulse start, and is at least 100 samples long
+        assert windows["BQI_offset"] == windows["BQI_drift"] == (0, 200)
+        short = _windows(evaluate_all(**{**_window_inputs(), "pulse_start_idx": 40}))
+        assert short["BQI_offset"] == (0, 100)
+
+    def test_science_window_metrics(self):
+        result = evaluate_all(**_window_inputs())
+        sw = (result.science_window.start_idx, result.science_window.end_idx)
+        assert sw == (290, 710)
+        windows = _windows(result)
+        for name in ("FBC_Plateau", "SRCV", "RPFI_trend", "RPFI_noise", "CCC", "NRMSE",
+                     "ISC", "ECC", "PDC", "WHR_CCC", "VDC", "WHR_SNR"):
+            assert windows[name] == sw, name
+
+    def test_pulse_window_metrics(self):
+        windows = _windows(evaluate_all(**_window_inputs()))
+        for name in ("E_bal", "MCI", "EAE", "KEI", "ATR", "CPI"):
+            assert windows[name] == (200, 800), name
+        # SNR_trs reads its noise before the pulse and its signal in it
+        assert windows["SNR_trs"] == (0, 800)
+
+    def test_segment_metrics_read_the_segment_up_to_the_response_end(self):
+        windows = _windows(evaluate_all(**_window_inputs(), response_end_idx=650))
+        for name in ("DSI", "DSI_trs", "T_eq", "IOD", "REI", "VCI_vel"):
+            assert windows[name] == (0, 650), name
+        assert windows["E_bal"] == (200, 650)
+        assert windows["SVC"] == (649, 650)
+        # TailTruncation judges the whole trace, never the cut
+        assert windows["TailTruncation"] == (0, 1000)
+
+    def test_eyr_takes_the_range_of_t_eq_and_iod(self, monkeypatch):
+        import dynamat.mechanical.shpb.metrics.evaluator as E
+        from dynamat.mechanical.shpb.metrics.dataclasses import MetricValue
+
+        def computed(*_args, **_kwargs):
+            return MetricValue(name="EYR", value=0.5, unit=None, assessment="X", stage=3, category="C")
+
+        monkeypatch.setattr(E, "calculate_equilibrium_yield_ratio", computed)
+        windows = _windows(E.evaluate_all(**_window_inputs(), response_end_idx=650))
+        assert windows["EYR"] == (0, 650)
+
+    def test_metrics_from_no_signal_have_none(self):
+        windows = _windows(evaluate_all(**_window_inputs()))
+        for name in ("PSC", "GDI", "IMR", "SRI", "VCI", "BI"):
+            assert windows[name] is None, name
+
+    def test_a_skipped_metric_has_none(self):
+        result = evaluate_all(**_make_full_inputs())
+        assert result.metrics["CPI"].skipped
+        assert result.metrics["CPI"].window is None
+
+
+class TestElasticWindows:
+    """The elastic path: Stage 1 on the raw record, SNR_trs on the aligned segment."""
+
+    @staticmethod
+    def _offset_inputs():
+        """A raw record 3000 samples long, its pulse at 2000; the aligned segment 1000 long, the pulse at 200."""
+        inputs = _elastic_inputs()
+        rng = np.random.default_rng(1)
+        pulse = np.zeros(3000)
+        pulse[2000:2600] = np.sin(np.linspace(0, np.pi, 600)) * 0.001
+        inputs["raw_signals"] = {
+            "incident": pulse + rng.normal(0, 1e-6, 3000),
+            "transmitted": 0.95 * pulse + rng.normal(0, 1e-6, 3000),
+        }
+        inputs.update(pulse_start_idx=2000, pulse_end_idx=2600)
+        return inputs
+
+    def test_snr_reads_the_pulse_on_the_segment(self):
+        """Before 2026-12-28 SNR_trs sliced the segment with the raw window, and was skipped."""
+        result = evaluate_elastic(**self._offset_inputs(),
+                                  segment_pulse_start_idx=200, segment_pulse_end_idx=800)
+        snr = result.metrics["SNR_trs"]
+        assert not snr.skipped
+        assert snr.window == (0, 800)
+
+    def test_snr_without_segment_bounds_reads_the_whole_segment(self):
+        result = evaluate_elastic(**self._offset_inputs())
+        assert result.metrics["SNR_trs"].window == (0, 1000)
+
+    def test_stage_1_reads_the_raw_record(self):
+        windows = _windows(evaluate_elastic(**self._offset_inputs(),
+                                            segment_pulse_start_idx=200, segment_pulse_end_idx=800))
+        assert windows["BQI_offset"] == (0, 2000)
+        assert windows["SCD"] == windows["FSR_inc"] == windows["FSR_trs"] == (0, 3000)
+        assert windows["DSI"] == windows["DSI_trs"] == windows["TC"] == (0, 1000)

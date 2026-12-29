@@ -37,7 +37,9 @@ Ontology Terms
 - ``dyn:hasChecksum`` — on the raw ``dyn:AnalysisFile``, compared with the
   CSV when it is loaded (:attr:`TestTTLLoader.raw_file_status`)
 - ``dyn:ScienceTrustCard`` + ``dqv:QualityMeasurement`` — DQV trust
-  card extracted into ``state.metrics_form_data``.  The labels and flags
+  card extracted into ``state.metrics_form_data``; each measurement with
+  its ``dyn:hasStartIndex`` / ``dyn:hasEndIndex`` (the samples it was
+  computed from) and an older one's ``dyn:windowSpec``.  The labels and flags
   of a record written before 2026-12-28 (``dqv:hasQualityAnnotation``,
   ``dyn:hasCriticalFailure``, ``dyn:isAssessmentOverridden``,
   ``dyn:hasOverrideReason``) are ignored, so a re-export drops them
@@ -878,6 +880,12 @@ class TestTTLLoader:
             if isinstance(obj, Literal):
                 result['uncertainty'] = float(obj.toPython())
             break
+
+        for key, predicate in (('start_index', DYN.hasStartIndex), ('end_index', DYN.hasEndIndex)):
+            for obj in self._graph.objects(bnode, predicate):
+                if isinstance(obj, Literal):
+                    result[key] = int(obj.toPython())
+                break
 
         for obj in self._graph.objects(bnode, DYN.windowSpec):
             if isinstance(obj, Literal):

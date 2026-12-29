@@ -14,7 +14,8 @@ Ontology Terms
 --------------
 None directly — these dataclasses are the *upstream* of the DQV
 mapping.  The bridge layer maps ``MetricValue`` instances onto
-``dqv:QualityMeasurement`` BNodes and ``ScienceWindow.start_idx`` /
+``dqv:QualityMeasurement`` BNodes (``MetricValue.window`` onto their
+``dyn:hasStartIndex`` / ``dyn:hasEndIndex``) and ``ScienceWindow.start_idx`` /
 ``end_idx`` onto ``dyn:hasScienceWindowStart`` /
 ``dyn:hasScienceWindowEnd`` scalars on the trust card.
 
@@ -86,6 +87,15 @@ class MetricValue:
         metrics carry ``value=NaN`` and ``skip_reason`` set.
     skip_reason : str or None, optional
         Human-readable reason populated when ``skipped=True``.
+    window : tuple of (int, int) or None, optional
+        The samples the value was computed from, as a half-open range
+        ``(start, end)``: the first sample read and one past the last.
+        The indices count on the metric's index space, which its
+        ``dyn:Metric_<name>`` individual declares (``dyn:hasIndexSpace``):
+        the raw record or the aligned segment.  ``None`` for a metric
+        computed from no signal (dimensions, catalog values).  Set by the
+        evaluator from the range it passes, and written as
+        ``dyn:hasStartIndex`` / ``dyn:hasEndIndex`` on the measurement.
     """
 
     name: str
@@ -99,6 +109,7 @@ class MetricValue:
     context: dict | None = None
     skipped: bool = False
     skip_reason: str | None = None
+    window: tuple[int, int] | None = None
 
 
 @dataclass

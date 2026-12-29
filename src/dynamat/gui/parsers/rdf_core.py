@@ -25,8 +25,9 @@ Ontology Terms
 - ``dyn:hasUnit`` — property annotation used to normalise a user-entered
   measurement to the canonical storage unit.
 - ``dqv:QualityMeasurement``, ``dqv:Metric``, ``dqv:isMeasurementOf``,
-  ``dqv:value``, ``dqv:computedOn`` — DQV pattern built by
-  :func:`create_quality_measurement`.
+  ``dqv:value``, ``dqv:computedOn``, ``dyn:hasStartIndex`` /
+  ``dyn:hasEndIndex`` (the samples a measurement was computed from) —
+  DQV pattern built by :func:`create_quality_measurement`.
 - ``dc:source``, ``prov:wasGeneratedBy`` — provenance predicates
   optionally attached to QV blank nodes.  ``dc:`` here is DCMI Terms
   (``http://purl.org/dc/terms/``), not DC Elements 1.1.
@@ -794,7 +795,11 @@ def create_quality_measurement(
         Must contain ``'metric'`` (URI) and ``'value'`` (numeric); may
         contain ``'computed_on'``, ``'unit'``, ``'uncertainty'``
         (stored rounded to 6 significant figures, as in
-        :func:`create_quantity_value`), ``'window'``.
+        :func:`create_quantity_value`), ``'start_index'`` /
+        ``'end_index'`` (the samples the value was computed from,
+        half-open: ``dyn:hasStartIndex`` / ``dyn:hasEndIndex``) and
+        ``'window'`` (``dyn:windowSpec``, deprecated 2026-12-28: no new
+        measurement has one, a re-saved older one keeps its own).
     ns_manager : NamespaceManager, optional
         Namespace registry.
 
@@ -826,6 +831,9 @@ def create_quality_measurement(
         graph.add((bnode, qudt.standardUncertainty,
                    Literal(round_significant(float(value_dict['uncertainty'])),
                            datatype=XSD.double)))
+    for key, predicate in (('start_index', dyn.hasStartIndex), ('end_index', dyn.hasEndIndex)):
+        if value_dict.get(key) is not None:
+            graph.add((bnode, predicate, Literal(int(value_dict[key]), datatype=XSD.integer)))
     if value_dict.get('window'):
         graph.add((bnode, dyn.windowSpec,
                    Literal(value_dict['window'], datatype=XSD.string)))

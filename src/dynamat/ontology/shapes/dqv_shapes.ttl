@@ -100,4 +100,34 @@ dyn:QualityMeasurementShape a sh:NodeShape ;
         sh:path dyn:windowSpec ;
         sh:maxCount 1 ;
         sh:datatype xsd:string ;
-    ] .
+    ] ;
+
+    # The samples the value was computed from (since 2026-12-28), half-open,
+    # on the index space its metric declares (dyn:hasIndexSpace).  A metric
+    # computed from no signal has neither; an older record may have neither.
+    sh:property [
+        sh:path dyn:hasStartIndex ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:minInclusive 0 ;
+        sh:lessThan dyn:hasEndIndex ;
+        sh:message "A quality measurement's start index is one sample position (>= 0), below its end index" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasEndIndex ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:integer ;
+        sh:message "A quality measurement has at most one end index" ;
+        sh:severity sh:Violation ;
+    ] ;
+
+    sh:or (
+        [ sh:property [ sh:path dyn:hasStartIndex ; sh:maxCount 0 ] ;
+          sh:property [ sh:path dyn:hasEndIndex ; sh:maxCount 0 ] ]
+        [ sh:property [ sh:path dyn:hasStartIndex ; sh:minCount 1 ] ;
+          sh:property [ sh:path dyn:hasEndIndex ; sh:minCount 1 ] ]
+    ) ;
+    sh:message "A quality measurement states both the start and the end index of its samples, or neither" ;
+    sh:severity sh:Violation .
