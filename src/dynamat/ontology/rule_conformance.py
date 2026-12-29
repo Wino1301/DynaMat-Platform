@@ -33,6 +33,11 @@ code change.  Five kinds of finding, each naming the rule as its
   absent, so a stored ID with no applicable rule is not a finding);
 - **filter** — a value is one the filtered dropdown does not offer.
 
+One difference is information, not a violation (``severity="Info"``):
+a stored copy of a catalog value (the target of a
+``gui:targetRecordsInput`` rule) that the catalog no longer gives.
+See "Recorded inputs" in the Notes.
+
 Ontology Terms
 --------------
 - ``gui:Constraint`` — every rule; its URI is the result's source shape
@@ -40,7 +45,10 @@ Ontology Terms
 - ``qudt:QuantityValue`` / ``qudt:numericValue`` /
   ``qudt:standardUncertainty`` / ``qudt:unit`` — derived values compared
 - ``dyn:hasUnit`` — the storage unit both sides are expressed in
-- ``sh:Violation`` — the severity of every result
+- ``gui:targetRecordsInput`` / ``dyn:hasPulseSpeed`` — the record's own
+  copy of a catalog value
+- ``sh:Violation`` — the severity of every result but a recorded copy's
+- ``sh:Info`` — a recorded copy that differs from today's catalog
 
 Related Modules
 ---------------
@@ -104,6 +112,22 @@ only through the legacy display-unit allowance (all specimen
 cross-sections from inch-typed diameters).  Everything else that differs differs by
 far more than rounding and is reported.
 
+**Recorded inputs** (2026-12-28).  The bar wave speed is a consensus of
+the elastic tests, so the catalog value moves as they are added, while a
+test's processed series were computed with the speed of the day, which
+the record keeps as ``dyn:hasPulseSpeed`` (:mod:`dynamat.mechanical.shpb.regenerate`
+rebuilds the series from it).  :func:`check_rule_conformance` therefore
+checks a stored test's duration and amplitudes against the speed it
+stores, and reports a stored speed (value or uncertainty) that differs
+from the catalog's as ``Info``.  So a wrong striker length, velocity,
+duration or amplitude is still a violation, and so is a stored speed the
+other pulse values do not agree with.  A speed they all agree with but
+that belongs to another bar (the incident bar changed by hand) shows
+only in that ``Info``, which states the difference in percent.  Before this,
+374 of 399 stored tests failed the gate for the catalog's moves alone
+(0.7 to 1.1 %).  Values being entered are not affected:
+:mod:`dynamat.services` evaluates them against today's catalog.
+
 **Layering.**  The rule engines live in :mod:`dynamat.ontology.rules`
 (moved from ``gui/dependencies`` on 2026-10-13), so this module imports
 nothing from the GUI package.  :mod:`~dynamat.ontology.input_contract`
@@ -157,6 +181,7 @@ _ABS_TOL = 1e-6
 _LEGACY_UNCERTAINTY_DECIMALS = 6
 
 _VIOLATION = "Violation"
+_INFO = "Info"
 
 
 # ----------------------------------------------------------------------
@@ -186,8 +211,9 @@ def check_rule_conformance(
     Returns
     -------
     list of ValidationViolation
-        One ``"Violation"`` per finding (see the module docstring),
-        de-duplicated by focus node, path and message.  A record whose
+        One ``"Violation"`` per finding (see the module docstring), or
+        ``"Info"`` for a recorded catalog value the catalog no longer
+        gives, de-duplicated by focus node, path and message.  A record whose
         evaluation raises yields one violation naming the error, since
         its conformance cannot be confirmed.
     """
@@ -206,7 +232,7 @@ def check_rule_conformance(
         values = record_values(data_graph, node, evaluator.ontology_manager.graph)
         for class_uri in classes:
             try:
-                outcome = evaluator.evaluate(class_uri, values)
+                outcome = evaluator.evaluate(class_uri, values, recorded_inputs=True)
             except Exception as exc:  # any evaluator failure leaves the record unconfirmed
                 logger.error("Rule evaluation failed for %s as %s", key, class_uri, exc_info=True)
                 results.append(ValidationViolation(
@@ -243,14 +269,16 @@ def check_record(
     values : dict of str to Any
         Full property URI to value, in :func:`record_values` shape.
     outcome : RuleOutcome
-        ``evaluator.evaluate(class_uri, values)``.
+        ``evaluator.evaluate(class_uri, values)``; with
+        ``recorded_inputs=True`` for a stored record.
 
     Returns
     -------
     list of ValidationViolation
         One ``"Violation"`` per finding, in the order visibility,
         calculation, population, generation, filter (see the module
-        docstring); ``path`` is the field concerned.
+        docstring); ``path`` is the field concerned.  Only an outcome
+        evaluated with ``recorded_inputs=True`` can give an ``"Info"``.
     """
     return _Checker(evaluator, focus, values, outcome).run()
 
@@ -292,9 +320,12 @@ class _Checker:
         self._filters()
         return self.results
 
-    def _add(self, rule: Constraint, path: str | None, message: str, value: Any = None) -> None:
+    def _add(
+        self, rule: Constraint, path: str | None, message: str, value: Any = None,
+        severity: str = _VIOLATION,
+    ) -> None:
         self.results.append(ValidationViolation(
-            severity=_VIOLATION,
+            severity=severity,
             focus_node=self.focus,
             path=path,
             message=f"{message} [{_rule_label(rule)}]",
@@ -370,6 +401,9 @@ class _Checker:
             if converted is None:
                 return          # incompatible unit: the unit shapes report it
             number, uncertainty = converted, uncertainty * abs(self._scale(unit, calc.unit))
+        if calc.recorded:
+            self._compare_recorded(target, calc, stored, number, uncertainty)
+            return
         if not _close(number, calc.value):
             self._add(
                 rule, target,
@@ -389,6 +423,22 @@ class _Checker:
                 f"(an absent uncertainty counts as 0)",
                 stored,
             )
+
+    def _compare_recorded(
+        self, target: str, calc: CalculationOutcome, stored: Any, number: float, uncertainty: float,
+    ) -> None:
+        """Note a recorded catalog value the catalog no longer gives (``Info``)."""
+        if (_close(number, calc.value)
+                and _close(uncertainty, round_significant(calc.uncertainty))):
+            return
+        self._add(
+            calc.constraint, target,
+            f"{_short(target)} = {_quantity(number, calc.unit)} +/- {uncertainty:.6g} is the "
+            f"catalog value this record was saved with; the catalog now gives "
+            f"{_quantity(calc.value, calc.unit)} +/- {calc.uncertainty:.6g} "
+            f"({100 * (number / calc.value - 1):+.2f} % stored vs catalog)",
+            stored, severity=_INFO,
+        )
 
     def _legacy_display_rounding(
         self, stored: float, calc: CalculationOutcome, target: str,

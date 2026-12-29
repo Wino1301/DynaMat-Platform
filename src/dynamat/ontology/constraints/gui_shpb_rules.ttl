@@ -75,6 +75,11 @@ gui:shpb_c002 a gui:Constraint ;
 # entered recomputes instead of leaving the value stale.  ANY +
 # gui:anyValue fires as soon as one trigger has a value; a rule whose
 # inputs are not all resolvable yet skips the calculation.
+# The bar wave speed is a consensus that moves as elastic tests are
+# added, and the processed series are computed with the speed of the day.
+# shpb_calc_003 declares dyn:hasPulseSpeed the record's copy of it
+# (gui:targetRecordsInput), so a stored test's duration and amplitudes
+# are checked against the speed that test was saved with.
 #================================================================
 
 gui:shpb_calc_001 a gui:Constraint ;
@@ -121,6 +126,7 @@ gui:shpb_calc_003 a gui:Constraint ;
     gui:calculationInputs (
         (dyn:hasIncidentBar dyn:hasMaterial dyn:hasWaveSpeed "bar_wave_speed")
     ) ;
+    gui:targetRecordsInput true ;
     gui:priority 8 .
 
 gui:shpb_calc_004 a gui:Constraint ;

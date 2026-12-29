@@ -23,6 +23,7 @@ Preparation of the first public release.
 
 ### Changed
 
+- The save gate checks a stored SHPB test's pulse duration and amplitudes against the bar wave speed the test was saved with, not the catalog's current one. A stored speed the catalog no longer gives is reported as information and no longer fails the record.
 - Licensing is now split by artefact type: source code under MIT, ontology files under CC BY 4.0.
 - Data sync is opt-in and off by default. A default install never syncs its data tree and shows no hub indicator; its only network access is the update check.
 - The QUDT vocabulary cache moved out of the installed package into the per-user cache directory, so it works with a read-only install and survives upgrades.

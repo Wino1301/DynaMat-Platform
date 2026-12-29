@@ -123,6 +123,12 @@ gui:calculationInputs a rdf:Property ;
     rdfs:label "calculation inputs" ;
     rdfs:comment "Properties used as calculation inputs" .
 
+gui:targetRecordsInput a owl:DatatypeProperty ;
+    rdfs:domain gui:Constraint ;
+    rdfs:range xsd:boolean ;
+    rdfs:label "target records input" ;
+    rdfs:comment "If true, the calculation target is the record's own copy of the rule's single nested input: the catalog value the record was saved with. The check of a stored record then reads that input from the copy for every rule on the class that uses the same path, and reports a copy that differs from today's catalog as information, not as a violation. The form ignores it." .
+
 #================================================================
 # Trigger Logic Gates
 #================================================================

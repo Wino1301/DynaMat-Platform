@@ -29,6 +29,10 @@ Validates that:
   hidden orientation does not drive ``gui:specimen_c014``).
 - A ``gui:`` calculation rule added in a temporary rules directory is
   enforced with no code change (the check is generated from the rules).
+- A stored SHPB test whose bar wave speed has moved in the catalog gives
+  one ``Info`` on its speed and no violation; a wrong duration, a wrong
+  striker or a missing speed is still a violation, and the same values
+  being entered (``recorded_inputs`` off) are held to the catalog.
 - The frozen SS316-0040 fixture records (and, when the user data tree is
   present, a live specimen + SHPB test) pass, read with the Literature
   wave speed they were derived from (``PREFER_CONSENSUS_VALUES`` off).
@@ -50,10 +54,10 @@ from rdflib.namespace import RDF, XSD
 
 from dynamat.config import Config
 from dynamat.ontology.rules.constraint_manager import ConstraintManager
-from dynamat.ontology.rules.rule_evaluator import RuleEvaluator
+from dynamat.ontology.rules.rule_evaluator import RuleEvaluator, record_values
 from dynamat.ontology.core.precision import round_significant
 from dynamat.ontology.manager import OntologyManager
-from dynamat.ontology.rule_conformance import check_rule_conformance
+from dynamat.ontology.rule_conformance import check_record, check_rule_conformance
 
 DYN = Namespace("https://dynamat.utep.edu/ontology#")
 GUI = Namespace("https://dynamat.utep.edu/ontology/gui#")
@@ -70,6 +74,18 @@ dyn:RCT_Material a dyn:Material ; dyn:hasMaterialCode "RCTMAT" .
 dyn:RCT_Other a dyn:Material ; dyn:hasMaterialCode "RCTOTH" .
 dyn:RCT_Composite a dyn:Composite ; dyn:hasMaterialCode "RCTCMP" .
 dyn:RCT_Batch a dyn:SpecimenBatchID ; dyn:hasMaterial dyn:RCT_Material .
+dyn:RCT_Steel a dyn:Material ; dyn:hasMaterialCode "RCTSTL" ;
+    dyn:hasWaveSpeed [ a qudt:QuantityValue ; qudt:numericValue 5000.0e0 ;
+        qudt:standardUncertainty 10.0e0 ; qudt:unit unit:M-PER-SEC ] ;
+    dyn:hasDensity [ a qudt:QuantityValue ; qudt:numericValue 8000.0e0 ;
+        qudt:unit unit:KiloGM-PER-M3 ] .
+dyn:RCT_Incident a dyn:IncidentBar ; dyn:hasMaterial dyn:RCT_Steel .
+dyn:RCT_Striker a dyn:StrikerBar ; dyn:hasMaterial dyn:RCT_Steel ;
+    dyn:hasOriginalLength [ a qudt:QuantityValue ; qudt:numericValue 500.0e0 ;
+        qudt:unit unit:MilliM ] .
+dyn:RCT_ShortStriker a dyn:StrikerBar ; dyn:hasMaterial dyn:RCT_Steel ;
+    dyn:hasOriginalLength [ a qudt:QuantityValue ; qudt:numericValue 300.0e0 ;
+        qudt:unit unit:MilliM ] .
 """
 
 _AREA = math.pi * (6.35 / 2) ** 2
@@ -280,6 +296,89 @@ class TestDecisions20261009:
             (str(DYN.hasBuildOrientation), str(GUI.specimen_c013)),
             (str(DYN.hasBuildAngle), str(GUI.specimen_c014)),
         }
+
+
+# ============================================================================
+# Recorded inputs: the bar wave speed moves in the catalog
+# ============================================================================
+
+_PULSE_PROPS = ("hasPulseDuration", "hasPulseLength", "hasPulseSpeed",
+                "hasPulseStrainAmplitude", "hasPulseStressAmplitude")
+
+
+def _shpb_test(evaluator, *, speed, speed_unc, striker=DYN.RCT_Striker):
+    """A test saved when the catalog gave *speed* +/- *speed_unc* (today 5000 +/- 10).
+
+    The expected values are written out here, not taken from the evaluator.
+    """
+    velocity, density, length = 20.0, 8000.0, 0.5
+    rel = speed_unc / speed
+    duration, strain = 2 * length / speed, velocity / (2 * speed)
+    stress = density * speed * velocity / 2
+    g, s = Graph(), DYN.RCT_TEST
+    g.add((s, RDF.type, DYN.SHPBCompression))
+    g.add((s, DYN.hasIncidentBar, DYN.RCT_Incident))
+    g.add((s, DYN.hasStrikerBar, striker))
+    _add_qv(g, s, DYN.hasStrikerVelocity, velocity, UNIT["M-PER-SEC"], QKDV.Velocity)
+    dq = evaluator.ontology_manager.domain_queries
+    for prop, si, unc in zip(
+        _PULSE_PROPS, (duration, 2 * length, speed, strain, stress),
+        (duration * rel, 0.0, speed_unc, strain * rel, stress * rel), strict=True,
+    ):
+        unit = evaluator.storage_unit(str(DYN[prop]))
+        _add_qv(g, s, DYN[prop], dq.convert_si_to_unit(si, unit), URIRef(unit), QKDV.Dimensionless,
+                round_significant(dq.convert_si_to_unit(unc, unit)) or None)
+    return g, s
+
+
+class TestRecordedWaveSpeed:
+
+    def test_speed_equal_to_the_catalog_gives_nothing(self, evaluator):
+        g, _ = _shpb_test(evaluator, speed=5000.0, speed_unc=10.0)
+        assert _check(evaluator, g) == []
+
+    @pytest.mark.parametrize("speed, unc", [(5050.0, 20.0), (4950.0, 0.0), (5000.0, 20.0)])
+    def test_catalog_moved_on_is_information_only(self, evaluator, speed, unc):
+        g, _ = _shpb_test(evaluator, speed=speed, speed_unc=unc)
+        (finding,) = _check(evaluator, g)
+        assert (finding.severity, finding.path, finding.source_shape) == (
+            "Info", str(DYN.hasPulseSpeed), str(GUI.shpb_calc_003))
+        assert f"{100 * (speed / 5000 - 1):+.2f} %" in finding.message
+
+    def test_other_values_must_match_the_stored_speed(self, evaluator):
+        """An amplitude taken from today's catalog beside an older speed is a violation."""
+        g, s = _shpb_test(evaluator, speed=5050.0, speed_unc=20.0)
+        node = g.value(s, DYN.hasPulseStressAmplitude)
+        g.set((node, QUDT.numericValue, Literal(400.0, datatype=XSD.double)))   # rho*5000*V/2
+        found = {(r.severity, r.path) for r in _check(evaluator, g)}
+        assert found == {("Info", str(DYN.hasPulseSpeed)),
+                         ("Violation", str(DYN.hasPulseStressAmplitude))}
+
+    def test_wrong_striker_is_still_a_violation(self, evaluator):
+        g, _ = _shpb_test(evaluator, speed=5050.0, speed_unc=20.0, striker=DYN.RCT_ShortStriker)
+        assert {r.path for r in _check(evaluator, g) if r.severity == "Violation"} == {
+            str(DYN.hasPulseDuration), str(DYN.hasPulseLength)}
+
+    def test_missing_speed_is_a_violation_and_the_catalog_is_read(self, evaluator):
+        g, s = _shpb_test(evaluator, speed=5050.0, speed_unc=20.0)
+        g.remove((s, DYN.hasPulseSpeed, None))
+        paths = {r.path for r in _check(evaluator, g) if r.severity == "Violation"}
+        assert paths == {str(DYN[p]) for p in _PULSE_PROPS if p != "hasPulseLength"}
+
+    def test_no_incident_bar_clears_the_speed_as_before(self, evaluator):
+        g, s = _shpb_test(evaluator, speed=5000.0, speed_unc=10.0)
+        g.remove((s, DYN.hasIncidentBar, None))
+        paths = {r.path for r in _check(evaluator, g) if r.severity == "Violation"}
+        assert paths == {str(DYN[p]) for p in _PULSE_PROPS if p != "hasPulseLength"}
+
+    def test_values_being_entered_are_held_to_the_catalog(self, evaluator):
+        """The headless services' path: no recorded copy, the catalog decides."""
+        g, s = _shpb_test(evaluator, speed=5050.0, speed_unc=20.0)
+        values = record_values(g, s, evaluator.ontology_manager.graph)
+        outcome = evaluator.evaluate(str(DYN.SHPBCompression), values)
+        findings = check_record(evaluator, str(s), values, outcome)
+        assert str(DYN.hasPulseSpeed) in {f.path for f in findings}
+        assert {f.severity for f in findings} == {"Violation"}
 
 
 # ============================================================================
