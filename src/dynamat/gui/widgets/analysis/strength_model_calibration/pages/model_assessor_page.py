@@ -18,6 +18,12 @@ keeps per-seed assessments on each :class:`SeedResult`; the median
 seed's assessment is the most representative single view, so the
 page falls back to that — same fallback as Page 4's summary header.
 
+A run that held tests out of training (its validation set, picked on
+Page 2) is scored on them apart: the summary has a Validation row, the
+table lists them after the training tests with "Validation" in its Set
+column, and the figures draw them as orange squares.  The median line
+and the cohort reference stay the training tests' (H34).
+
 Everything on the page — summary medians, per-test table, three
 figures — populates automatically on page entry from
 ``state.assessment``.  Earlier versions gated the table behind a
@@ -65,9 +71,26 @@ from PyQt6.QtWidgets import (
 from ....base.base_wizard_page import BaseWizardPage
 from ....plotting import TraceSpec
 from ..widgets.model_browser_widget import ModelBrowserWidget
-from ._metric_table import TABLE_METRICS, central_value, metric_cell_item
+from ._metric_table import (
+    SET_TRAINING,
+    SET_VALIDATION,
+    TABLE_METRICS,
+    VALIDATION_POINT_STYLE,
+    central_value,
+    metric_cell_item,
+)
 
 logger = logging.getLogger(__name__)
+
+#: The per-test table's Set column, after the Test ID and the metrics.
+_COL_SET = 1 + len(TABLE_METRICS)
+
+#: The summary grid's metrics: (header, key in the label dicts).
+_SUMMARY_METRICS: tuple[tuple[str, str], ...] = (
+    ("RMSE (median ± IQR)", "rmse"),
+    ("CCC (median)", "ccc"),
+    ("Adequacy Ratio", "adequacy"),
+)
 
 
 class ModelAssessorPage(BaseWizardPage):
@@ -92,6 +115,10 @@ class ModelAssessorPage(BaseWizardPage):
         )
 
         self._summary_labels: dict[str, QLabel] = {}
+        # The validation set's row of the summary (hidden when none).
+        self._validation_labels: dict[str, QLabel] = {}
+        self._training_caption: QLabel | None = None
+        self._validation_caption: QLabel | None = None
         self._assessment_table: QTableWidget | None = None
         self._compute_btn: QPushButton | None = None
         self._viz_tabs: QTabWidget | None = None
@@ -188,26 +215,35 @@ class ModelAssessorPage(BaseWizardPage):
         self._add_status_area()
 
     def _build_summary(self, layout: QGridLayout) -> None:
-        """Three median labels mirroring the Page 4 summary header.
+        """Median labels: a Training row and a Validation row.
 
-        Same numbers as Page 4 — deliberate redundancy so the user
-        has the medians visible while looking at either the
-        per-test table here or the training diagnostics there.
+        The training row repeats the Page 4 summary header — deliberate
+        redundancy so the user has the medians visible while looking at
+        either the per-test table here or the training diagnostics
+        there.  The validation row is the same metrics over the tests
+        the run held out, hidden when it held none out.
         """
-        metrics = [
-            ("RMSE (median)", "rmse"),
-            ("CCC (median)", "ccc"),
-            ("Adequacy Ratio", "adequacy"),
-        ]
-        for col, (label, key) in enumerate(metrics):
-            layout.addWidget(QLabel(f"{label}:"), 0, col * 2)
-            value_label = QLabel("—")
-            value_label.setStyleSheet("font-weight: bold;")
-            self._summary_labels[key] = value_label
-            layout.addWidget(value_label, 0, col * 2 + 1)
+        for col, (header, _key) in enumerate(_SUMMARY_METRICS, start=1):
+            layout.addWidget(QLabel(header), 0, col)
+        self._training_caption = QLabel("Training")
+        self._validation_caption = QLabel("Validation")
+        for row, caption, labels in (
+            (1, self._training_caption, self._summary_labels),
+            (2, self._validation_caption, self._validation_labels),
+        ):
+            layout.addWidget(caption, row, 0)
+            for col, (_header, key) in enumerate(_SUMMARY_METRICS, start=1):
+                value_label = QLabel("—")
+                value_label.setStyleSheet("font-weight: bold;")
+                labels[key] = value_label
+                layout.addWidget(value_label, row, col)
+        self._set_validation_row_visible(False)
 
     def _build_assessment_table(self, layout: QVBoxLayout) -> None:
-        """Per-test metrics table — 7 columns, one row per included test.
+        """Per-test metrics table — Test ID, the metrics, Set; one row per test.
+
+        A row per training test and per validation-set test, the Set
+        column saying which; sorting on it groups them.
 
         Sorting is *off by default* and toggled around the populate
         loop in :meth:`_populate_assessment`: Qt resorts on every
@@ -215,7 +251,7 @@ class ModelAssessorPage(BaseWizardPage):
         the current sort position survives.  Once rows are in,
         sorting flips back on so the user can sort interactively.
         """
-        cols = ["Test ID", "RMSE", "NRMSE", "CCC", "Mean Bias", "rho_e", "Adequacy"]
+        cols = ["Test ID", "RMSE", "NRMSE", "CCC", "Mean Bias", "rho_e", "Adequacy", "Set"]
         self._assessment_table = QTableWidget(0, len(cols))
         self._assessment_table.setHorizontalHeaderLabels(cols)
         self._assessment_table.horizontalHeader().setStretchLastSection(True)
@@ -257,9 +293,11 @@ class ModelAssessorPage(BaseWizardPage):
         if not assessment:
             return
         per_test = assessment.get("per_test", [])
+        validation = assessment.get("validation_per_test") or []
         self._populate_summary(assessment.get("summary", {}))
-        self._populate_assessment(per_test)
-        self._render_plots(per_test)
+        self._populate_validation_summary(assessment.get("validation_summary"))
+        self._populate_assessment(per_test, validation)
+        self._render_plots(per_test, validation)
 
     def _on_compute_metrics(self) -> None:
         """Refresh button — re-pull assessment for the active model."""
@@ -276,11 +314,12 @@ class ModelAssessorPage(BaseWizardPage):
                 "may still be aggregating per-seed results.",
             )
             return
-        per_test = assessment.get("per_test", [])
-        self._populate_summary(assessment.get("summary", {}))
-        self._populate_assessment(per_test)
-        self._render_plots(per_test)
-        self.set_status(f"Computed metrics for {len(per_test)} tests")
+        self._refresh()
+        n_held = len(assessment.get("validation_per_test") or [])
+        self.set_status(
+            f"Computed metrics for {len(assessment.get('per_test', []))} tests"
+            + (f" and {n_held} held out for validation" if n_held else "")
+        )
 
     # ------------------------------------------------------------------
     # Population
@@ -322,9 +361,46 @@ class ModelAssessorPage(BaseWizardPage):
         self._summary_labels["adequacy"].setText(
             f"{summary.get('adequacy_ratio_median', 0):.3f}"
         )
+        if self._training_caption is not None:
+            n_tests = summary.get("n_tests")
+            self._training_caption.setText(
+                f"Training ({n_tests})" if n_tests else "Training"
+            )
 
-    def _populate_assessment(self, per_test: list[dict]) -> None:
-        """Fill the per-test table from a list of metric dicts.
+    def _populate_validation_summary(self, summary: dict | None) -> None:
+        """Fill the Validation row, or hide it when the run held nothing out."""
+        if not summary:
+            self._set_validation_row_visible(False)
+            return
+
+        def fmt(key: str, spec: str) -> str:
+            value = summary.get(key)
+            return "—" if value is None else spec.format(value)
+
+        rmse = fmt("RMSE_median", "{:.2f}")
+        iqr = summary.get("RMSE_iqr")
+        self._validation_labels["rmse"].setText(
+            rmse if iqr is None or rmse == "—" else f"{rmse} ± {iqr:.2f}"
+        )
+        self._validation_labels["ccc"].setText(fmt("CCC_median", "{:.4f}"))
+        self._validation_labels["adequacy"].setText(fmt("adequacy_ratio_median", "{:.3f}"))
+        n_tests = summary.get("n_tests")
+        self._validation_caption.setText(
+            f"Validation ({n_tests})" if n_tests else "Validation"
+        )
+        self._set_validation_row_visible(True)
+
+    def _set_validation_row_visible(self, visible: bool) -> None:
+        """Show or hide the summary's Validation row."""
+        if self._validation_caption is not None:
+            self._validation_caption.setVisible(visible)
+        for label in self._validation_labels.values():
+            label.setVisible(visible)
+
+    def _populate_assessment(
+        self, per_test: list[dict], validation: list[dict] = (),
+    ) -> None:
+        """Fill the per-test table: the training tests and the validation set.
 
         Cell schema + format spec come from :data:`TABLE_METRICS`
         in :mod:`._metric_table` (shared with Pages 6 / 11).
@@ -339,21 +415,37 @@ class ModelAssessorPage(BaseWizardPage):
         This table is a read-only data view — no row selection
         drives anything — so it needs no ``METRICS_ROLE`` row
         tagging, unlike the same table on Pages 6 / 11.
+
+        The Set column says which tests the card was fitted to
+        (Training) and which the run held out to score it on
+        (Validation); a validation row's Test ID is italic.
         """
         self._assessment_table.setSortingEnabled(False)
         self._assessment_table.setRowCount(0)
         ensemble_mode = self.state.is_ensemble_row_selected()
-        for test_metrics in per_test:
+        rows = [(r, False) for r in per_test] + [(r, True) for r in validation]
+        for test_metrics, held_out in rows:
             row = self._assessment_table.rowCount()
             self._assessment_table.insertRow(row)
-            self._assessment_table.setItem(
-                row, 0, QTableWidgetItem(test_metrics.get("test_id", "")),
-            )
+            id_item = QTableWidgetItem(test_metrics.get("test_id", ""))
+            if held_out:
+                font = id_item.font()
+                font.setItalic(True)
+                id_item.setFont(font)
+                id_item.setToolTip(
+                    "Held out of training: the card is scored on this test, "
+                    "not fitted to it."
+                )
+            self._assessment_table.setItem(row, 0, id_item)
             for col_offset, (field, fmt) in enumerate(TABLE_METRICS):
                 self._assessment_table.setItem(
                     row, col_offset + 1,
                     metric_cell_item(test_metrics, field, fmt, ensemble_mode),
                 )
+            self._assessment_table.setItem(
+                row, _COL_SET,
+                QTableWidgetItem(SET_VALIDATION if held_out else SET_TRAINING),
+            )
         self._assessment_table.resizeColumnsToContents()
         self._assessment_table.setSortingEnabled(True)
 
@@ -361,13 +453,30 @@ class ModelAssessorPage(BaseWizardPage):
     # Plots
     # ------------------------------------------------------------------
 
-    def _render_plots(self, per_test: list[dict]) -> None:
-        """Refresh all three figures from a per-test metric list."""
-        self._plot_rmse_vs_rate(per_test)
-        self._plot_ccc_vs_rate(per_test)
-        self._plot_adequacy_distribution(per_test)
+    def _render_plots(self, per_test: list[dict], validation: list[dict] = ()) -> None:
+        """Refresh all three figures: the training tests and the validation set."""
+        self._plot_rmse_vs_rate(per_test, validation)
+        self._plot_ccc_vs_rate(per_test, validation)
+        self._plot_adequacy_distribution(per_test, validation)
 
-    def _plot_rmse_vs_rate(self, per_test: list[dict]) -> None:
+    @staticmethod
+    def _validation_trace(validation: list[dict], field: str) -> list[TraceSpec]:
+        """The validation set's points of a per-test scatter, as one trace (or none)."""
+        if not validation:
+            return []
+        import numpy as np
+
+        return [TraceSpec(
+            x=np.asarray([float(t.get("strain_rate_mean", 0.0)) for t in validation]),
+            y=np.asarray([
+                v if (v := central_value(t, field)) is not None else np.nan
+                for t in validation
+            ]),
+            label="Validation",
+            style=dict(VALIDATION_POINT_STYLE),
+        )]
+
+    def _plot_rmse_vs_rate(self, per_test: list[dict], validation: list[dict] = ()) -> None:
         """Scatter of RMSE (MPa) against mean |ε̇|, with median reference.
 
         Mirrors the left panel of notebook cell ``8``.  Markers-only
@@ -380,6 +489,8 @@ class ModelAssessorPage(BaseWizardPage):
         On the ensemble row the per-test points are the
         cross-seed median per test, plotted with no error-bar
         decoration (the table cell shows ``median ± IQR`` already).
+        The validation set's points are a second trace; the median
+        line stays the training tests'.
         """
         plot = self._plots.get("rmse_vs_rate")
         if plot is None:
@@ -405,14 +516,14 @@ class ModelAssessorPage(BaseWizardPage):
             specs = [
                 TraceSpec(
                     x=rates, y=rmses,
-                    label="Per-test",
+                    label="Training" if validation else "Per-test",
                     style={
                         "color": "#4682b4",
                         "marker": "o",
                         "linestyle": "None",
                     },
                 ),
-            ]
+            ] + self._validation_trace(validation, "RMSE")
             plot.plot_traces(specs)
             if hasattr(plot, "add_reference_line"):
                 try:
@@ -432,7 +543,7 @@ class ModelAssessorPage(BaseWizardPage):
         except Exception as e:
             logger.warning("Failed to plot RMSE vs rate: %s", e)
 
-    def _plot_ccc_vs_rate(self, per_test: list[dict]) -> None:
+    def _plot_ccc_vs_rate(self, per_test: list[dict], validation: list[dict] = ()) -> None:
         """Scatter of CCC against mean |ε̇|, with the 0.95 reference line.
 
         Mirrors the middle panel of notebook cell ``8``.  Tests above
@@ -460,14 +571,14 @@ class ModelAssessorPage(BaseWizardPage):
             specs = [
                 TraceSpec(
                     x=rates, y=cccs,
-                    label="Per-test",
+                    label="Training" if validation else "Per-test",
                     style={
                         "color": "#4682b4",
                         "marker": "o",
                         "linestyle": "None",
                     },
                 ),
-            ]
+            ] + self._validation_trace(validation, "CCC")
             plot.plot_traces(specs)
             if hasattr(plot, "add_reference_line"):
                 try:
@@ -487,7 +598,9 @@ class ModelAssessorPage(BaseWizardPage):
         except Exception as e:
             logger.warning("Failed to plot CCC vs rate: %s", e)
 
-    def _plot_adequacy_distribution(self, per_test: list[dict]) -> None:
+    def _plot_adequacy_distribution(
+        self, per_test: list[dict], validation: list[dict] = (),
+    ) -> None:
         """Histogram of the JC adequacy ratio ``RMSE_r / RMSE``.
 
         Mirrors the right panel of notebook cell ``8``.  Bin count
@@ -496,7 +609,9 @@ class ModelAssessorPage(BaseWizardPage):
         rejects ``linestyle="steps-mid"`` (it's a *drawstyle*, not a
         linestyle), so we drop into the underlying axes for
         :meth:`Axes.bar`.  Plotly backend falls back to a marker line
-        on bin centres — still readable, just less bar-like.
+        on bin centres — still readable, just less bar-like.  The
+        validation set's ratios are a second histogram over the same
+        bins, in the validation color.
         """
         plot = self._plots.get("adequacy_dist")
         if plot is None:
@@ -515,6 +630,13 @@ class ModelAssessorPage(BaseWizardPage):
             if len(values) == 0:
                 return
             n_bins = max(5, len(values) // 2)
+            held = np.asarray([
+                v for t in validation
+                if (v := central_value(t, "adequacy_ratio")) is not None
+            ], dtype=float)
+            edges = np.histogram_bin_edges(
+                np.concatenate([values, held]) if held.size else values, bins=n_bins,
+            )
 
             if hasattr(plot, "get_axes"):
                 # Drop into matplotlib for the real ax.hist call so the
@@ -523,16 +645,23 @@ class ModelAssessorPage(BaseWizardPage):
                 # natively (no bar API, ax.plot rejects steps-mid).
                 ax = plot.get_axes()
                 ax.hist(
-                    values, bins=n_bins,
+                    values, bins=edges,
                     color="#4682b4", edgecolor="#1f4e79", alpha=0.85,
+                    label="Training",
                 )
+                if held.size:
+                    ax.hist(
+                        held, bins=edges, color=VALIDATION_POINT_STYLE["color"],
+                        edgecolor="#a0522d", alpha=0.7, label="Validation",
+                    )
+                    ax.legend()
                 ax.set_xlabel("Adequacy Ratio (RMSE_r / RMSE)")
                 ax.set_ylabel("Count")
                 ax.grid(True, alpha=0.3)
             else:
                 # Non-matplotlib backend fallback — marker line on bin
                 # centres preserves the visual story without bars.
-                counts, edges = np.histogram(values, bins=n_bins)
+                counts, _ = np.histogram(values, bins=edges)
                 centres = 0.5 * (edges[:-1] + edges[1:])
                 specs = [
                     TraceSpec(
@@ -545,6 +674,13 @@ class ModelAssessorPage(BaseWizardPage):
                         },
                     ),
                 ]
+                if held.size:
+                    held_counts, _ = np.histogram(held, bins=edges)
+                    specs.append(TraceSpec(
+                        x=centres, y=held_counts.astype(float), label="Validation",
+                        style={"color": VALIDATION_POINT_STYLE["color"],
+                               "linestyle": "-", "marker": "s"},
+                    ))
                 plot.plot_traces(specs)
                 plot.set_xlabel("Adequacy Ratio (RMSE_r / RMSE)")
                 plot.set_ylabel("Count")
@@ -567,6 +703,7 @@ class ModelAssessorPage(BaseWizardPage):
             self._browser.clear()
         for label in self._summary_labels.values():
             label.setText("—")
+        self._set_validation_row_visible(False)
         if self._assessment_table:
             self._assessment_table.setRowCount(0)
         for plot in self._plots.values():

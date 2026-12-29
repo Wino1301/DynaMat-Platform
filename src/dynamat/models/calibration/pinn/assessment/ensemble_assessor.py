@@ -22,6 +22,15 @@ ensemble-level :class:`EnsembleAssessmentResult` carrying:
   ``per_test_arrays[test_id][seed_idx]`` so the GUI's Residual Overlay
   page (Page 6) can overlay all N seed predictions for a single test
   on the same axis, colored by per-seed CCC quality.
+- **The validation set, the same way** — each seed's
+  ``validation_per_test`` (the tests held out of training) is
+  aggregated by the same rule into ``validation_per_test`` /
+  ``validation_summary`` / ``validation_per_test_arrays``, over the
+  tests *every* seed held out: members of an ensemble built from a
+  selection can hold out different tests (one leave-bucket-out run per
+  rate bucket), and a test one member trained on does not validate the
+  ensemble.  The summary is ``None`` when no test is held out by every
+  seed (H34).
 
 Robustness rationale (median over mean)
 ---------------------------------------
@@ -160,6 +169,10 @@ class EnsembleAssessmentResult(TypedDict):
     per_test: list[EnsembleTestMetrics]
     summary: dict[str, float | int | None]
     per_test_arrays: dict[str, dict[int, "PerTestArrays"]]
+    # The validation set's rows, aggregated the same way (H34).
+    validation_per_test: list[EnsembleTestMetrics]
+    validation_summary: dict[str, float | int | None] | None
+    validation_per_test_arrays: dict[str, dict[int, "PerTestArrays"]]
 
 
 class EnsembleAssessor:
@@ -210,6 +223,10 @@ class EnsembleAssessor:
            for the canonical headline metrics; pass through ``n_tests``
            + ``n_seeds`` counts.
 
+        Both passes run again over each seed's ``validation_per_test``
+        (and ``validation_per_test_arrays``), kept apart and limited to
+        the tests every seed held out (:meth:`_shared_validation_tests`).
+
         Returns
         -------
         EnsembleAssessmentResult
@@ -225,13 +242,56 @@ class EnsembleAssessor:
             upstream pipeline (e.g., one seed errored out partway
             through and the runner kept its partial result).
         """
+        per_test, summary, per_test_arrays = self._aggregate(
+            "per_test", "per_test_arrays",
+        )
+        validation, validation_summary, validation_arrays = self._aggregate(
+            "validation_per_test", "validation_per_test_arrays",
+            only=self._shared_validation_tests(),
+        )
+        return {
+            "per_test": per_test,
+            "summary": summary,
+            "per_test_arrays": per_test_arrays,
+            "validation_per_test": validation,
+            "validation_summary": validation_summary if validation else None,
+            "validation_per_test_arrays": validation_arrays,
+        }
+
+    def _shared_validation_tests(self) -> set[str]:
+        """The test ids every seed scored as held out of its training.
+
+        A seed with no validation rows trained on every test, so it
+        empties the set.
+        """
+        held_out = [
+            {row.get("test_id", "") for row in assessment.get("validation_per_test") or []}
+            for assessment in self.per_seed_assessments
+        ]
+        return set.intersection(*held_out) if held_out else set()
+
+    def _aggregate(
+        self, rows_key: str, arrays_key: str, only: set[str] | None = None,
+    ) -> tuple[
+        list[EnsembleTestMetrics],
+        dict[str, float | int | None],
+        dict[str, dict[int, "PerTestArrays"]],
+    ]:
+        """The two passes of :meth:`assess` over one set of rows.
+
+        *rows_key* / *arrays_key* name the per-test rows and array
+        bundles on each seed's assessment: the training tests'
+        (``per_test`` / ``per_test_arrays``) or the validation set's.
+        *only*, when given, keeps the rows and bundles of those test ids.
+        """
         by_test: dict[str, list[dict]] = {}
         identifier_by_test: dict[str, dict] = {}
 
         for seed_idx, assessment in enumerate(self.per_seed_assessments):
-            per_test = assessment.get("per_test", [])
-            for row in per_test:
+            for row in assessment.get(rows_key) or []:
                 tid = row.get("test_id", "")
+                if only is not None and tid not in only:
+                    continue
                 by_test.setdefault(tid, []).append(row)
                 # First seed wins for identifier copy; later seeds are
                 # assumed to agree because the loader pipeline enforces
@@ -299,15 +359,13 @@ class EnsembleAssessor:
         # absent from the inner dict.
         per_test_arrays: dict[str, dict[int, "PerTestArrays"]] = {}
         for seed_idx, assessment in enumerate(self.per_seed_assessments):
-            arrays = assessment.get("per_test_arrays", {}) or {}
+            arrays = assessment.get(arrays_key) or {}
             for tid, bundle in arrays.items():
+                if only is not None and tid not in only:
+                    continue
                 per_test_arrays.setdefault(tid, {})[seed_idx] = bundle
 
-        return {
-            "per_test": per_test_aggregated,
-            "summary": summary,
-            "per_test_arrays": per_test_arrays,
-        }
+        return per_test_aggregated, summary, per_test_arrays
 
 
 def _is_nan(value: float) -> bool:

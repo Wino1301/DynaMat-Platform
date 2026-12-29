@@ -28,6 +28,12 @@ page cached at populate time.  :func:`tag_row_index` /
 column 0 instead — the same idiom
 :class:`CalibrationBrowsePanel` uses for its run summaries.
 
+A run that held tests out (its validation set, H34) carries their rows
+apart, as ``validation_per_test``.  Page 5 (Model Assessor) and the Fit
+Assessment page list them after the training rows, with a Set column
+(:data:`SET_TRAINING` / :data:`SET_VALIDATION`), and draw them as a
+second trace (:data:`VALIDATION_POINT_STYLE`).
+
 Pre-2026-05-21 the schema + formatter were copy-pasted into each
 of the three pages with "byte-for-byte mirror" docstrings.  That
 was always going to drift; this module collapses the duplication.
@@ -58,6 +64,7 @@ Public API
 - :func:`central_value`
 - :func:`tag_row_index`
 - :func:`metrics_at`
+- :data:`SET_TRAINING` / :data:`SET_VALIDATION` / :data:`VALIDATION_POINT_STYLE`
 """
 
 from __future__ import annotations
@@ -89,6 +96,17 @@ TABLE_METRICS: tuple[tuple[str, str], ...] = (
 #: index.  Offset from ``UserRole`` so it cannot collide with the
 #: bare-``UserRole`` payloads other wizard tables store.
 METRICS_ROLE = Qt.ItemDataRole.UserRole + 1
+
+#: The Set column's text: a test the card was fitted to, and one the run
+#: held out of training to score the card on (its validation set).
+SET_TRAINING = "Training"
+SET_VALIDATION = "Validation"
+
+#: Marker style of a validation test's point beside the training tests'
+#: blue circles, on the assessment pages' scatter plots.
+VALIDATION_POINT_STYLE: dict[str, str] = {
+    "color": "#ff7f0e", "marker": "s", "linestyle": "None",
+}
 
 
 def format_metric_cell(

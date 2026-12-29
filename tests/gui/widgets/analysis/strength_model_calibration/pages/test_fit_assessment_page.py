@@ -24,7 +24,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PyQt6.QtWidgets import QLabel, QTableWidget
+from PyQt6.QtWidgets import QGridLayout, QLabel, QTableWidget, QWidget
 
 from dynamat.gui.widgets.analysis.strength_model_calibration.constants import (
     PAGE_EXPORT,
@@ -74,7 +74,7 @@ def _fake_test(test_id):
 
 
 def _seed_table(page):
-    cols = ["Test ID"] + [h for _f, h, _fmt in _COLUMNS]
+    cols = ["Test ID"] + [h for _f, h, _fmt in _COLUMNS] + ["Set"]
     page._table = QTableWidget(0, len(cols))
     page._selection_label = QLabel()
 
@@ -119,6 +119,65 @@ class TestDatasetTestLookup:
     def test_missing_returns_none(self, page, fresh_state):
         fresh_state.dataset = SimpleNamespace(tests=[_fake_test("SS316-001")])
         assert page._dataset_test("nope") is None
+
+
+class TestValidationSet:
+    """The fit's held-out tests are listed, plotted and summarised apart (H34)."""
+
+    @staticmethod
+    def _held():
+        return [{"test_id": "SS316-040", "strain_rate_mean": 3000.0, "RMSE": 70.0,
+                 "CCC": 0.8, "mean_bias": 12.0}]
+
+    def test_listed_after_the_training_tests(self, page):
+        _seed_table(page)
+        page._populate_table(_per_test(), self._held())
+        set_col = 1 + len(_COLUMNS)
+        assert [page._table.item(r, 0).text() for r in range(3)] == [
+            "SS316-001", "SS316-002", "SS316-040",
+        ]
+        assert [page._table.item(r, set_col).text() for r in range(3)] == [
+            "Training", "Training", "Validation",
+        ]
+        assert page._table.item(2, 0).font().italic()
+
+    def test_the_overlay_finds_a_held_out_test(self, page, fresh_state):
+        fresh_state.dataset = SimpleNamespace(
+            tests=[_fake_test("SS316-001")], validation_tests=[_fake_test("SS316-040")],
+        )
+        assert page._dataset_test("SS316-040").test_id == "SS316-040"
+        assert page._is_validation_test("SS316-040")
+        assert not page._is_validation_test("SS316-001")
+
+    def test_scatter_draws_the_set_as_a_second_trace(self, page):
+        plot = _StubPlot()
+        page._plots = {"rmse_vs_rate": plot}
+        page._plot_rmse_vs_rate(_per_test(), self._held())
+        assert [s.label for s in plot.traces] == ["Training", "Validation"]
+
+    def test_scatter_without_a_set_is_unchanged(self, page):
+        plot = _StubPlot()
+        page._plots = {"rmse_vs_rate": plot}
+        page._plot_rmse_vs_rate(_per_test())
+        assert [s.label for s in plot.traces] == ["Per-test"]
+
+    def test_summary_rows(self, page):
+        host = QWidget()  # keeps the grid alive
+        page._build_summary(QGridLayout(host))
+        page._show_summary_row("training", {"RMSE_median": 30.0, "RMSE_iqr": 5.0,
+                                            "CCC_median": 0.97, "n_tests": 2})
+        page._show_summary_row("validation", {"RMSE_median": 70.0, "n_tests": 1})
+        caption, values = page._summary_rows["validation"]
+        assert caption.text() == "Validation (1)"
+        assert values[0].text() == "70.00"
+        assert not caption.isHidden()
+        assert page._summary_rows["training"][1][0].text() == "30.00 ± 5.00"
+
+    def test_validation_row_hidden_without_a_set(self, page):
+        host = QWidget()  # keeps the grid alive
+        page._build_summary(QGridLayout(host))
+        page._show_summary_row("validation", None)
+        assert page._summary_rows["validation"][0].isHidden()
 
 
 class TestRenderResidualDefensive:

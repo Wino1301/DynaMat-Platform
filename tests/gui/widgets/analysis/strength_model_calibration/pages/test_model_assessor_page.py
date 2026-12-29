@@ -52,10 +52,12 @@ from unittest.mock import MagicMock
 import pytest
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
+    QGridLayout,
     QLabel,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
+    QWidget,
 )
 
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages.model_assessor_page import (
@@ -91,9 +93,9 @@ def _seed_summary_labels(page):
 
 
 def _seed_assessment_table(page):
-    page._assessment_table = QTableWidget(0, 7)
+    page._assessment_table = QTableWidget(0, 8)
     page._assessment_table.setHorizontalHeaderLabels(
-        ["Test ID", "RMSE", "NRMSE", "CCC", "Mean Bias", "rho_e", "Adequacy"]
+        ["Test ID", "RMSE", "NRMSE", "CCC", "Mean Bias", "rho_e", "Adequacy", "Set"]
     )
 
 
@@ -290,6 +292,73 @@ class TestPopulateAssessment:
         assert page._assessment_table.isSortingEnabled() is True
 
 
+class TestValidationRows:
+    """The validation set's tests follow the training tests, marked (H34)."""
+
+    def test_each_row_says_its_set(self, page):
+        """The table re-sorts once filled, so the Set column marks the rows, not their order."""
+        _seed_assessment_table(page)
+        page._populate_assessment(
+            [{"test_id": "T1", "RMSE": 10.0}], [{"test_id": "V1", "RMSE": 30.0}],
+        )
+        table = page._assessment_table
+        rows = {table.item(r, 0).text(): r for r in range(table.rowCount())}
+        assert set(rows) == {"T1", "V1"}
+        assert table.item(rows["T1"], 7).text() == "Training"
+        assert table.item(rows["V1"], 7).text() == "Validation"
+        assert table.item(rows["V1"], 0).font().italic()
+        assert not table.item(rows["T1"], 0).font().italic()
+
+    def test_summary_row_shows_the_set(self, page):
+        host = QWidget()  # keeps the grid alive
+        page._build_summary(QGridLayout(host))
+        page._populate_validation_summary(
+            {"RMSE_median": 31.25, "RMSE_iqr": 4.5, "CCC_median": 0.9123,
+             "adequacy_ratio_median": 1.5, "n_tests": 3},
+        )
+        assert page._validation_labels["rmse"].text() == "31.25 ± 4.50"
+        assert page._validation_labels["ccc"].text() == "0.9123"
+        assert page._validation_caption.text() == "Validation (3)"
+        assert not page._validation_caption.isHidden()
+
+    def test_summary_row_hidden_without_a_set(self, page):
+        host = QWidget()  # keeps the grid alive
+        page._build_summary(QGridLayout(host))
+        page._populate_validation_summary(None)
+        assert page._validation_caption.isHidden()
+        assert all(label.isHidden() for label in page._validation_labels.values())
+
+    def test_a_missing_value_reads_as_a_dash(self, page):
+        host = QWidget()  # keeps the grid alive
+        page._build_summary(QGridLayout(host))
+        page._populate_validation_summary({"RMSE_median": 31.0, "n_tests": 1})
+        assert page._validation_labels["rmse"].text() == "31.00"
+        assert page._validation_labels["adequacy"].text() == "—"
+
+    def test_plots_draw_the_set_as_a_second_trace(self, page):
+        plot = MagicMock()
+        page._plots = {"rmse_vs_rate": plot}
+        page._plot_rmse_vs_rate(
+            [{"strain_rate_mean": 100.0, "RMSE": 10.0}],
+            [{"strain_rate_mean": 900.0, "RMSE": 30.0}],
+        )
+        specs = plot.plot_traces.call_args[0][0]
+        assert [s.label for s in specs] == ["Training", "Validation"]
+        assert specs[1].style["marker"] == "s"
+
+    def test_adequacy_histogram_of_the_set_shares_the_bins(self, page):
+        plot = MagicMock()
+        page._plots = {"adequacy_dist": plot}
+        page._plot_adequacy_distribution(
+            [{"adequacy_ratio": 1.0}, {"adequacy_ratio": 1.2}],
+            [{"adequacy_ratio": 2.0}],
+        )
+        calls = plot.get_axes.return_value.hist.call_args_list
+        assert len(calls) == 2
+        assert list(calls[0].kwargs["bins"]) == list(calls[1].kwargs["bins"])
+        assert max(calls[0].kwargs["bins"]) >= 2.0
+
+
 # ============================================================================
 # _on_compute_metrics
 # ============================================================================
@@ -326,21 +395,24 @@ class TestOnComputeMetrics:
         fresh_state.assessment = {
             "per_test": [{"test_id": "T1"}, {"test_id": "T2"}],
             "summary": {"RMSE_median": 10.0, "CCC_median": 0.9},
+            "validation_per_test": [{"test_id": "V1"}],
         }
         calls: list = []
         monkeypatch.setattr(
             page, "_populate_summary", lambda s: calls.append(("summary", s)),
         )
         monkeypatch.setattr(
-            page, "_populate_assessment", lambda pt: calls.append(("table", pt)),
+            page, "_populate_assessment", lambda pt, v: calls.append(("table", pt, v)),
         )
         monkeypatch.setattr(
-            page, "_render_plots", lambda pt: calls.append(("plots", pt)),
+            page, "_render_plots", lambda pt, v: calls.append(("plots", pt, v)),
         )
         page._on_compute_metrics()
         assert calls[0][0] == "summary"
         assert calls[1][0] == "table"
         assert calls[2][0] == "plots"
+        # The validation set's rows reach the table and the plots (H34).
+        assert calls[1][2] == calls[2][2] == [{"test_id": "V1"}]
         # Status update mentions test count.
         # (set_status is the BaseWizardPage method; not asserted here
         # to avoid dragging the inherited surface into this test.)
@@ -382,13 +454,14 @@ class TestOnPageReady:
             page, "_populate_summary", lambda s: calls.append(("sum", s)),
         )
         monkeypatch.setattr(
-            page, "_populate_assessment", lambda pt: calls.append(("tab", pt)),
+            page, "_populate_assessment", lambda pt, v: calls.append(("tab", pt, v)),
         )
         monkeypatch.setattr(
-            page, "_render_plots", lambda pt: calls.append(("plt", pt)),
+            page, "_render_plots", lambda pt, v: calls.append(("plt", pt, v)),
         )
         page._on_page_ready()
         assert len(calls) == 3
+        assert calls[1][2] == []  # no validation set
         # No show_warning needed — silent on entry per the documented
         # contract.
 
@@ -485,15 +558,15 @@ class TestPlotHelpersDefensive:
         calls: list = []
         monkeypatch.setattr(
             page, "_plot_rmse_vs_rate",
-            lambda pt: calls.append("rmse"),
+            lambda pt, v: calls.append("rmse"),
         )
         monkeypatch.setattr(
             page, "_plot_ccc_vs_rate",
-            lambda pt: calls.append("ccc"),
+            lambda pt, v: calls.append("ccc"),
         )
         monkeypatch.setattr(
             page, "_plot_adequacy_distribution",
-            lambda pt: calls.append("adq"),
+            lambda pt, v: calls.append("adq"),
         )
         page._render_plots([{"test_id": "T1"}])
         assert calls == ["rmse", "ccc", "adq"]
