@@ -36,6 +36,12 @@ dyn:ScienceTrustCard rdf:type owl:Class ;
     rdfs:comment "DQV-compliant quality assessment containing the contextual validity metrics (the dqv:Metric individuals declared in class_individuals/metrics_individuals.ttl, which states the counts) for an SHPB test, with the science window they were computed in. Extends the W3C DQV QualityMeasurementDataset with SHPB-specific metadata. It holds no verdict on the test: whether a test is good enough belongs to its use (a calibration selects tests with numeric criteria, dyn:hasMeasurementCriterion). Cards written before 2026-12-28 may also hold quality labels (dqv:hasQualityAnnotation) and dyn:hasCriticalFailure; readers ignore them."@en .
 
 
+###  https://dynamat.utep.edu/ontology#SampleIndexSpace
+dyn:SampleIndexSpace rdf:type owl:Class ;
+    rdfs:label "Sample Index Space"@en ;
+    rdfs:comment "The array whose sample positions a measurement's dyn:hasStartIndex / dyn:hasEndIndex count: the raw record as acquired (dyn:IndexSpace_RawRecord) or the aligned segment of the analysis (dyn:IndexSpace_AlignedSegment). A metric declares its own (dyn:hasIndexSpace); the individuals are in class_individuals/metrics_individuals.ttl."@en .
+
+
 # Forward declarations for DQV/OA standard classes used
 dqv:QualityMeasurementDataset rdf:type owl:Class .
 dqv:QualityMeasurement rdf:type owl:Class .
@@ -55,6 +61,15 @@ dyn:hasScienceTrustCard rdf:type owl:ObjectProperty ,
     rdfs:range dyn:ScienceTrustCard ;
     rdfs:comment "Links an SHPB compression test to its DQV-compliant Science Trust Card containing contextual validity metrics."@en ;
     rdfs:label "Science Trust Card"@en .
+
+
+###  https://dynamat.utep.edu/ontology#hasIndexSpace
+dyn:hasIndexSpace rdf:type owl:ObjectProperty ,
+                           owl:FunctionalProperty ;
+    rdfs:domain dqv:Metric ;
+    rdfs:range dyn:SampleIndexSpace ;
+    rdfs:comment "The index space of a metric computed from signal samples: the array on which the dyn:hasStartIndex / dyn:hasEndIndex of its measurements count. It is part of the metric's definition, the same on every test; the indices are per measurement. A metric computed from no signal (dimensions, catalog values) declares none and its measurements carry no indices. Since 2026-12-28."@en ;
+    rdfs:label "Index Space"@en .
 
 
 #################################################################
@@ -85,7 +100,7 @@ dyn:hasScienceWindowStart rdf:type owl:DatatypeProperty ,
                                     owl:FunctionalProperty ;
     rdfs:domain dyn:ScienceTrustCard ;
     rdfs:range xsd:integer ;
-    rdfs:comment "Start index of the 15%-85% pulse duration science window relative to pulse start."@en ;
+    rdfs:comment "Start index of the science window, the 15%-85% part of the pulse duration (front + 0.15 N_p), counted from the first sample of the aligned segment (dyn:IndexSpace_AlignedSegment). Until 2026-12-28 this comment said 'relative to pulse start', which the values never were. The Stage 4 measurements and WHR_SNR state the same range as their own dyn:hasStartIndex / dyn:hasEndIndex."@en ;
     rdfs:label "Science Window Start"@en .
 
 
@@ -94,7 +109,7 @@ dyn:hasScienceWindowEnd rdf:type owl:DatatypeProperty ,
                                   owl:FunctionalProperty ;
     rdfs:domain dyn:ScienceTrustCard ;
     rdfs:range xsd:integer ;
-    rdfs:comment "End index of the 15%-85% pulse duration science window relative to pulse start."@en ;
+    rdfs:comment "End index (exclusive) of the science window, front + 0.85 N_p or the response end when that comes first, counted from the first sample of the aligned segment (dyn:IndexSpace_AlignedSegment). Until 2026-12-28 this comment said 'relative to pulse start', which the values never were."@en ;
     rdfs:label "Science Window End"@en .
 
 
@@ -104,8 +119,9 @@ dyn:hasScienceWindowEnd rdf:type owl:DatatypeProperty ,
 
 ###  https://dynamat.utep.edu/ontology#windowSpec
 dyn:windowSpec rdf:type owl:DatatypeProperty ;
+    owl:deprecated true ;
     rdfs:range xsd:string ;
-    rdfs:comment "SHPB science window specification for a metric (e.g., '15%-85% pulse duration'). Domain-specific context for metrics computed within the science window."@en ;
+    rdfs:comment "SHPB science window specification for a metric (e.g., '15%-85% pulse duration'). Deprecated 2026-12-28: it was written on the Stage 4 measurements only, as text; every measurement computed from signal samples now states them as dyn:hasStartIndex / dyn:hasEndIndex, on the index space its metric declares (dyn:hasIndexSpace). No new measurement has one; a record written before keeps its own, and readers still read it."@en ;
     rdfs:label "Window Specification"@en .
 
 

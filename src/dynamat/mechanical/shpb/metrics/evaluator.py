@@ -61,6 +61,19 @@ skipped but the counter still ends at 8.  Treat the field as
 "stages attempted" rather than "all stages produced data" —
 the trust card UI keys on ``critical_failure`` instead.
 
+**The window of each measurement** (2026-12-28).  Every metric computed
+from signal samples gets ``MetricValue.window``: the half-open range
+``(start, end)`` of the samples it read, set here from the range each call
+passes, so the slice and the stated range are the same numbers.  The
+indices count on the metric's index space, which its ``dyn:Metric_<name>``
+individual declares (``dyn:hasIndexSpace``): the raw record for SCD, FSR
+and BQI, the aligned segment for the rest.  A value built from other
+measurements (EYR, REI, EAE) takes the range of those.  A metric that
+picks a sub-range of what it reads (TC's plateau, the residual velocity of
+MCI and KEI, the tail of TailTruncation, the noise of SNR_trs) states the
+range it reads.  Metrics computed from dimensions or catalog values (PSC,
+GDI, IMR, SRI, VCI, BI) have none.
+
 **No verdict on the test** (2026-12-28).  The evaluation ends with the
 metrics: until then a Stage 8 turned metric limits into fitness and
 diagnostic labels.  Whether a test is good enough belongs to its use; a
@@ -108,6 +121,90 @@ from .stage_7_posttest import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: The raw channel each range-utilisation metric reads.
+_FSR_CHANNELS = {"FSR_inc": "incident", "FSR_ref": "reflected", "FSR_trs": "transmitted"}
+
+#: The shortest baseline Stage 1 reads (``assess_baseline_quality``), and
+#: the shortest noise region of SNR_trs (``calculate_transmitted_snr``).
+_MIN_BASELINE_SAMPLES = 100
+_MIN_NOISE_SAMPLES = 10
+
+Window = tuple[int, int]
+
+
+def _span(start, end) -> Window | None:
+    """``(start, end)`` as ints; ``None`` when the range holds no sample."""
+    start, end = int(start), int(end)
+    return (start, end) if end > start else None
+
+
+def _whole(values) -> Window | None:
+    """Every sample of *values*: ``(0, len)``; ``None`` for no array."""
+    if values is None or len(values) == 0:
+        return None
+    return (0, len(values))
+
+
+def _prefix(*arrays) -> Window | None:
+    """The samples every one of *arrays* holds: ``(0, shortest length)``."""
+    if any(a is None for a in arrays):
+        return None
+    return _span(0, min(len(a) for a in arrays))
+
+
+def _within(values, start, end) -> Window | None:
+    """``values[start:end]`` as a range: *end* stops at the array's length."""
+    if values is None:
+        return None
+    return _span(start, min(int(end), len(values)))
+
+
+def _joint(*windows: Window | None) -> Window | None:
+    """The range covering *windows*: a value built from several measurements."""
+    spans = [w for w in windows if w is not None]
+    if not spans:
+        return None
+    return (min(s for s, _ in spans), max(e for _, e in spans))
+
+
+def _raw_windows(raw_signals: dict, pulse_start_idx: int) -> dict[str, Window | None]:
+    """The raw-record ranges of Stages 0-1, by metric name.
+
+    SCD reads every raw channel whole and each FSR its own channel; the
+    two BQI read the baseline ``signal[:max(pulse_start_idx, 100)]`` of
+    every channel (the channels of one recording have one length).
+    """
+    lengths = [len(s) for s in raw_signals.values() if s is not None and len(s)]
+    raw_len = max(lengths, default=0)
+    baseline = _span(0, min(max(int(pulse_start_idx), _MIN_BASELINE_SAMPLES), raw_len))
+    windows: dict[str, Window | None] = {
+        "SCD": _span(0, raw_len), "BQI_offset": baseline, "BQI_drift": baseline,
+    }
+    for name, channel in _FSR_CHANNELS.items():
+        windows[name] = _whole(raw_signals.get(channel))
+    return windows
+
+
+def _snr_window(transmitted, pulse_start_idx: int, pulse_end_idx: int) -> Window | None:
+    """What SNR_trs reads of *transmitted*: its noise before the pulse, then the pulse."""
+    if transmitted is None:
+        return None
+    end = max(int(pulse_start_idx), int(pulse_end_idx), _MIN_NOISE_SAMPLES)
+    return _span(0, min(end, len(transmitted)))
+
+
+def _collect(metrics: dict, m, window: Window | dict | None = None) -> None:
+    """Add a MetricValue, or a list of them, to *metrics* with its window.
+
+    *window* is the samples the values were computed from: one range for
+    every item, or a dict by metric name.  A skipped metric keeps none.
+    """
+    for item in (m if isinstance(m, list) else [m]):
+        span = window.get(item.name) if isinstance(window, dict) else window
+        if span is not None and not item.skipped:
+            item.window = span
+        metrics[item.name] = item
 
 
 def evaluate_all(
@@ -279,13 +376,8 @@ def evaluate_all(
     stages_completed = 0
     critical_failure = False
 
-    def add(m):
-        """Add a MetricValue or list of MetricValues to the results."""
-        if isinstance(m, list):
-            for item in m:
-                metrics[item.name] = item
-        else:
-            metrics[m.name] = m
+    def add(m, window=None):
+        _collect(metrics, m, window)
 
     # The response the operator kept: the whole transmitted trace stays for
     # TailTruncation, the uncut pulse and stress for the science window's
@@ -315,7 +407,8 @@ def evaluate_all(
     # Stage 0 — Critical Pre-Check
     # =========================================================================
     logger.debug("Stage 0: Critical pre-check")
-    add(detect_clipping(raw_signals, adc_full_scale, adc_bits))
+    raw_windows = _raw_windows(raw_signals, pulse_start_idx)
+    add(detect_clipping(raw_signals, adc_full_scale, adc_bits), raw_windows)
     add(check_pulse_separation(gauge_to_specimen, bar_wave_speed, striker_length))
     stages_completed = 1
 
@@ -330,8 +423,8 @@ def evaluate_all(
     # =========================================================================
     if not critical_failure:
         logger.debug("Stage 1: Signal quality")
-        add(assess_baseline_quality(raw_signals, pulse_start_idx, adc_full_scale))
-        add(assess_range_utilization(raw_signals, adc_full_scale))
+        add(assess_baseline_quality(raw_signals, pulse_start_idx, adc_full_scale), raw_windows)
+        add(assess_range_utilization(raw_signals, adc_full_scale), raw_windows)
         stages_completed = 2
 
     # =========================================================================
@@ -346,10 +439,10 @@ def evaluate_all(
     add(calculate_secondary_reflection(gauge_to_free_end, bar_wave_speed, striker_length))
     add(calculate_dispersion_severity(
         aligned_incident, time, bar_diameter, bar_wave_speed, metric_name="DSI",
-    ))
+    ), _whole(aligned_incident))
     add(calculate_dispersion_severity(
         aligned_transmitted, time, bar_diameter, bar_wave_speed, metric_name="DSI_trs",
-    ))
+    ), _whole(aligned_transmitted))
     stages_completed = max(stages_completed, 3)
 
     # =========================================================================
@@ -358,7 +451,7 @@ def evaluate_all(
     if not critical_failure:
         logger.debug("Stage 3: Equilibrium & timing")
         t_eq_metric = calculate_time_to_equilibrium(stress_1w, stress_3w, time)
-        add(t_eq_metric)
+        add(t_eq_metric, _prefix(stress_1w, stress_3w, time))
 
         t_eq_val = t_eq_metric.value if not t_eq_metric.skipped else float('nan')
 
@@ -368,57 +461,61 @@ def evaluate_all(
             strain_1w, bar_area, bar_wave_speed, bar_elastic_modulus, time,
             strain_rel_unc,
         )
-        add(iod_metric)
+        add(iod_metric, _prefix(aligned_incident, aligned_reflected, aligned_transmitted, strain_1w))
 
-        add(calculate_equilibrium_yield_ratio(t_eq_val, iod_metric))
+        add(calculate_equilibrium_yield_ratio(t_eq_val, iod_metric),
+            _joint(t_eq_metric.window, iod_metric.window))
         add(calculate_reverberation_index(
             t_eq_val, specimen_length, specimen_wave_speed,
             specimen_elastic_modulus, specimen_density,
-        ))
+        ), t_eq_metric.window)
         add(calculate_velocity_consistency(
             aligned_incident, bar_wave_speed,
             striker_velocity, striker_velocity_unc,
             velocity_rel_unc,
-        ))
+        ), _whole(aligned_incident))
         stages_completed = 4
 
     # =========================================================================
     # Stage 4 — Compute Science Window, then Science Window Metrics
     # =========================================================================
     science_window = None
+    sw = None   # the science window as a range: every Stage 4 metric and WHR_SNR
     if not critical_failure:
         logger.debug("Stage 4: Science window metrics")
         science_window = compute_science_window(
             window_stress, pulse_start_idx, window_pulse_end, end_cap=response_end_idx,
         )
+        if science_window is not None:
+            sw = _span(science_window.start_idx, science_window.end_idx)
 
-        add(calculate_plateau_fbc(stress_1w, stress_3w, science_window))
-        add(calculate_strain_rate_cv(strain_rate_1w, science_window))
-        add(calculate_reflected_flatness(aligned_reflected, science_window))
-        add(calculate_concordance(stress_1w, stress_3w, science_window))
+        add(calculate_plateau_fbc(stress_1w, stress_3w, science_window), sw)
+        add(calculate_strain_rate_cv(strain_rate_1w, science_window), sw)
+        add(calculate_reflected_flatness(aligned_reflected, science_window), sw)
+        add(calculate_concordance(stress_1w, stress_3w, science_window), sw)
         add(calculate_inertia_contribution(
             strain_rate_1w, stress_1w, time, science_window,
             specimen_density, specimen_diameter, specimen_length,
             stress_rel_unc, strain_rate_rel_unc,
-        ))
+        ), sw)
 
         # Derived-series concordance metrics (Stage 4)
         add(calculate_energy_concordance(
             sed_1w, sed_3w, science_window,
             sed_rel_unc,
-        ))
+        ), sw)
         add(calculate_power_density_concordance(
             power_density_1w, power_density_3w, science_window,
             power_density_rel_unc,
-        ))
+        ), sw)
         add(calculate_whr_concordance(
             whr_1w, whr_3w, science_window,
             whr_rel_unc,
-        ))
+        ), sw)
         add(calculate_velocity_deformation_crosscheck(
             deformation_velocity, strain_rate_1w, specimen_length,
             science_window, velocity_rel_unc,
-        ))
+        ), sw)
         stages_completed = 5
 
     # =========================================================================
@@ -430,6 +527,7 @@ def evaluate_all(
         # Window aligned pulses and derived arrays to active pulse region
         # (front_index → front_index + pulse_points) to exclude baseline noise
         p0, p1 = pulse_start_idx, pulse_end_idx
+        pulse_window = _within(aligned_incident, p0, p1)
         inc_pulse = aligned_incident[p0:p1]
         ref_pulse = aligned_reflected[p0:p1]
         trs_pulse = aligned_transmitted[p0:p1]
@@ -443,14 +541,14 @@ def evaluate_all(
             bar_area, bar_wave_speed, bar_elastic_modulus, time_pulse,
             sed_rel_unc,
         )
-        add(e_bal_metric)
+        add(e_bal_metric, pulse_window)
 
         add(calculate_momentum_conservation(
             inc_pulse, ref_pulse, trs_pulse,
             bar_elastic_modulus, bar_area,
             specimen_density, specimen_area, specimen_length,
             bar_wave_speed, time_pulse,
-        ))
+        ), pulse_window)
 
         # Extract energy values for dependent metrics
         e_ctx = e_bal_metric.context or {}
@@ -459,14 +557,14 @@ def evaluate_all(
         e_trs = e_ctx.get('E_trs', 0.0)
         w_spec = e_ctx.get('W_spec', 0.0)
 
-        add(calculate_energy_absorption(e_inc, w_spec, sed_rel_unc))
+        add(calculate_energy_absorption(e_inc, w_spec, sed_rel_unc), e_bal_metric.window)
 
         kei_metric = calculate_kinetic_energy_index(
             inc_pulse, ref_pulse, trs_pulse,
             bar_wave_speed, specimen_density, specimen_area, specimen_length, w_spec,
             sed_rel_unc,
         )
-        add(kei_metric)
+        add(kei_metric, pulse_window)
 
         stages_completed = 6
 
@@ -475,7 +573,8 @@ def evaluate_all(
     # =========================================================================
     if not critical_failure:
         logger.debug("Stage 6: Global sanity")
-        add(calculate_transmitted_snr(raw_signals, aligned_transmitted, pulse_start_idx, pulse_end_idx))
+        add(calculate_transmitted_snr(raw_signals, aligned_transmitted, pulse_start_idx, pulse_end_idx),
+            _snr_window(aligned_transmitted, pulse_start_idx, pulse_end_idx))
         # The residual where the analysed transmitted trace ends, i.e. where
         # every time integral stops; not at front + 2L/C, which ends the
         # nominal pulse while a shaped pulse is still loading (that frame
@@ -485,20 +584,20 @@ def evaluate_all(
             len(tail_trace) - 1 if transmitted_end_idx is None
             else transmitted_end_idx
         )
-        add(check_tail_truncation(tail_trace, tail_end))
+        add(check_tail_truncation(tail_trace, tail_end), _whole(tail_trace))
         add(calculate_adiabatic_temperature_rise(
             stress_1w[pulse_start_idx:pulse_end_idx] if stress_1w is not None else None,
             strain_1w[pulse_start_idx:pulse_end_idx] if strain_1w is not None else None,
             specimen_density, specimen_specific_heat,
             temp_rise_rel_unc=temp_rise_rel_unc,
-        ))
+        ), _within(stress_1w, pulse_start_idx, pulse_end_idx))
 
         # Derived-series sanity metrics (Stage 6)
         add(calculate_contact_persistence(
             output_face_velocity, pulse_start_idx, pulse_end_idx,
             velocity_rel_unc,
-        ))
-        add(calculate_whr_snr(whr_1w, science_window))
+        ), _within(output_face_velocity, pulse_start_idx, pulse_end_idx))
+        add(calculate_whr_snr(whr_1w, science_window), sw)
         stages_completed = 7
 
     # =========================================================================
@@ -519,7 +618,7 @@ def evaluate_all(
             strain_1w, specimen_length, final_length,
             final_length_unc, specimen_length_unc,
             strain_rel_unc,
-        ))
+        ), _span(len(strain_1w) - 1, len(strain_1w)) if strain_1w is not None else None)
     stages_completed = 8
 
     return MetricsResult(
@@ -548,6 +647,9 @@ def evaluate_elastic(
     # Optional ADC metadata
     adc_full_scale: float | None = None,
     adc_bits: int | None = None,
+    # The incident pulse on the aligned segment
+    segment_pulse_start_idx: int | None = None,
+    segment_pulse_end_idx: int | None = None,
 ) -> MetricsResult:
     """Evaluate reduced signal-quality metrics for elastic bar-to-bar tests.
 
@@ -577,11 +679,18 @@ def evaluate_elastic(
     striker_length, gauge_to_specimen : float
         Striker / gauge geometry (m, SI).
     pulse_start_idx, pulse_end_idx : int
-        Active-pulse index window.
+        The incident pulse window on the raw record: Stage 1's baseline
+        ends at its start.
     adc_full_scale : float or None, optional
         ADC half-range (V).
     adc_bits : int or None, optional
         ADC resolution.
+    segment_pulse_start_idx, segment_pulse_end_idx : int or None, optional
+        The incident pulse on the aligned segment, ``[front, front + N_p)``:
+        SNR_trs reads its signal there and its noise before it.  ``None``:
+        the whole segment.  Before 2026-12-28 SNR_trs was given the raw
+        window, an index on another array, and was skipped on every
+        elastic test.
 
     Returns
     -------
@@ -593,16 +702,17 @@ def evaluate_elastic(
     metrics: dict[str, MetricValue] = {}
     critical_failure = False
 
-    def add(m):
-        if isinstance(m, list):
-            for item in m:
-                metrics[item.name] = item
-        else:
-            metrics[m.name] = m
+    def add(m, window=None):
+        _collect(metrics, m, window)
+
+    if segment_pulse_start_idx is None or segment_pulse_end_idx is None:
+        segment_pulse_start_idx = 0
+        segment_pulse_end_idx = len(aligned_transmitted) if aligned_transmitted is not None else 0
 
     # Stage 0 — Critical Pre-Check
     logger.debug("Elastic Stage 0: Critical pre-check")
-    add(detect_clipping(raw_signals, adc_full_scale, adc_bits))
+    raw_windows = _raw_windows(raw_signals, pulse_start_idx)
+    add(detect_clipping(raw_signals, adc_full_scale, adc_bits), raw_windows)
     add(check_pulse_separation(gauge_to_specimen, bar_wave_speed, striker_length))
 
     scd = metrics.get("SCD")
@@ -612,28 +722,29 @@ def evaluate_elastic(
     # Stage 1 — Signal Quality
     if not critical_failure:
         logger.debug("Elastic Stage 1: Signal quality")
-        add(assess_baseline_quality(raw_signals, pulse_start_idx, adc_full_scale))
-        add(assess_range_utilization(raw_signals, adc_full_scale))
+        add(assess_baseline_quality(raw_signals, pulse_start_idx, adc_full_scale), raw_windows)
+        add(assess_range_utilization(raw_signals, adc_full_scale), raw_windows)
 
     # Stage 2 — Dispersion (incident + transmitted)
     logger.debug("Elastic Stage 2: Dispersion severity")
     add(calculate_dispersion_severity(
         aligned_incident, time, bar_diameter, bar_wave_speed, metric_name="DSI",
-    ))
+    ), _whole(aligned_incident))
     add(calculate_dispersion_severity(
         aligned_transmitted, time, bar_diameter, bar_wave_speed, metric_name="DSI_trs",
-    ))
+    ), _whole(aligned_transmitted))
 
     # Stage 2 — Transmission Coefficient (elastic-specific)
     logger.debug("Elastic Stage 2: Transmission coefficient")
-    add(calculate_transmission_coefficient(aligned_incident, aligned_transmitted))
+    add(calculate_transmission_coefficient(aligned_incident, aligned_transmitted),
+        _joint(_whole(aligned_incident), _whole(aligned_transmitted)))
 
     # Stage 6 — Transmitted SNR
     if not critical_failure:
         logger.debug("Elastic Stage 6: Transmitted SNR")
         add(calculate_transmitted_snr(
-            raw_signals, aligned_transmitted, pulse_start_idx, pulse_end_idx,
-        ))
+            raw_signals, aligned_transmitted, segment_pulse_start_idx, segment_pulse_end_idx,
+        ), _snr_window(aligned_transmitted, segment_pulse_start_idx, segment_pulse_end_idx))
 
     return MetricsResult(
         metrics=metrics,

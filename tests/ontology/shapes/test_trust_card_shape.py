@@ -9,7 +9,10 @@ Validates that:
   that holds them (deprecated terms are not checked);
 - the card's own fields are still required;
 - the 31 labels, the three flags and the label gate's three properties are
-  declared ``owl:deprecated``, and none of them can reach a form.
+  declared ``owl:deprecated``, and none of them can reach a form;
+- a measurement states both indices of its samples or neither, the start
+  a sample position below the end (H49, 2026-12-28); ``dyn:windowSpec``,
+  which the indices replace, is deprecated.
 """
 
 from __future__ import annotations
@@ -72,6 +75,44 @@ def test_card_conforms_with_and_without_the_retired_terms(shapes_graph, old):
 
 def test_the_stage_count_is_still_required(shapes_graph):
     assert "hasStagesCompleted" in _violated(shapes_graph, "")
+
+
+_MEASURED = """
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+@prefix dqv: <http://www.w3.org/ns/dqv#> .
+dyn:Metric_E_bal a dqv:Metric .
+dyn:Card a dyn:ScienceTrustCard ; dyn:hasStagesCompleted 8 ;
+    dqv:hasQualityMeasurement [ a dqv:QualityMeasurement ; dqv:computedOn dyn:T1 ;
+        dqv:isMeasurementOf dyn:Metric_E_bal ; dqv:value 1.125671e0 ; %s ] .
+"""
+
+
+def _conforms(shapes_graph, indices):
+    from pyshacl import validate
+
+    conforms, _, _ = validate(
+        data_graph=Graph().parse(data=_MEASURED % indices, format="turtle"),
+        shacl_graph=shapes_graph, ont_graph=shapes_graph, inference=None, advanced=True)
+    return conforms
+
+
+@pytest.mark.parametrize("indices, ok", [
+    ("dyn:hasStartIndex 4802 ; dyn:hasEndIndex 19002", True),
+    ("dyn:hasStartIndex 0 ; dyn:hasEndIndex 1", True),
+    ("dqv:computedOn dyn:T1", True),                    # neither index: a metric of no signal, an older record
+    ("dyn:hasStartIndex 4802", False),                  # one without the other
+    ("dyn:hasEndIndex 19002", False),
+    ("dyn:hasStartIndex 19002 ; dyn:hasEndIndex 4802", False),   # start not below the end
+    ("dyn:hasStartIndex 4802 ; dyn:hasEndIndex 4802", False),
+    ("dyn:hasStartIndex -1 ; dyn:hasEndIndex 10", False),
+    ('dyn:hasStartIndex "4802" ; dyn:hasEndIndex 19002', False),  # not an integer
+])
+def test_a_measurement_states_both_indices_or_neither(shapes_graph, indices, ok):
+    assert _conforms(shapes_graph, indices) is ok
+
+
+def test_window_label_is_deprecated(terms):
+    assert (DYN.windowSpec, OWL.deprecated, Literal(True)) in terms
 
 
 def test_retired_terms_are_deprecated_and_in_no_form(terms):

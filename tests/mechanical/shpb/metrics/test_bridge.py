@@ -12,8 +12,11 @@ Two-direction adapter:
 Validates that:
 - metrics_result_to_form_data: emits card-level scalars
   (hasStagesCompleted / hasScienceWindow*), one quality_measurement
-  BNode per non-skipped metric, no label and no flag, Stage 4 metrics
-  carry window label, science_window=None suppresses window labels.
+  BNode per non-skipped metric, no label and no flag; a measurement
+  carries its metric's window as start_index / end_index and no
+  windowSpec label (deprecated 2026-12-28).
+- extract_elastic_metrics_inputs: the raw incident window for Stage 1,
+  the pulse on the aligned segment [front, front + N_p) for SNR_trs.
 - extract_metrics_inputs: raises ValueError on None om; calls
   convert_property_to_si for every scalar; returns the expected key
   set; missing material URI logs warning + returns bar_density=0.0.
@@ -27,6 +30,7 @@ import pytest
 
 from dynamat.mechanical.shpb.metrics.bridge import (
     _extract_striker_velocity_pair,
+    extract_elastic_metrics_inputs,
     extract_metrics_inputs,
     metrics_result_to_form_data,
 )
@@ -108,12 +112,12 @@ class _StubState:
 # metrics_result_to_form_data
 # ============================================================================
 
-def _make_result(skipped=False, stage=4, with_sw=True, critical=False):
+def _make_result(skipped=False, stage=4, with_sw=True, critical=False, window=(15, 85)):
     metrics = {
         "FBC_Plateau": MetricValue(
             name="FBC_Plateau", value=0.95, unit=None,
             assessment="HighTrust", stage=stage, category="X",
-            tier="Pass", skipped=skipped,
+            tier="Pass", skipped=skipped, window=window,
         ),
     }
     sw = ScienceWindow(15, 85, 0.15, 0.85) if with_sw else None
@@ -158,22 +162,22 @@ class TestMetricsResultToFormData:
         meas = out[f"{_DQV}hasQualityMeasurement"]
         assert meas == []
 
-    def test_stage_4_carries_window_label(self):
+    @pytest.mark.parametrize("stage", [1, 4, 6])
+    def test_window_written_as_indices(self, stage):
+        """Every stage's window, not Stage 4's alone (H49, 2026-12-28)."""
+        result = _make_result(stage=stage, window=(4802, 19002))
+        meas = metrics_result_to_form_data(result, "dyn:T1", _StubOM())[f"{_DQV}hasQualityMeasurement"][0]
+        assert (meas['start_index'], meas['end_index']) == (4802, 19002)
+
+    def test_no_window_no_indices(self):
+        result = _make_result(stage=2, window=None)
+        meas = metrics_result_to_form_data(result, "dyn:T1", _StubOM())[f"{_DQV}hasQualityMeasurement"][0]
+        assert 'start_index' not in meas and 'end_index' not in meas
+
+    def test_no_window_label(self):
+        """dyn:windowSpec is deprecated: no new measurement carries it."""
         result = _make_result(stage=4, with_sw=True)
-        out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
-        meas = out[f"{_DQV}hasQualityMeasurement"][0]
-        assert meas['window'] == "15%-85% pulse duration"
-
-    def test_non_stage_4_no_window(self):
-        result = _make_result(stage=2)
-        out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
-        meas = out[f"{_DQV}hasQualityMeasurement"][0]
-        assert 'window' not in meas
-
-    def test_no_science_window_no_window_label(self):
-        result = _make_result(stage=4, with_sw=False)
-        out = metrics_result_to_form_data(result, "dyn:T1", _StubOM())
-        meas = out[f"{_DQV}hasQualityMeasurement"][0]
+        meas = metrics_result_to_form_data(result, "dyn:T1", _StubOM())[f"{_DQV}hasQualityMeasurement"][0]
         assert 'window' not in meas
 
     @pytest.mark.parametrize("critical", [False, True])
@@ -358,6 +362,39 @@ class TestExtractMetricsInputs:
 # ============================================================================
 # _extract_striker_velocity_pair
 # ============================================================================
+
+class _Search:
+    def __init__(self, front_index):
+        self.front_index = front_index
+
+
+class TestExtractElasticMetricsInputs:
+    """Two pulse ranges, one per array: Stage 1 on the raw record, SNR_trs on the segment."""
+
+    @staticmethod
+    def _state(front_index=200, pulse_points=600):
+        state = _StubState(
+            calculation_results_si={'time_windowed': np.arange(1000) * 1e-7},
+            pulse_characteristics={'pulse_points': pulse_points},
+            shift_search=_Search(front_index) if front_index is not None else None,
+        )
+        state.aligned_pulses = {'incident': np.zeros(1000), 'transmitted': np.zeros(1000)}
+        state.pulse_windows = {'incident': (32000, 32600)}
+        return state
+
+    def test_raw_window_for_stage_1_segment_pulse_for_snr(self):
+        out = extract_elastic_metrics_inputs(self._state(), _StubOM())
+        assert (out['pulse_start_idx'], out['pulse_end_idx']) == (32000, 32600)
+        assert (out['segment_pulse_start_idx'], out['segment_pulse_end_idx']) == (200, 800)
+
+    def test_segment_pulse_stops_at_the_segment_end(self):
+        out = extract_elastic_metrics_inputs(self._state(front_index=700), _StubOM())
+        assert (out['segment_pulse_start_idx'], out['segment_pulse_end_idx']) == (700, 1000)
+
+    def test_no_front_no_segment_pulse(self):
+        out = extract_elastic_metrics_inputs(self._state(front_index=None), _StubOM())
+        assert out['segment_pulse_start_idx'] is None and out['segment_pulse_end_idx'] is None
+
 
 class TestStrikerVelocityPair:
     def test_bare_numeric(self):

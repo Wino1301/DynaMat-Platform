@@ -885,6 +885,30 @@ class TestCreateQualityMeasurement:
         assert str(window) == "[10us, 50us]"
         assert window.datatype == XSD.string
 
+    def test_with_sample_range(self):
+        """The samples a value was computed from, as two xsd:integer indices (H49)."""
+        graph = Graph()
+        bnode = rdf_core.create_quality_measurement(
+            graph, {"metric": "dyn:Metric_X", "value": 1.0, "start_index": 4802, "end_index": 19002},
+        )
+        start = next(graph.objects(bnode, DYN.hasStartIndex))
+        end = next(graph.objects(bnode, DYN.hasEndIndex))
+        assert (int(start), int(end)) == (4802, 19002)
+        assert start.datatype == end.datatype == XSD.integer
+
+    def test_start_index_zero_is_written(self):
+        graph = Graph()
+        bnode = rdf_core.create_quality_measurement(
+            graph, {"metric": "dyn:Metric_X", "value": 1.0, "start_index": 0, "end_index": 25000},
+        )
+        assert int(next(graph.objects(bnode, DYN.hasStartIndex))) == 0
+
+    def test_no_sample_range_no_indices(self):
+        graph = Graph()
+        bnode = rdf_core.create_quality_measurement(graph, {"metric": "dyn:Metric_X", "value": 1.0})
+        assert not list(graph.objects(bnode, DYN.hasStartIndex))
+        assert not list(graph.objects(bnode, DYN.hasEndIndex))
+
 
 # ── validate_graph (skip flag + integration) ──────────────────
 

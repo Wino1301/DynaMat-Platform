@@ -72,7 +72,11 @@ Validates that:
   speed, runs the bar-on-bar checks, and never triggers the consensus on
   a dry run (an applied write does); operator windows / one shift equal
   to the computed ones are stored as computed only; a reflected window,
-  choice or shift is refused.
+  choice or shift is refused;
+- ``tools/migrations/backfill_measurement_windows.py`` (H49) on the
+  fixture's pre-2026-12-28 record: indices only where the replay
+  reproduces the stored value, the same ones a re-analysis writes, every
+  other byte kept, a second run adds nothing.
 
 Ontology Terms
 --------------
@@ -89,6 +93,7 @@ Fixtures used:
 
 from __future__ import annotations
 
+import difflib
 import json
 import shutil
 from dataclasses import replace
@@ -1066,6 +1071,124 @@ class TestStrikerVelocityBackfill:
     def test_a_setup_record_has_no_pulse(self, om, tool, setup_record):
         plan = self._plan(tool, om, setup_record / f"{TEST_ID}.ttl")
         assert (plan.status, plan.reason) == ("skip", "not analysed (setup record)")
+
+
+def _indices(graph) -> dict[str, tuple[int, int]]:
+    """``{metric name: (start, end)}`` of the trust card's measurements that state their samples."""
+    dqv = "http://www.w3.org/ns/dqv#"
+    card = graph.value(URIRef(DYN + TEST_ID), URIRef(DYN + "hasScienceTrustCard"))
+    found = {}
+    for m in graph.objects(card, URIRef(dqv + "hasQualityMeasurement")):
+        start = graph.value(m, URIRef(DYN + "hasStartIndex"))
+        if start is not None:
+            name = str(graph.value(m, URIRef(dqv + "isMeasurementOf"))).rsplit("#Metric_", 1)[-1]
+            found[name] = (int(start), int(graph.value(m, URIRef(DYN + "hasEndIndex"))))
+    return found
+
+
+class TestMeasurementWindowsBackfill:
+    """``tools/migrations/backfill_measurement_windows.py`` on the fixture's record, written before 2026-12-28 (H49)."""
+
+    @pytest.fixture
+    def tool(self, monkeypatch):
+        import importlib
+
+        monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "tools" / "migrations"))
+        return importlib.import_module("backfill_measurement_windows")
+
+    @pytest.fixture
+    def stored(self, analysed_record):
+        """The record with its raw CSV, in CRLF."""
+        (analysed_record / "raw").mkdir()
+        shutil.copy(RAW_CSV, analysed_record / "raw" / RAW_CSV.name)
+        ttl = analysed_record / f"{TEST_ID}.ttl"
+        text = ttl.read_text(encoding="utf-8").replace("\r\n", "\n")
+        ttl.write_bytes(text.replace("\n", "\r\n").encode("utf-8"))
+        return ttl
+
+    def _plan(self, tool, om, ttl, **kwargs):
+        from dynamat.mechanical.shpb.io.specimen_loader import SpecimenLoader
+
+        return tool.plan_record(ttl.parents[1], ttl, om, SpecimenLoader(om), **kwargs)
+
+    def test_indices_where_the_value_reproduces_as_a_re_analysis_writes_them(self, om, tool, stored):
+        import pandas as pd
+
+        before = stored.read_bytes()
+        stored_graph = Graph().parse(stored, format="turtle")
+        assert not _indices(stored_graph)
+        plan = self._plan(tool, om, stored)
+        assert plan.status == "add" and stored.read_bytes() == before        # a plan writes nothing
+        # the fixture is an older copy of 0040: 14 of its values are not today's
+        assert (plan.added, len(plan.differ), plan.no_signal) == (20, 14, 6)
+        assert {"E_bal", "FBC_Plateau", "SCD", "BQI_offset", "SNR_trs"} <= set(_indices(
+            Graph().parse(data=plan.text, format="turtle")))
+        assert {"T_eq", "DSI", "TailTruncation"} <= set(plan.differ)
+
+        assert tool.apply([plan]) == 1
+        after = stored.read_bytes()
+        assert b"\n" not in after.replace(b"\r\n", b"")                       # CRLF kept
+        removed = [line for line in difflib.ndiff(before.decode().splitlines(), after.decode().splitlines())
+                   if line.startswith("- ")]
+        # a block that ended on its value gains " ;" there: no other line changes
+        assert all(line.rstrip().endswith("]") or line.rstrip().endswith("],") for line in removed)
+        graph = Graph().parse(stored, format="turtle")
+        assert len(graph) == len(stored_graph) + 2 * plan.added
+        migrated = _indices(graph)
+        assert len(migrated) == plan.added
+        card = graph.value(URIRef(DYN + TEST_ID), URIRef(DYN + "hasScienceTrustCard"))
+        science = (int(graph.value(card, URIRef(DYN + "hasScienceWindowStart"))),
+                   int(graph.value(card, URIRef(DYN + "hasScienceWindowEnd"))))
+        assert science == (6988, 17756)
+        assert migrated["FBC_Plateau"] == migrated["CCC"] == science          # the card's science window
+        start, end = migrated["E_bal"]                                        # the pulse window holds it
+        assert start < science[0] and end >= science[1]
+        assert migrated["SCD"] == migrated["FSR_inc"] == (0, len(pd.read_csv(RAW_CSV)))  # the raw record
+        assert self._plan(tool, om, stored).status == "present"               # a second run adds nothing
+
+        again = _save(om, {"performedOn": SPECIMEN}, stage="analysis", mode="edit", raw=_raw(),
+                      run_search_checks=False)
+        assert again.ok, _messages(again)
+        written = _indices(again.record.graph)
+        assert {name: written[name] for name in migrated} == migrated
+
+    def test_left_out(self, om, tool, stored):
+        plan = self._plan(tool, om, stored, skip=frozenset({TEST_ID}))
+        assert (plan.status, plan.reason) == ("skip", "--skip")
+
+    def test_a_setup_record_has_no_card(self, om, tool, setup_record):
+        plan = self._plan(tool, om, setup_record / f"{TEST_ID}.ttl")
+        assert (plan.status, plan.reason) == ("skip", "no trust card")
+
+    def test_two_measurements_of_one_metric_are_refused(self, tool):
+        text = """@prefix dqv: <http://www.w3.org/ns/dqv#> .
+@prefix dyn: <https://dynamat.utep.edu/ontology#> .
+
+dyn:Card dqv:hasQualityMeasurement [ a dqv:QualityMeasurement ;
+            dqv:isMeasurementOf dyn:Metric_E_bal ;
+            dqv:value 1.1e0 ],
+        [ a dqv:QualityMeasurement ;
+            dqv:isMeasurementOf dyn:Metric_E_bal ;
+            dqv:value 1.2e0 ] .
+"""
+        with pytest.raises(ValueError, match="two measurements of E_bal"):
+            tool.insert_windows(text, URIRef(DYN + "Card"), {"E_bal": (0, 10)})
+
+    def test_one_line_block(self, tool):
+        text = ("@prefix dqv: <http://www.w3.org/ns/dqv#> .\n@prefix dyn: <https://dynamat.utep.edu/ontology#> .\n\n"
+                "dyn:Card dqv:hasQualityMeasurement [ a dqv:QualityMeasurement ; "
+                "dqv:isMeasurementOf dyn:Metric_E_bal ; dqv:value 1.1e0 ] .\n")
+        out = tool.insert_windows(text, URIRef(DYN + "Card"), {"E_bal": (4802, 19002)})
+        assert "dqv:value 1.1e0 ; dyn:hasEndIndex 19002 ; dyn:hasStartIndex 4802 ]" in out
+
+    @pytest.mark.parametrize("stored_value, replay, same", [
+        (1.125671, 1.1256713, True),        # 7 significant digits
+        (1.125671, 1.125675, False),
+        (0.0, 0.0, True),
+        (float("nan"), float("nan"), False),
+    ])
+    def test_agrees_to_the_stored_digits(self, tool, stored_value, replay, same):
+        assert tool.agrees(stored_value, replay) is same
 
 
 class TestOntologyGraphUntouched:

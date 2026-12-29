@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 University of Texas at El Paso
 # SPDX-License-Identifier: CC-BY-4.0
 @prefix dc: <http://purl.org/dc/terms/> .
+@prefix dqv: <http://www.w3.org/ns/dqv#> .
 @prefix dyn: <https://dynamat.utep.edu/ontology#> .
 @prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
@@ -289,9 +290,9 @@ dyn:hasSelectionMetric rdf:type owl:ObjectProperty ,
 dyn:hasStartIndex rdf:type owl:DatatypeProperty ,
                            owl:FunctionalProperty ;
                   rdfs:domain [ rdf:type owl:Class ;
-                                owl:unionOf ( dyn:PulseWindow dyn:PulseDetectionParams ) ] ;
+                                owl:unionOf ( dyn:PulseWindow dyn:PulseDetectionParams dqv:QualityMeasurement ) ] ;
                   rdfs:range xsd:integer ;
-                  rdfs:comment "Starting sample index of the pulse window, on a dyn:PulseWindow (since 2026-10-19). Records written before then carry it on the dyn:PulseDetectionParams node itself; readers still read it there. Output property, not shown in forms."@en ;
+                  rdfs:comment "Starting sample index of a window. On a dyn:PulseWindow (since 2026-10-19): the first sample of the pulse in the raw signal; records written before then carry it on the dyn:PulseDetectionParams node itself, and readers still read it there. On a dqv:QualityMeasurement (since 2026-12-28): the first sample its value was computed from, counted on the index space its metric declares (dyn:hasIndexSpace). Output property, not shown in forms."@en ;
                   rdfs:label "Start Index"@en .
 
 
@@ -299,9 +300,9 @@ dyn:hasStartIndex rdf:type owl:DatatypeProperty ,
 dyn:hasEndIndex rdf:type owl:DatatypeProperty ,
                          owl:FunctionalProperty ;
                 rdfs:domain [ rdf:type owl:Class ;
-                              owl:unionOf ( dyn:PulseWindow dyn:PulseDetectionParams ) ] ;
+                              owl:unionOf ( dyn:PulseWindow dyn:PulseDetectionParams dqv:QualityMeasurement ) ] ;
                 rdfs:range xsd:integer ;
-                rdfs:comment "Ending sample index of the pulse window (exclusive), on a dyn:PulseWindow (since 2026-10-19). Records written before then carry it on the dyn:PulseDetectionParams node itself; readers still read it there. Output property, not shown in forms."@en ;
+                rdfs:comment "Ending sample index of a window (exclusive: one past its last sample). On a dyn:PulseWindow (since 2026-10-19): the end of the pulse in the raw signal; records written before then carry it on the dyn:PulseDetectionParams node itself, and readers still read it there. On a dqv:QualityMeasurement (since 2026-12-28): one past the last sample its value was computed from, on the index space its metric declares (dyn:hasIndexSpace). Output property, not shown in forms."@en ;
                 rdfs:label "End Index"@en .
 
 

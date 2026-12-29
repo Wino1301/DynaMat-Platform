@@ -455,6 +455,18 @@ class TestHelperExtractors:
         assert out["metric"] == "https://dynamat.utep.edu/ontology#SomeMetric"
         assert out["value"] == pytest.approx(0.85)
 
+    def test_quality_measurement_round_trips_its_sample_range(self, loader_no_qudt):
+        """Written by rdf_core, read back to the dict it was written from: a re-save keeps it (H49)."""
+        from dynamat.gui.parsers import rdf_core
+
+        written = {"pattern": "quality_measurement", "metric": "https://dynamat.utep.edu/ontology#Metric_E_bal",
+                   "value": 1.125671, "computed_on": "https://dynamat.utep.edu/ontology#T1",
+                   "start_index": 4802, "end_index": 19002}
+        g = Graph()
+        bnode = rdf_core.create_quality_measurement(g, written)
+        loader_no_qudt._graph = g
+        assert loader_no_qudt._extract_quality_measurement(bnode) == written
+
 
 # ============================================================================
 # _python_value dispatch
