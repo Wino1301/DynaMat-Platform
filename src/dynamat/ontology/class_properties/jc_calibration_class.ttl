@@ -377,7 +377,13 @@ dyn:hasExcludedTest rdf:type owl:ObjectProperty ;
 dyn:ValidationSet rdf:type owl:Class ;
     rdfs:subClassOf prov:Collection ;
     rdfs:label "Validation Set"@en ;
-    rdfs:comment "The tests a calibration held out of training to score its card on, one dyn:MechanicalTest per prov:hadMember. A test in it is not trained on (the run's prov:used, prov:wasInformedBy and prov:qualifiedUsage name the training tests only) and is not excluded (dyn:hasExcludedTest). The card's quality measurements computed on these tests name the set with dqv:computedOn."@en .
+    rdfs:comment "The tests a calibration held out of training to score its card on, one dyn:MechanicalTest per prov:hadMember. A test in it is not trained on (the run's prov:used, prov:wasInformedBy and prov:qualifiedUsage name the training tests only) and is not excluded (dyn:hasExcludedTest). The card's quality measurements computed on these tests name the set with dqv:computedOn; the files they were computed from are its dyn:hasScoredFile."@en .
+
+dyn:hasScoredFile rdf:type owl:ObjectProperty ;
+    rdfs:domain dyn:ValidationSet ;
+    rdfs:range prov:EntityInfluence ;
+    rdfs:label "Scored File"@en ;
+    rdfs:comment "A file the card was scored on: a node whose prov:entity is the processed file of one of the set's tests, the version that was read, with the checksum it had then (dyn:hasChecksum, dyn:hasChecksumAlgorithm). The shape of a training file's prov:Usage, kept off the activity so the run's inputs stay its training files. A test analysed again keeps the version under its specimen's analyses folder, so the scores still name what they were computed on."@en .
 
 dyn:hasValidationSet rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:CalibrationConfig ;

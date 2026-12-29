@@ -467,7 +467,7 @@ dyn:CalibrationConfigShape a sh:NodeShape ;
 
 dyn:ValidationSetShape a sh:NodeShape ;
     sh:targetClass dyn:ValidationSet ;
-    rdfs:comment "A calibration's held-out tests: at least one, each an IRI (the test individuals live in their specimens' files, so no class check)" ;
+    rdfs:comment "A calibration's held-out tests: at least one, each an IRI (the test individuals live in their specimens' files, so no class check), and the files it was scored on, each with its checksum then" ;
 
     sh:property [
         sh:path prov:hadMember ;
@@ -475,6 +475,34 @@ dyn:ValidationSetShape a sh:NodeShape ;
         sh:nodeKind sh:IRI ;
         sh:name "Validation Tests" ;
         sh:description "The tests held out of training" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasScoredFile ;
+        sh:nodeKind sh:BlankNode ;
+        sh:node dyn:ScoredFileShape ;
+        sh:name "Scored Files" ;
+        sh:description "The processed file of each test, as scored (absent on a run saved before 2026-12-28 without a backfill)" ;
+    ] .
+
+
+dyn:ScoredFileShape a sh:NodeShape ;
+    rdfs:comment "One scored file: the file node and the checksum it had when it was read" ;
+
+    sh:property [
+        sh:path prov:entity ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:nodeKind sh:IRI ;
+        sh:name "File" ;
+    ] ;
+
+    sh:property [
+        sh:path dyn:hasChecksum ;
+        sh:minCount 1 ;
+        sh:maxCount 1 ;
+        sh:datatype xsd:string ;
+        sh:name "Checksum" ;
     ] .
 
 
