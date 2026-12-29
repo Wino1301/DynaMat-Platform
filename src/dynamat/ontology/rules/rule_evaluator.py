@@ -36,6 +36,9 @@ Ontology Terms
 - ``gui:Constraint`` / ``gui:forClass`` / ``gui:priority`` — the rules,
   collected along the record class's ``rdfs:subClassOf`` chain and run
   in descending priority.
+- ``gui:targetRecordsInput`` — the target is the record's own copy of
+  a catalog value (``dyn:hasPulseSpeed``), read in the catalog's place
+  when a stored record is checked.
 - ``gui:showFields`` / ``gui:hideFields`` — visibility ops; a rule
   managing one direction is inverted when its condition fails.
 - ``gui:calculationFunction`` / ``gui:calculationInputs`` /
@@ -261,6 +264,11 @@ class CalculationOutcome:
         without one (a plain count), whose value is SI as computed.
     missing_inputs : tuple of str
         Inputs that did not resolve (form-field URI of a nested input).
+    recorded : bool
+        The record holds its own copy of the rule's input
+        (``gui:targetRecordsInput``) and the other rules were run with
+        it; :attr:`value` is then what the catalog gives today.  Only
+        set by ``evaluate(..., recorded_inputs=True)``.
     """
 
     constraint: Constraint
@@ -269,6 +277,7 @@ class CalculationOutcome:
     uncertainty: float = 0.0
     unit: str | None = None
     missing_inputs: tuple[str, ...] = ()
+    recorded: bool = False
 
 
 @dataclass(frozen=True)
@@ -670,6 +679,15 @@ def rule_trigger_values(
 # Evaluator
 # ============================================================================
 
+@dataclass(frozen=True)
+class _RecordedInput:
+    """The record's own copy of a nested input, in SI (``gui:targetRecordsInput``)."""
+
+    field_uri: str
+    si_value: float
+    si_uncertainty: float
+
+
 @dataclass
 class _PassState:
     """Mutable state of one :meth:`RuleEvaluator.evaluate` pass."""
@@ -678,6 +696,7 @@ class _PassState:
     fields: dict[str, PropertyMetadata]
     values: dict[str, Any]
     by_trigger: dict[str, list[Constraint]]
+    recorded: dict[tuple[str, ...], _RecordedInput] = field(default_factory=dict)
 
     def on_form(self, field_uri: str) -> bool:
         return field_uri in self.fields
@@ -945,7 +964,9 @@ class RuleEvaluator:
     # The pass
     # ------------------------------------------------------------------
 
-    def evaluate(self, class_uri: str, values: dict[str, Any]) -> RuleOutcome:
+    def evaluate(
+        self, class_uri: str, values: dict[str, Any], *, recorded_inputs: bool = False,
+    ) -> RuleOutcome:
         """
         Run the rules for *class_uri* over one record's values.
 
@@ -956,6 +977,13 @@ class RuleEvaluator:
         values : dict of str to Any
             Full property URI to stored value (:func:`record_values`
             shape).  Not mutated.
+        recorded_inputs : bool, optional
+            ``True`` for a stored record (the save gate): a nested input
+            the record keeps its own copy of (the target of a
+            ``gui:targetRecordsInput`` rule) is read from that copy, not
+            from the catalog, whose value may have moved on since.
+            ``False`` (default) for values being entered, which the form
+            derives from today's catalog.
 
         Returns
         -------
@@ -1007,6 +1035,8 @@ class RuleEvaluator:
             values=dict(values),
             by_trigger=by_trigger,
         )
+        if recorded_inputs:
+            state.recorded = self._recorded_inputs(rules, state)
         for rule in rules:
             self._evaluate_rule(rule, state, depth=0)
         self._settle_calculations(state)
@@ -1194,6 +1224,27 @@ class RuleEvaluator:
     # Calculation
     # ------------------------------------------------------------------
 
+    def _recorded_inputs(
+        self, rules: list[Constraint], state: _PassState,
+    ) -> dict[tuple[str, ...], _RecordedInput]:
+        """The record's own copies of nested inputs, by input path (without the param name).
+
+        One per ``gui:targetRecordsInput`` rule whose target holds a
+        usable number; without one the catalog value is read, and the
+        missing copy is reported as any missing derived value is.
+        """
+        recorded: dict[tuple[str, ...], _RecordedInput] = {}
+        for rule in rules:
+            if not rule.target_records_input:
+                continue
+            target = rule.calculation_target
+            if not state.on_form(target):
+                continue
+            copy = self.resolve_flat_input(target, state.values.get(target), state.fields.get(target))
+            if copy is not None:
+                recorded[rule.calculation_inputs[0][:-1]] = _RecordedInput(target, *copy[1:])
+        return recorded
+
     def _settle_calculations(self, state: _PassState) -> None:
         """Settle every calculated field after the pass (see :meth:`evaluate` Notes).
 
@@ -1226,7 +1277,7 @@ class RuleEvaluator:
                     rules[-1], "not_applicable", unit=self.storage_unit(target),
                 )
                 continue
-            if winner.status == "computed":
+            if winner.status == "computed" and not winner.recorded:   # a recorded copy stays
                 state.values[target] = (
                     {"pattern": QUANTITY_VALUE_PATTERN, "value": winner.value,
                      "unit": winner.unit, "uncertainty": winner.uncertainty}
@@ -1260,6 +1311,7 @@ class RuleEvaluator:
         resolved: dict[str, float] = {}
         uncertainties: dict[str, float] = {}
         missing: list[str] = []
+        is_recorded = False
         for entry in rule.calculation_inputs or []:
             if isinstance(entry, tuple):
                 selected = (state.widget_value(entry[0])
@@ -1273,6 +1325,12 @@ class RuleEvaluator:
                                               unit=self.storage_unit(rule.calculation_target))
                 result = self.resolve_nested_input(entry, selected)
                 label = entry[0]
+                copy = state.recorded.get(entry[:-1])
+                if result is not None and copy is not None and not state.is_hidden(copy.field_uri):
+                    if copy.field_uri == rule.calculation_target:
+                        is_recorded = True      # compared with the catalog itself
+                    else:
+                        result = (result[0], copy.si_value, copy.si_uncertainty)
             else:
                 result = (self.resolve_flat_input(entry, state.values.get(entry),
                                                   state.fields.get(entry))
@@ -1302,7 +1360,7 @@ class RuleEvaluator:
         value = round_calculated(self._from_si(si_result, unit))
         uncertainty = self._from_si(si_uncertainty, unit) if si_uncertainty else 0.0
         return CalculationOutcome(rule, "computed", value=value,
-                                  uncertainty=uncertainty, unit=unit)
+                                  uncertainty=uncertainty, unit=unit, recorded=is_recorded)
 
     def resolve_flat_input(
         self, property_uri: str, stored: Any, meta: PropertyMetadata | None,

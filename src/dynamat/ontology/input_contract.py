@@ -115,10 +115,10 @@ SH = Namespace("http://www.w3.org/ns/shacl#")
 
 def _format_rule_text(violations: list["ValidationViolation"]) -> str:
     """Plain-text block appended to the pyshacl report for rule results."""
-    lines = ["", f"Form-rule conformance: {len(violations)} violation(s)"]
+    lines = ["", f"Form-rule conformance: {len(violations)} finding(s)"]
     for v in violations:
         path = f" ({v.path})" if v.path else ""
-        lines.append(f"  {v.focus_node}{path}: {v.message}")
+        lines.append(f"  [{v.severity}] {v.focus_node}{path}: {v.message}")
     return "\n".join(lines) + "\n"
 
 

@@ -20,6 +20,7 @@ Two consumers share them: the Qt form (`dynamat.gui.dependencies.DependencyManag
 - `gui:triggers` / `gui:triggerLogic` / `gui:whenValue` — the condition; `gui:anyValue` / `gui:noValue` sentinels
 - `gui:showFields` / `gui:hideFields` — visibility ops
 - `gui:calculationFunction` / `gui:calculationInputs` / `gui:calculationTarget` — derived values
+- `gui:targetRecordsInput` — the target is the record's own copy of its catalog input (`dyn:hasPulseSpeed`), read in the catalog's place when a stored record is checked
 - `gui:generationTemplate` / `gui:generationInputs` / `gui:generationTarget` — generated IDs (`dyn:hasSpecimenID`, via `dyn:hasMaterialCode`)
 - `gui:populateFields` / `gui:makeReadOnly` / `gui:targetWidget` — values copied from a selected individual
 - `gui:applyToFields` / `gui:filterByClass` / `gui:excludeClass` — dropdown filters
@@ -32,7 +33,7 @@ From `dynamat.ontology.rules`:
 - `ConstraintManager`, `Constraint`, `TriggerLogic` — rule loading and the parsed rule record
 - `CalculationEngine` — registry of named calc functions (10 today: 3 area + 5 pulse + 2 k-file mesh estimates) plus the parallel uncertainty-propagation registry (every calc except the two exact mesh counts)
 - `GenerationEngine` — `generate_with_material_code(template, material_uri)` for specimen-ID flows and its checking counterpart `template_pattern(template, material_uri)`
-- `RuleEvaluator` — `evaluate(class_uri, values) -> RuleOutcome`
+- `RuleEvaluator` — `evaluate(class_uri, values, *, recorded_inputs=False) -> RuleOutcome`; the save gate passes `recorded_inputs=True` for a stored record, a caller deriving values being entered does not
 - `RuleOutcome`, `CalculationOutcome`, `PopulationOutcome`, `GenerationOutcome` — what the pass leaves in each field
 - `record_values(graph, subject, ontology_graph=None)` — read one stored record the way the form loads it; with the ontology graph, without what the record's own analysis determined beside a reading (the striker velocity from the incident pulse)
 

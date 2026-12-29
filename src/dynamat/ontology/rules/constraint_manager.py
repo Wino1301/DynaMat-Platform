@@ -127,6 +127,11 @@ class Constraint:
         Mixed list of flat property URIs and nested tuples.  Each
         nested tuple is ``(form_field_uri, *intermediate_prop_uris,
         param_name_str)`` with length ≥ 3.
+    target_records_input : bool
+        ``gui:targetRecordsInput``: the target is the record's own copy
+        of the rule's single nested input, which the check of a stored
+        record reads instead of the catalog
+        (:meth:`RuleEvaluator.evaluate`, *recorded_inputs*).
     generation_template, generation_target : str or None
         Template string and target property URI.
     generation_inputs : list[str] or None
@@ -167,6 +172,7 @@ class Constraint:
     calculation_function: str | None = None
     calculation_target: str | None = None
     calculation_inputs: list[str | tuple[str, ...]] | None = None
+    target_records_input: bool = False
 
     # Generation operation
     generation_template: str | None = None
@@ -377,6 +383,15 @@ class ConstraintManager:
 
             calculation_function = str(calc_func_uri) if calc_func_uri else None
             calculation_target = str(calc_target_uri) if calc_target_uri else None
+            target_records_input = self._get_boolean(constraint_ref, self.GUI.targetRecordsInput)
+            if target_records_input and not (
+                calculation_target and len(calc_inputs) == 1 and isinstance(calc_inputs[0], tuple)
+            ):
+                self.logger.warning(
+                    f"gui:targetRecordsInput on {constraint_uri} needs a calculation target "
+                    f"and exactly one nested input. Ignored."
+                )
+                target_records_input = False
 
             # Generation operation
             gen_template_uri = self.graph.value(constraint_ref, self.GUI.generationTemplate)
@@ -388,22 +403,7 @@ class ConstraintManager:
 
             # Population operation
             populate_fields_raw = self._get_populate_fields(constraint_ref)
-            make_read_only_val = self.graph.value(constraint_ref, self.GUI.makeReadOnly)
-            # Defensive: only trust xsd:boolean Literals.  A plain
-            # ``Literal("false")`` (no datatype) is truthy under bool(),
-            # which would silently misread.  The vocabulary declares
-            # rdfs:range xsd:boolean, so any other shape is malformed
-            # TTL — log and default to False.
-            make_read_only = False
-            if make_read_only_val is not None:
-                if isinstance(make_read_only_val, Literal) and make_read_only_val.datatype == XSD.boolean:
-                    make_read_only = bool(make_read_only_val.toPython())
-                else:
-                    self.logger.warning(
-                        f"gui:makeReadOnly on {constraint_uri} expected xsd:boolean, "
-                        f"got {type(make_read_only_val).__name__}: {make_read_only_val!r}. "
-                        f"Defaulting to False."
-                    )
+            make_read_only = self._get_boolean(constraint_ref, self.GUI.makeReadOnly)
             target_widget_val = self.graph.value(constraint_ref, self.GUI.targetWidget)
             target_widget = str(target_widget_val) if target_widget_val else None
 
@@ -426,6 +426,7 @@ class ConstraintManager:
                 calculation_function=calculation_function,
                 calculation_target=calculation_target,
                 calculation_inputs=calc_inputs or None,
+                target_records_input=target_records_input,
                 generation_template=generation_template,
                 generation_target=generation_target,
                 generation_inputs=gen_inputs or None,
@@ -476,6 +477,26 @@ class ConstraintManager:
             yield from Collection(self.graph, list_obj)
         except Exception as e:
             self.logger.error(f"Failed to parse RDF list: {e}")
+
+    def _get_boolean(self, subject: URIRef, predicate: URIRef) -> bool:
+        """
+        Return an ``xsd:boolean`` value of *predicate*; ``False`` when absent.
+
+        Only an ``xsd:boolean`` literal is trusted: a plain
+        ``Literal("false")`` (no datatype) is truthy under ``bool()``,
+        which would silently misread.  Any other shape is malformed TTL,
+        logged and read as ``False``.
+        """
+        value = self.graph.value(subject, predicate)
+        if value is None:
+            return False
+        if isinstance(value, Literal) and value.datatype == XSD.boolean:
+            return bool(value.toPython())
+        self.logger.warning(
+            f"gui:{NamespaceManager.extract_local_name(str(predicate))} on {subject} expected "
+            f"xsd:boolean, got {type(value).__name__}: {value!r}. Defaulting to False."
+        )
+        return False
 
     def _get_all_values(self, subject: URIRef, predicate: URIRef) -> list[str]:
         """

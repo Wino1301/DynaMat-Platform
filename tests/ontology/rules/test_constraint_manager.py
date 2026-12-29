@@ -81,6 +81,7 @@ class TestConstraintDefaults:
         assert c.calculation_function is None
         assert c.calculation_target is None
         assert c.calculation_inputs is None
+        assert c.target_records_input is False
         assert c.generation_template is None
         assert c.generation_inputs is None
         assert c.populate_fields is None
@@ -310,6 +311,36 @@ def _input_fields(constraint: Constraint) -> set[str]:
         inp[0] if isinstance(inp, tuple) else inp
         for inp in constraint.calculation_inputs or []
     }
+
+
+class TestTargetRecordsInput:
+    """``gui:targetRecordsInput``: the target is the record's copy of its catalog input."""
+
+    _RULE = """
+    @prefix gui: <https://dynamat.utep.edu/ontology/gui#> .
+    @prefix dyn: <https://dynamat.utep.edu/ontology#> .
+    gui:t_rec a gui:Constraint ; gui:forClass dyn:SHPBCompression ;
+        gui:triggers dyn:hasIncidentBar ; gui:whenValue gui:anyValue ;
+        gui:calculationFunction "pulse_speed" ; gui:calculationTarget dyn:hasPulseSpeed ;
+        gui:calculationInputs (%s) ; gui:targetRecordsInput %s .
+    """
+    _NESTED = '(dyn:hasIncidentBar dyn:hasMaterial dyn:hasWaveSpeed "bar_wave_speed")'
+
+    def test_only_the_pulse_speed_rule_declares_it(self, manager):
+        assert [uri.rpartition("#")[2] for uri, c in manager.constraints_by_uri.items()
+                if c.target_records_input] == ["shpb_calc_003"]
+
+    @pytest.mark.parametrize("inputs, flag, expected", [
+        (_NESTED, "true", True),
+        (_NESTED, "false", False),
+        (_NESTED, '"true"', False),                       # not an xsd:boolean
+        ("dyn:hasStrikerVelocity", "true", False),        # a flat input is the record's already
+        (_NESTED + " dyn:hasStrikerVelocity", "true", False),
+    ])
+    def test_needs_a_boolean_and_one_nested_input(self, tmp_path, inputs, flag, expected):
+        (tmp_path / "gui_t_rules.ttl").write_text(self._RULE % (inputs, flag), encoding="utf-8")
+        (rule,) = ConstraintManager(tmp_path).constraints_by_uri.values()
+        assert rule.target_records_input is expected
 
 
 class TestCalculationInputsAreTriggers:
