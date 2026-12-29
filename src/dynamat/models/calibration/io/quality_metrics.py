@@ -8,6 +8,11 @@ back into summary keys with :func:`quality_summary`.  One table,
 :data:`QUALITY_METRICS`, serves both directions: a metric added to it is
 written, read back and kept on a re-save everywhere at once.
 
+A card that held tests out of training also states the six fit-quality
+metrics (:data:`FIT_QUALITY_METRICS`) over them, each measurement
+``dqv:computedOn`` the run's validation set: :func:`validation_measurements`.
+A card's measurement without ``dqv:computedOn`` is over the training tests.
+
 Ontology Terms
 --------------
 Names, for the writers and readers:
@@ -19,31 +24,41 @@ Names, for the writers and readers:
 - ``dyn:Surface*Metric`` (19) -- the Surface Physicality gate's criteria and
   verdict (``dyn:SurfaceGateMetric``), stated by PINN cards; see
   :mod:`dynamat.models.calibration.pinn.assessment.surface_gate`.
+- ``dqv:computedOn`` -- on a validation measurement, the run's
+  ``dyn:ValidationSet``.
 
 Public API
 ----------
 - :data:`QUALITY_METRICS`
+- :data:`FIT_QUALITY_METRICS`
 - :class:`QualityMeasurement`
 - :func:`quality_measurements`
+- :func:`validation_measurements`
 - :func:`quality_summary`
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
-#: Assessment-summary key -> prefixed DQV metric URI, in the order cards
-#: state them.  The summary keys are the assessors' (``*_median`` from the
-#: fit and PINN assessors and the consensus; ``surface_*`` folded in by
-#: ``ModelAssessor.assess`` from the surface gate).
-QUALITY_METRICS: tuple[tuple[str, str], ...] = (
+#: The six fit-quality metrics: summary key -> prefixed DQV metric URI.
+#: Per-test metrics reduced across tests, so a card states them over its
+#: training tests and, when it held some out, over its validation set.
+FIT_QUALITY_METRICS: tuple[tuple[str, str], ...] = (
     ("RMSE_median",                     "dyn:RMSEMetric"),
     ("NRMSE_median",                    "dyn:NRMSEMetric"),
     ("CCC_median",                      "dyn:CCCMetric"),
     ("mean_bias_median",                "dyn:MeanBiasMetric"),
     ("max_abs_error_median",            "dyn:MaxAbsErrorMetric"),
     ("rho_e_median",                    "dyn:ResidualAutocorrDataMetric"),
+)
+
+#: Assessment-summary key -> prefixed DQV metric URI, in the order cards
+#: state them.  The summary keys are the assessors' (``*_median`` from the
+#: fit and PINN assessors and the consensus; ``surface_*`` folded in by
+#: ``ModelAssessor.assess`` from the surface gate).
+QUALITY_METRICS: tuple[tuple[str, str], ...] = FIT_QUALITY_METRICS + (
     ("surface_rate_inversions",         "dyn:SurfaceRateInversionMetric"),
     ("surface_max_inversion_depth_mpa", "dyn:SurfaceInversionDepthMetric"),
     ("surface_rate_spread_frac",        "dyn:SurfaceRateSpreadMetric"),
@@ -72,10 +87,16 @@ _SUMMARY_KEY_BY_METRIC: dict[str, str] = {
 
 
 class QualityMeasurement(TypedDict):
-    """One ``dqv:QualityMeasurement`` payload for the card writers."""
+    """One ``dqv:QualityMeasurement`` payload for the card writers.
+
+    ``computed_on`` (a validation measurement only) is the URI of the
+    tests it was computed on, written as ``dqv:computedOn``; absent, the
+    measurement is over the training tests.
+    """
 
     metric_uri: str
     value: float
+    computed_on: NotRequired[str]
 
 
 def quality_measurements(summary: Mapping[str, Any]) -> list[QualityMeasurement]:
@@ -96,6 +117,33 @@ def quality_measurements(summary: Mapping[str, Any]) -> list[QualityMeasurement]
     """
     return [{"metric_uri": uri, "value": summary[key]}
             for key, uri in QUALITY_METRICS if summary.get(key) is not None]
+
+
+def validation_measurements(
+    summary: Mapping[str, Any] | None, validation_set_uri: str,
+) -> list[QualityMeasurement]:
+    """
+    The fit-quality measurements a card states over its validation set.
+
+    Parameters
+    ----------
+    summary : mapping or None
+        The assessor's ``validation_summary``: the held-out tests scored
+        as the training tests are.  ``None`` (nothing held out) gives none.
+    validation_set_uri : str
+        The run's ``dyn:ValidationSet``
+        (:func:`~dynamat.models.calibration.io.run_names.validation_set_uri`).
+
+    Returns
+    -------
+    list of QualityMeasurement
+        In the order of :data:`FIT_QUALITY_METRICS`, each ``computed_on``
+        the set.
+    """
+    if not summary:
+        return []
+    return [{"metric_uri": uri, "value": summary[key], "computed_on": validation_set_uri}
+            for key, uri in FIT_QUALITY_METRICS if summary.get(key) is not None]
 
 
 def quality_summary(values: Mapping[str, float]) -> dict[str, float]:

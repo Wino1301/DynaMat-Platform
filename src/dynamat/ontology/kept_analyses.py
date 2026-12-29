@@ -38,6 +38,8 @@ has been replaced still leads to a checksum, a path and an analysis run.
 Ontology Terms
 --------------
 - ``prov:qualifiedUsage`` -- run -> the file it read and its checksum then
+- ``dyn:hasScoredFile`` -- a calibration's validation set -> a file its
+  card was scored on and its checksum then; kept like a file the run read
 - ``dyn:hasAnalysis`` / ``prov:endedAtTime`` -- test -> the analysis that
   made the version, and its day
 - ``dyn:AnalysisFile`` / ``dyn:hasFilePath`` / ``prov:wasGeneratedBy`` --
@@ -91,6 +93,7 @@ from .payload_checksum import (
     digest_file,
     name_of_test,
     processed_file_name,
+    read_scored_files,
     read_used_files,
     recorded_checksums,
     shorten_names,
@@ -309,10 +312,18 @@ def _run_activities(run_folder: Path) -> Iterator[tuple[Graph, URIRef]]:
 
 
 def _files_read_by(run_folder: Path) -> dict[str, str]:
-    """The files a run's records name, by node -> checksum as read."""
+    """The files a run's records name, by node -> checksum as read.
+
+    The files a calibration's card was scored on (its validation set's
+    ``dyn:hasScoredFile``) count too: the scores rest on them.
+    """
     used: dict[str, str] = {}
     for record, activity in _run_activities(run_folder):
         used.update(read_used_files(record, activity))
+    for path in sorted(Path(run_folder).glob("*.ttl")):
+        record = Graph().parse(path, format="turtle")
+        for validation_set in set(record.subjects(DYN.hasScoredFile)):
+            used.update(read_scored_files(record, validation_set))
     return used
 
 
@@ -325,9 +336,10 @@ def _unlink_files(run_folder: Path, file_uris: Collection[str]) -> None:
         links = [triple for triple in record.triples((None, PROV.used, None)) if triple[2] in gone]
         links += [triple for triple in record.triples((None, PROV.wasInformedBy, None))
                   if str(triple[2]).startswith(analyses)]
-        for activity, predicate, usage in record.triples((None, PROV.qualifiedUsage, None)):
-            if record.value(usage, PROV.entity) in gone:
-                links += [(activity, predicate, usage), *record.triples((usage, None, None))]
+        for predicate in (PROV.qualifiedUsage, DYN.hasScoredFile):
+            for subject, _p, usage in record.triples((None, predicate, None)):
+                if record.value(usage, PROV.entity) in gone:
+                    links += [(subject, predicate, usage), *record.triples((usage, None, None))]
         if links:
             for triple in links:
                 record.remove(triple)

@@ -13,7 +13,7 @@ Multi-seed training orchestration + prediction aggregation for the PINN — prod
    - `surface_uncertainty_grid(networks, dataset) -> (median_iqr, grid_rows)`.
    - `select_aggregation_indices(stages, requested_stage)` — the stage-filtered subset rule (exclude never-latched fallback seeds; aggregate everyone when fewer than 3 latched).
    - `majority_flags(flag_dicts)` — per-parameter majority identifiability vote, pessimistic tie-break.
-   - `assess_consensus(params, dataset, model, ctx)` — fit metrics of the exact consensus vector, evaluated through `model.stress_np` against the experimental data (no NN; same six metrics and semantics as the SimplifiedFit card).
+   - `assess_consensus(params, dataset, model, ctx)` — fit metrics of the exact consensus vector, evaluated through `model.stress_np` against the experimental data (no NN; same six metrics and semantics as the SimplifiedFit card, through the same `calibration.io._metrics.fit_quality_row`).  The dataset's validation tests are scored apart (`validation_per_test` / `validation_summary`), which the ensemble card states `dqv:computedOn` the run's validation set.
    - `aggregate_ensemble(...)` — the one-call composition of all of the above; both `EnsembleRunner._aggregate` and `snapshot.aggregate_snapshot_consensus` delegate to it, so a rebuilt consensus and a freshly-trained one cannot drift.
 
    Torch is imported lazily inside the primitives that need it, so the median / spread / concordance math stays torch-free.
@@ -39,7 +39,7 @@ Multi-seed training orchestration + prediction aggregation for the PINN — prod
    After all seeds complete, `_aggregate()` delegates to `aggregate_ensemble` (over the snapshot heads of the **stage-matched seed subset** — never-latched fallback seeds are excluded from the statistics but keep their per-seed artefacts and `s1..sN` CSV columns):
    - **Consensus parameters** = per-param median across aggregated seeds (via `aggregate_params`).
    - **Card uncertainty** = the across-seed IQR (`qudt:standardUncertainty` AND `dyn:hasEnsembleIQR`).  The median seed's Hessian SE survives only in `training_card.json` (`consensus_se`) for diagnostics — the SS316 campaign measured it understating the seed-to-seed spread by 50-100×, so it must not be quoted as the ensemble's uncertainty.
-   - **Consensus assessment** = `assess_consensus` fit metrics of the exact consensus vector → the card's `dyn:RMSEMetric` etc. + `ensemble_summary/consensus_assessment.csv`.  The component-wise median mixes parameters from different seeds, so its fit is measured, not assumed.
+   - **Consensus assessment** = `assess_consensus` fit metrics of the exact consensus vector → the card's `dyn:RMSEMetric` etc. + `ensemble_summary/consensus_assessment.csv`; over the validation set, the same metrics `dqv:computedOn` it.  Each activity's config names the set the dataset held out (`_config_with_snapshot`), whatever the caller's config says, so a card never names a set its activity does not write.  The component-wise median mixes parameters from different seeds, so its fit is measured, not assumed.
    - **Identifiability flags** = per-parameter majority vote across aggregated seeds.
    - **Param spread** = max coefficient of variation across the model's parameters → `dyn:ParamSpreadMetric`.
    - **Surface uncertainty** = median IQR of `σ̂` across aggregated seeds on a 50×20 `(ε, ε̇)` grid at `T*=0` → `dyn:SurfaceUncertaintyMetric`.

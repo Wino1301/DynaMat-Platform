@@ -92,6 +92,9 @@ from PyQt6.QtWidgets import (
 from rdflib import URIRef
 
 from dynamat.gui.widgets.analysis.strength_model_calibration.pages.dataset_exploration_page import (
+    _COL_INCLUDE,
+    _COL_REASON,
+    _COL_VALIDATION,
     DatasetExplorationPage,
 )
 from dynamat.gui.widgets.analysis.strength_model_calibration.constants import DYN_NS
@@ -135,9 +138,9 @@ def _seed_gate_widgets(page):
 
 def _seed_manifest_widgets(page):
     """Build the table + summary label _render_dataset / _clear_display touch."""
-    page._manifest_table = QTableWidget(0, 6)
+    page._manifest_table = QTableWidget(0, 7)
     page._manifest_table.setHorizontalHeaderLabels([
-        "Test ID", "Specimen", "Strain Rate", "FBC", "Include", "Reason",
+        "Test ID", "Specimen", "Strain Rate", "FBC", "Include", "Validation", "Reason",
     ])
     page._manifest_table.itemChanged.connect(page._on_include_toggled)
     page._summary_label = QLabel()
@@ -700,12 +703,12 @@ class TestIncludeToggle:
     def test_reason_cell_updated_in_place(self, page, monkeypatch):
         _seed_loaded_page(page, monkeypatch)
         page._manifest_table.item(1, 4).setCheckState(Qt.CheckState.Unchecked)
-        assert page._manifest_table.item(1, 5).text() == "excluded by user"
+        assert page._manifest_table.item(1, _COL_REASON).text() == "excluded by user"
 
     def test_gate_reason_survives_a_neighbour_toggle(self, page, monkeypatch):
         _seed_loaded_page(page, monkeypatch)
         page._manifest_table.item(1, 4).setCheckState(Qt.CheckState.Unchecked)
-        assert page._manifest_table.item(2, 5).text() == "failed DQV gate"
+        assert page._manifest_table.item(2, _COL_REASON).text() == "failed DQV gate"
 
     def test_row_count_unchanged_by_a_toggle(self, page, monkeypatch):
         """The table is edited in place — rebuilding would fight the click."""
@@ -738,6 +741,64 @@ class TestIncludeToggle:
         assert fresh_state.dataset.strain_rate_range == pytest.approx(
             (1000.0, 1000.0)
         )
+
+
+class TestValidationToggle:
+    """The Validation column holds a test out of training without excluding it (H34)."""
+
+    def test_checking_holds_the_test_out(self, page, fresh_state, monkeypatch):
+        _seed_loaded_page(page, monkeypatch)
+        page._manifest_table.item(1, _COL_VALIDATION).setCheckState(Qt.CheckState.Checked)
+        assert fresh_state.validation_test_uris == [_uri("T2")]
+        assert fresh_state.excluded_test_uris is None
+        assert [t.test_id for t in fresh_state.dataset.tests] == ["T1"]
+        assert [t.test_id for t in fresh_state.dataset.validation_tests] == ["T2"]
+        assert page._manifest_table.item(1, _COL_REASON).text() == "validation set"
+
+    def test_a_held_out_rows_include_box_is_cleared_and_locked(self, page, monkeypatch):
+        _seed_loaded_page(page, monkeypatch)
+        page._manifest_table.item(1, _COL_VALIDATION).setCheckState(Qt.CheckState.Checked)
+        include = page._manifest_table.item(1, _COL_INCLUDE)
+        assert include.checkState() == Qt.CheckState.Unchecked
+        assert not include.flags() & Qt.ItemFlag.ItemIsUserCheckable
+
+    def test_unchecking_puts_the_test_back_in_training(self, page, fresh_state, monkeypatch):
+        _seed_loaded_page(page, monkeypatch)
+        item = page._manifest_table.item(1, _COL_VALIDATION)
+        item.setCheckState(Qt.CheckState.Checked)
+        item.setCheckState(Qt.CheckState.Unchecked)
+        assert [t.test_id for t in fresh_state.dataset.tests] == ["T1", "T2"]
+        assert fresh_state.validation_test_uris is None
+        assert fresh_state.excluded_test_uris is None
+        include = page._manifest_table.item(1, _COL_INCLUDE)
+        assert include.checkState() == Qt.CheckState.Checked
+        assert include.flags() & Qt.ItemFlag.ItemIsUserCheckable
+
+    def test_an_excluded_test_held_out_is_not_also_excluded(self, page, fresh_state, monkeypatch):
+        _seed_loaded_page(page, monkeypatch)
+        page._manifest_table.item(1, _COL_INCLUDE).setCheckState(Qt.CheckState.Unchecked)
+        page._manifest_table.item(1, _COL_VALIDATION).setCheckState(Qt.CheckState.Checked)
+        assert fresh_state.validation_test_uris == [_uri("T2")]
+        assert fresh_state.excluded_test_uris is None
+
+    def test_a_gate_excluded_row_cannot_be_held_out(self, page, monkeypatch):
+        _seed_loaded_page(page, monkeypatch)
+        item = page._manifest_table.item(2, _COL_VALIDATION)
+        assert not item.flags() & Qt.ItemFlag.ItemIsUserCheckable
+
+    def test_summary_counts_the_held_out_tests(self, page, monkeypatch):
+        _seed_loaded_page(page, monkeypatch)
+        page._manifest_table.item(1, _COL_VALIDATION).setCheckState(Qt.CheckState.Checked)
+        text = page._summary_label.text()
+        assert "1 tests included" in text
+        assert "1 held out for validation" in text
+        assert "1 excluded by gates" in text
+
+    def test_a_load_reapplies_the_state_set(self, page, fresh_state, monkeypatch):
+        fresh_state.validation_test_uris = [_uri("T2")]
+        _seed_loaded_page(page, monkeypatch)
+        assert [t.test_id for t in fresh_state.dataset.validation_tests] == ["T2"]
+        assert page._manifest_table.item(1, _COL_VALIDATION).checkState() == Qt.CheckState.Checked
 
 
 class TestIncludeAfterReentry:

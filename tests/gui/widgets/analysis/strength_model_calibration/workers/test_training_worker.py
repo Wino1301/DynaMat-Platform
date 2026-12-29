@@ -45,6 +45,7 @@ from dynamat.gui.widgets.analysis.strength_model_calibration.workers import (  #
 from dynamat.gui.widgets.analysis.strength_model_calibration.workers.training_worker import (
     TrainingWorker,
 )
+from dynamat.models.calibration.fit.assessment.diagnostics import DiagnosticsResult
 
 
 # ============================================================================
@@ -364,7 +365,7 @@ class TestSimplifiedFitDispatch:
         # doubles record it so the assertions can pin that.
         def _fake_assess(params, dataset, model=None):
             calls["assess_model"] = model
-            return SimpleNamespace(
+            return DiagnosticsResult(
                 per_test=[{"test_id": "T1", "RMSE": 10.0}],
                 summary={"RMSE_median": 10.0, "n_tests": 1},
                 dqv_metrics=[{"metric_uri": "dyn:RMSEMetric", "value": 10.0}],

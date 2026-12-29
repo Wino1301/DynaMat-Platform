@@ -1407,6 +1407,7 @@ def _build_activity_data(
         "material_uri": state.material_uri or "",
         "test_uris": test_uris,
         "used_files": dataset.used_files() if hasattr(dataset, "used_files") else {},
+        "validation_files": dataset.validation_files() if hasattr(dataset, "validation_files") else {},
         "analyses": dataset.used_analyses() if hasattr(dataset, "used_analyses") else {},
         "card_uri": f"dyn:{card_id}",
         "bounds_uri": bounds_uri,
@@ -1495,6 +1496,8 @@ def _build_card_data(
         "edot_ref": getattr(state.dataset, "edot_ref", 1.0),
         "applicability": applicability_conditions(state.dataset),
         "dqv_metrics": dqv_metrics,
+        # The same over the held-out tests, dqv:computedOn the run's set
+        "validation_summary": assessment.get("validation_summary"),
         "surface_profile_uri": surface_profile_uri,
         "identifiability_flags": unc.get("identifiability_flags", {}),
         "identifiability_flag_m": unc.get("identifiability_flag_m", ""),

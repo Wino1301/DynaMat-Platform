@@ -370,3 +370,65 @@ class TestIsNan:
         """Infinity is finite-extreme but not NaN — keep it."""
         assert _is_nan(math.inf) is False
         assert _is_nan(-math.inf) is False
+
+
+# ============================================================================
+# The validation set (H34)
+# ============================================================================
+
+class TestValidationSet:
+    """Each seed's held-out rows are aggregated the same way, kept apart."""
+
+    @staticmethod
+    def _seeds(held_rmse=(30.0, 40.0, 50.0)):
+        return [
+            {**_seed_assessment(rows=[_seed_row("T1", rmse=10.0)]),
+             "validation_per_test": [_seed_row("V1", rmse=r)],
+             "validation_per_test_arrays": {"V1": _bundle("V1")}}
+            for r in held_rmse
+        ]
+
+    def test_held_out_rows_aggregate_apart(self):
+        result = EnsembleAssessor(self._seeds()).assess()
+        assert [r["test_id"] for r in result["per_test"]] == ["T1"]
+        assert [r["test_id"] for r in result["validation_per_test"]] == ["V1"]
+        row = result["validation_per_test"][0]
+        assert row["RMSE_median"] == pytest.approx(40.0)
+        assert row["RMSE_iqr"] == pytest.approx(10.0)
+        assert row["n_seeds"] == 3
+
+    def test_validation_summary(self):
+        result = EnsembleAssessor(self._seeds()).assess()
+        assert result["validation_summary"]["RMSE_median"] == pytest.approx(40.0)
+        assert result["validation_summary"]["n_tests"] == 1
+        assert result["summary"]["RMSE_median"] == pytest.approx(10.0)
+
+    def test_validation_arrays_keyed_by_seed(self):
+        result = EnsembleAssessor(self._seeds()).assess()
+        assert set(result["validation_per_test_arrays"]["V1"]) == {0, 1, 2}
+        assert "V1" not in result["per_test_arrays"]
+
+    def test_only_the_tests_every_seed_held_out(self):
+        # Leave-bucket-out members: seed 1 trained on V2, seed 2 on V3.
+        held = (("V1", "V2"), ("V1",), ("V1", "V3"))
+        seeds = [
+            {**_seed_assessment(rows=[_seed_row("T1")]),
+             "validation_per_test": [_seed_row(t) for t in tests],
+             "validation_per_test_arrays": {t: _bundle(t) for t in tests}}
+            for tests in held
+        ]
+        result = EnsembleAssessor(seeds).assess()
+        assert [r["test_id"] for r in result["validation_per_test"]] == ["V1"]
+        assert set(result["validation_per_test_arrays"]) == {"V1"}
+        assert result["validation_summary"]["n_tests"] == 1
+
+    def test_a_seed_that_held_none_out_empties_the_set(self):
+        seeds = self._seeds()[:2] + [_seed_assessment(rows=[_seed_row("T1")])]
+        result = EnsembleAssessor(seeds).assess()
+        assert result["validation_per_test"] == []
+        assert result["validation_summary"] is None
+
+    def test_no_seed_held_out_gives_none(self):
+        result = EnsembleAssessor([_seed_assessment(rows=[_seed_row("T1")])]).assess()
+        assert result["validation_per_test"] == []
+        assert result["validation_summary"] is None

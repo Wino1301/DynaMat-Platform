@@ -22,9 +22,11 @@ from rdflib import Graph, Namespace, RDF, URIRef
 
 import dynamat
 from dynamat.models.calibration.io.quality_metrics import (
+    FIT_QUALITY_METRICS,
     QUALITY_METRICS,
     quality_measurements,
     quality_summary,
+    validation_measurements,
 )
 
 _DYN = "https://dynamat.utep.edu/ontology#"
@@ -79,6 +81,26 @@ class TestQualityMeasurements:
 
     def test_other_keys_are_not_stated(self):
         assert quality_measurements({"RMSE_iqr": 1.0, "n_tests": 4}) == []
+
+
+class TestValidationMeasurements:
+    """The fit-quality values over the validation set (H34)."""
+
+    def test_fit_metrics_on_the_set(self):
+        summary = {"RMSE_median": 30.0, "CCC_median": 0.8, "RMSE_iqr": 2.0,
+                   "n_tests": 3, "surface_gate_passed": 1.0}
+        assert validation_measurements(summary, "dyn:R_ValidationSet") == [
+            {"metric_uri": "dyn:RMSEMetric", "value": 30.0, "computed_on": "dyn:R_ValidationSet"},
+            {"metric_uri": "dyn:CCCMetric", "value": 0.8, "computed_on": "dyn:R_ValidationSet"},
+        ]
+
+    @pytest.mark.parametrize("summary", [None, {}])
+    def test_nothing_held_out(self, summary):
+        assert validation_measurements(summary, "dyn:R_ValidationSet") == []
+
+    def test_the_fit_metrics_lead_the_table(self):
+        assert QUALITY_METRICS[:len(FIT_QUALITY_METRICS)] == FIT_QUALITY_METRICS
+        assert len(FIT_QUALITY_METRICS) == 6
 
 
 class TestQualitySummary:

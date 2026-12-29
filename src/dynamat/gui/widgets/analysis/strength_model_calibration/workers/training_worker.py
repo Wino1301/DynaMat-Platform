@@ -640,6 +640,8 @@ class TrainingWorker(QThread):
                 "per_test": diag.per_test,
                 "summary": diag.summary,
                 "dqv_metrics": diag.dqv_metrics,
+                "validation_per_test": diag.validation_per_test,
+                "validation_summary": diag.validation_summary,
             },
             "output_dir": self.output_dir,
             "stopped_early": False,

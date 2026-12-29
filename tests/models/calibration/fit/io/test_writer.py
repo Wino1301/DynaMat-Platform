@@ -37,6 +37,7 @@ import numpy as np
 import pytest
 from rdflib import RDF, Graph, URIRef
 
+from dynamat.models.calibration.fit.assessment.diagnostics import DiagnosticsResult
 from dynamat.models.calibration.fit.io.writer import (
     _build_analysis_files,
     write_outputs,
@@ -127,7 +128,8 @@ def _make_uncertainty_result():
 
 
 def _make_diagnostics_result():
-    return SimpleNamespace(
+    # The real dataclass: a field added to it gets its default here.
+    return DiagnosticsResult(
         per_test=[],
         summary={"RMSE_median": 1.5, "n_tests": 2},
         dqv_metrics=[
@@ -316,6 +318,73 @@ class TestParameterCardTtlContents:
 # ============================================================================
 # Training card JSON contents
 # ============================================================================
+
+class TestValidationSet:
+    """A held-out test: the activity names the set, the card scores it (H34)."""
+
+    @staticmethod
+    def _write(tmp_path, ontology_manager, config=None):
+        dataset = _make_dataset(n_tests=3)
+        dataset.validation_tests = [dataset.tests.pop()]
+        # Full URIs, as CalibrationDataset.validation_files gives them.
+        dataset.validation_files = lambda: {
+            "https://dynamat.utep.edu/ontology#T3_processed_csv_33333333": "3" * 64,
+        }
+        diagnostics = _make_diagnostics_result()
+        diagnostics.validation_summary = {"RMSE_median": 7.5, "CCC_median": 0.9, "n_tests": 1}
+        result = write_outputs(
+            _make_fit_result(), _make_uncertainty_result(), diagnostics, dataset,
+            output_dir=tmp_path, ontology_manager=ontology_manager,
+            created_by=_CREATOR, config=config,
+        )
+        g = Graph()
+        g.parse(str(result["activity_ttl"]), format="turtle")
+        g.parse(str(result["parameter_card_ttl"]), format="turtle")
+        return g, ontology_manager.namespace_manager.DYN
+
+    def test_the_activity_names_the_held_out_test(self, tmp_path, ontology_manager):
+        g, DYN = self._write(tmp_path, ontology_manager)
+        PROV = URIRef("http://www.w3.org/ns/prov#hadMember")
+        held = DYN["JCFit_A356_ValidationSet"]
+        assert (held, RDF.type, DYN.ValidationSet) in g
+        assert list(g.objects(held, PROV)) == [DYN["T3"]]
+
+    def test_the_set_names_the_file_it_was_scored_on(self, tmp_path, ontology_manager):
+        from dynamat.ontology.payload_checksum import read_scored_files
+        g, DYN = self._write(tmp_path, ontology_manager)
+        assert read_scored_files(g, DYN["JCFit_A356_ValidationSet"]) == {
+            str(DYN["T3_processed_csv_33333333"]): "3" * 64,
+        }
+        # Not one of the run's inputs.
+        used = {str(o) for o in g.objects(None, URIRef("http://www.w3.org/ns/prov#used"))}
+        assert str(DYN["T3_processed_csv_33333333"]) not in used
+
+    def test_the_dataset_wins_over_the_callers_config(self, tmp_path, ontology_manager):
+        g, DYN = self._write(
+            tmp_path, ontology_manager, config={"validation_test_uris": ["dyn:T1"]},
+        )
+        PROV = URIRef("http://www.w3.org/ns/prov#hadMember")
+        assert list(g.objects(DYN["JCFit_A356_ValidationSet"], PROV)) == [DYN["T3"]]
+
+    def test_the_card_scores_it_on_the_set(self, tmp_path, ontology_manager):
+        g, DYN = self._write(tmp_path, ontology_manager)
+        DQV = "http://www.w3.org/ns/dqv#"
+        card = DYN["JCCard_A356_fit"]
+        on_set = {
+            str(g.value(m, URIRef(f"{DQV}isMeasurementOf"))).rsplit("#", 1)[-1]:
+                float(g.value(m, URIRef(f"{DQV}value")))
+            for m in g.objects(card, URIRef(f"{DQV}hasQualityMeasurement"))
+            if g.value(m, URIRef(f"{DQV}computedOn")) == DYN["JCFit_A356_ValidationSet"]
+        }
+        assert on_set == {"RMSEMetric": 7.5, "CCCMetric": 0.9}
+
+    def test_the_fit_values_stay_as_they_were(self, tmp_path, ontology_manager):
+        g, DYN = self._write(tmp_path, ontology_manager)
+        DQV = "http://www.w3.org/ns/dqv#"
+        plain = [m for m in g.objects(DYN["JCCard_A356_fit"], URIRef(f"{DQV}hasQualityMeasurement"))
+                 if g.value(m, URIRef(f"{DQV}computedOn")) is None]
+        assert len(plain) == 2
+
 
 class TestTrainingCardJsonContents:
 

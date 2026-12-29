@@ -49,6 +49,7 @@ Public API
 - :func:`run_display_label`
 - :func:`card_local_name`
 - :func:`run_name_from_card_uri`
+- :func:`validation_set_uri`
 """
 
 from __future__ import annotations
@@ -80,6 +81,11 @@ _METHOD_TAGS: tuple[tuple[str, str], ...] = (
 #: Suffix the calibration writers append to a run name to form the
 #: parameter-card URI local name.
 _CARD_URI_SUFFIX = "_CalibCard"
+
+#: Suffix of a calibration activity's URI local name, which the
+#: activity's validation set swaps for :data:`_VALIDATION_SET_URI_SUFFIX`.
+_ACTIVITY_URI_SUFFIX = "_CalibActivity"
+_VALIDATION_SET_URI_SUFFIX = "_ValidationSet"
 
 
 class RunName(NamedTuple):
@@ -273,6 +279,34 @@ def card_local_name(run_name: str | None) -> str | None:
     if not run_name:
         return None
     return f"{run_name}{_CARD_URI_SUFFIX}"
+
+
+def validation_set_uri(activity_uri: str) -> str:
+    """URI of the validation set a calibration activity held out.
+
+    The set is a named node of the activity's own file,
+    ``dyn:<run>_ValidationSet`` beside ``dyn:<run>_CalibActivity``, so the
+    activity's config and its card's measurements name the same node, and
+    a renumbered run's set moves with the run-name token.
+
+    Parameters
+    ----------
+    activity_uri : str
+        The activity's URI, absolute or prefixed.  One without the
+        ``_CalibActivity`` suffix gets ``_ValidationSet`` appended.
+
+    Returns
+    -------
+    str
+        The set's URI, in the same form as *activity_uri*.
+
+    Examples
+    --------
+    >>> validation_set_uri("dyn:JCPINN_SS316_028_CalibActivity")
+    'dyn:JCPINN_SS316_028_ValidationSet'
+    """
+    base = activity_uri.removesuffix(_ACTIVITY_URI_SUFFIX)
+    return f"{base}{_VALIDATION_SET_URI_SUFFIX}"
 
 
 def run_name_from_card_uri(card_uri: str | None) -> str | None:

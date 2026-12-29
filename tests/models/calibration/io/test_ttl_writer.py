@@ -500,6 +500,55 @@ class TestWriteDqvMeasurement:
         # value carries the numeric value.
         value = list(g.objects(bnodes[0], DQV.value))[0]
         assert float(value) == pytest.approx(12.5, rel=1e-9)
+        # A fit measurement names no tests: it is over the training set.
+        assert g.value(bnodes[0], DQV.computedOn) is None
+
+    def test_a_validation_measurement_names_its_set(self, writer):
+        g = Graph()
+        DYN, DQV = writer._ns.DYN, writer._ns.DQV
+        writer._write_dqv_measurement(g, DYN["TestCard"], {
+            "metric_uri": "dyn:RMSEMetric", "value": 9.0,
+            "computed_on": "dyn:Run_001_ValidationSet",
+        })
+        meas = g.value(DYN["TestCard"], DQV.hasQualityMeasurement)
+        assert g.value(meas, DQV.computedOn) == DYN["Run_001_ValidationSet"]
+
+
+class TestWriteValidationMeasurements:
+    """The card's values over its run's validation set (H34)."""
+
+    @staticmethod
+    def _card(writer, tmp_path, **extra):
+        out = tmp_path / "card.ttl"
+        writer.write_parameter_card({
+            "created_by": _CREATOR, "card_id": "JCPINN_SS316_001_CalibCard",
+            "material_uri": "dyn:SS316",
+            "dqv_metrics": [{"metric_uri": "dyn:RMSEMetric", "value": 20.0}],
+            **extra,
+        }, out)
+        return Graph().parse(str(out), format="turtle")
+
+    def test_each_value_is_computed_on_the_runs_set(self, writer, tmp_path):
+        g = self._card(
+            writer, tmp_path, activity_uri="dyn:JCPINN_SS316_001_CalibActivity",
+            validation_summary={"RMSE_median": 35.0, "RMSE_iqr": 4.0, "n_tests": 3},
+        )
+        DYN, DQV = writer._ns.DYN, writer._ns.DQV
+        by_set = {
+            g.value(m, DQV.computedOn): float(g.value(m, DQV.value))
+            for m in g.objects(DYN["JCPINN_SS316_001_CalibCard"], DQV.hasQualityMeasurement)
+        }
+        assert by_set == {None: 20.0, DYN["JCPINN_SS316_001_ValidationSet"]: 35.0}
+
+    def test_nothing_held_out_nothing_written(self, writer, tmp_path):
+        g = self._card(writer, tmp_path, activity_uri="dyn:JCPINN_SS316_001_CalibActivity")
+        DQV = writer._ns.DQV
+        assert not list(g.subjects(DQV.computedOn, None))
+
+    def test_no_activity_no_set_to_name(self, writer, tmp_path):
+        g = self._card(writer, tmp_path, validation_summary={"RMSE_median": 35.0})
+        DQV = writer._ns.DQV
+        assert not list(g.subjects(DQV.computedOn, None))
 
 
 # ============================================================================

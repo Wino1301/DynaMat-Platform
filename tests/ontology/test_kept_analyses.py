@@ -42,7 +42,10 @@ from kept_analysis_helpers import (
 from dynamat import file_moves
 from dynamat.config import config
 from dynamat.ontology import kept_analyses as KA
-from dynamat.ontology.payload_checksum import DYN, check_saved_file, recorded_checksums
+from dynamat.ontology.payload_checksum import (
+    DYN, check_saved_file, read_scored_files, read_used_files, recorded_checksums,
+    write_scored_files,
+)
 
 
 @pytest.fixture
@@ -271,6 +274,40 @@ class TestAVersionReplacedBeforeTheSave:
         assert KA.keep_run_inputs(run).replaced == tuple(files)
         assert list(run_record(run).triples((None, None, None))) == [
             (DYN.JCFIT_SS316_001_CalibActivity, PROV.wasInformedBy, DYN[TEST])]
+
+
+class TestScoredFiles:
+    """A validation set's scored files are kept and unlinked like the files a run read (H34)."""
+
+    SET = DYN.JCFIT_SS316_001_ValidationSet
+
+    def _run(self, tmp_path, read, scored, name="JCFIT_SS316_001"):
+        folder = save_run(tmp_path, read, name)
+        path, = folder.glob("*.ttl")
+        graph = Graph().parse(path, format="turtle")
+        graph.add((self.SET, RDF.type, DYN.ValidationSet))
+        write_scored_files(graph, self.SET, scored)
+        graph.serialize(path, format="turtle")
+        return folder
+
+    def test_a_scored_file_is_kept(self, specimens, tmp_path):
+        read = analyse(specimens, V1, specimen_id="DYNML-SS316-0041")
+        scored = analyse(specimens, V1)
+        run = self._run(tmp_path, read, scored)
+        kept = KA.keep_run_inputs(run)
+        assert {p.parents[1].name for p in kept.folders} == {"DYNML-SS316-0041", ID}
+        assert set(KA.kept_copies(run)) == set(kept.folders)
+
+    def test_a_replaced_scored_version_is_unlinked_and_the_set_stays(self, specimens, tmp_path):
+        read = analyse(specimens, V1, specimen_id="DYNML-SS316-0041")
+        scored = analyse(specimens, V1)
+        analyse(specimens, V2, "2026-12-20T09:00:00")
+        run = self._run(tmp_path, read, scored)
+        assert KA.keep_run_inputs(run).replaced == tuple(scored)
+        record = run_record(run)
+        assert read_scored_files(record, self.SET) == {}
+        assert (self.SET, RDF.type, DYN.ValidationSet) in record
+        assert read_used_files(record, DYN.JCFIT_SS316_001_CalibActivity) == read
 
 
 class TestKeptCopies:

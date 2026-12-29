@@ -57,6 +57,7 @@ Ontology Terms
 - ``prov:startedAtTime`` — drives the Timestamp column.
 - ``prov:wasInformedBy`` / ``prov:used`` — the run's tests, counted as
   ``n_tests`` (:func:`~dynamat.ontology.run_inputs.run_tests`).
+- ``dqv:computedOn`` — skipped: a card's values over its validation set.
 - ``dqv:hasQualityMeasurement`` / ``dqv:isMeasurementOf`` /
   ``dqv:value`` — walked on the parameter card to extract the metrics
   in :data:`_BROWSE_METRIC_MAP`: the six model-agnostic fit metrics
@@ -604,7 +605,9 @@ def _read_dqv_metrics(graph: Graph, card_uri: URIRef) -> dict[str, float]:
     Ensemble-only metrics (``dyn:ParamSpreadMetric`` /
     ``dyn:SurfaceUncertaintyMetric`` / ``dyn:AdequacyConcordanceMetric``)
     sit in the same DQV block and are skipped — they have no
-    single-seed counterpart, so no column can compare them.
+    single-seed counterpart, so no column can compare them.  So are
+    the values over the run's validation set (``dqv:computedOn``, H34):
+    they share the fit's metric names, and the columns are the fit's.
 
     Returns
     -------
@@ -615,6 +618,8 @@ def _read_dqv_metrics(graph: Graph, card_uri: URIRef) -> dict[str, float]:
     """
     metrics: dict[str, float] = {}
     for meas in graph.objects(card_uri, DQV.hasQualityMeasurement):
+        if graph.value(meas, DQV.computedOn) is not None:
+            continue
         for of in graph.objects(meas, DQV.isMeasurementOf):
             key = _BROWSE_METRIC_MAP.get(
                 NamespaceManager.extract_local_name(str(of))

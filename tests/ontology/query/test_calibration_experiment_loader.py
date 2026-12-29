@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import logging
 import math
+from dataclasses import replace
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -550,6 +551,85 @@ class TestWithExclusions:
             excluded.strain_rate_range,
             excluded.T_star_range,
         ) == _compute_normalisation_ranges(fresh.tests)
+
+
+# ============================================================================
+# CalibrationDataset.with_validation_set — held-out tests (H34)
+# ============================================================================
+
+class TestWithValidationSet:
+    """Tests held out of training to score the card on.
+
+    A held-out test must leave training exactly as an excluded one does
+    (``tests``, the normalisation ranges), yet stay loaded in
+    ``validation_tests`` with its file, and never read as excluded.
+    Built on :class:`TestWithExclusions`' synthetic dataset.
+    """
+
+    _test = TestWithExclusions._test
+    _entry = TestWithExclusions._entry
+    _dataset = TestWithExclusions._dataset
+
+    def test_moves_the_test_to_the_validation_set(self):
+        ds = self._dataset().with_validation_set(["http://x/T2"])
+        assert [t.test_uri for t in ds.tests] == ["http://x/T1"]
+        assert [t.test_uri for t in ds.validation_tests] == ["http://x/T2"]
+
+    def test_manifest_entry_is_held_out_not_excluded(self):
+        ds = self._dataset().with_validation_set(["http://x/T2"])
+        entry = next(e for e in ds.manifest if e.test_uri == "http://x/T2")
+        assert entry.included is False
+        assert entry.in_validation_set is True
+        assert entry.excluded_by_user is False
+        assert entry.exclusion_reason == "validation set"
+
+    def test_held_out_entry_keeps_its_file(self):
+        """The manifest says what the validation scores were computed on."""
+        src = self._dataset()
+        src.manifest[1] = replace(src.manifest[1], file_uri="dyn:T2_csv", file_checksum="ab")
+        entry = src.with_validation_set(["http://x/T2"]).manifest[1]
+        assert (entry.file_uri, entry.file_checksum) == ("dyn:T2_csv", "ab")
+
+    def test_ranges_follow_the_training_tests(self):
+        ds = self._dataset().with_validation_set(["http://x/T2"])
+        assert ds.strain_range == pytest.approx((0.0, 0.2))
+        assert ds.strain_rate_range == pytest.approx((100.0, 100.0))
+
+    def test_applies_after_the_exclusions(self):
+        """The page and the run-folder loader compose the two filters."""
+        src = self._dataset()
+        ds = src.with_exclusions(["http://x/T1"]).with_validation_set(["http://x/T2"])
+        assert ds.tests == [] and [t.test_id for t in ds.validation_tests] == ["T2"]
+        assert ds.as_loaded is src
+        assert [e.excluded_by_user for e in ds.manifest] == [True, False, False]
+
+    def test_an_excluded_or_gated_test_cannot_be_held_out(self):
+        src = self._dataset()
+        ds = src.with_exclusions(["http://x/T1"]).with_validation_set(
+            ["http://x/T1", "http://x/T3"])
+        assert ds.validation_tests == []
+        assert not any(e.in_validation_set for e in ds.manifest)
+
+    def test_later_exclusions_keep_the_validation_set(self):
+        ds = self._dataset().with_validation_set(["http://x/T2"]).with_exclusions(["http://x/T1"])
+        assert [t.test_id for t in ds.validation_tests] == ["T2"]
+
+    def test_empty_none_and_unknown_return_self(self):
+        src = self._dataset()
+        for arg in (None, [], (), ["http://x/NOPE"]):
+            assert src.with_validation_set(arg) is src
+
+    def test_manifest_records_carry_the_flag(self):
+        """The flag must reach training_card.json."""
+        ds = self._dataset().with_validation_set(["http://x/T2"])
+        rec = next(r for r in ds.manifest_records() if r["test_id"] == "T2")
+        assert rec["in_validation_set"] is True
+
+    def test_source_dataset_is_not_mutated_by_holding_out(self):
+        src = self._dataset()
+        src.with_validation_set(["http://x/T2"])
+        assert len(src.tests) == 2 and src.validation_tests == []
+        assert not any(e.in_validation_set for e in src.manifest)
 
 
 # ============================================================================
@@ -1130,6 +1210,13 @@ class TestInputFiles:
         assert kept.used_analyses() == {}
         assert [row["file_checksum"] for row in kept.manifest_records()] == ["", "2" * 64]
         assert [row["analysis_uri"] for row in kept.manifest_records()] == ["", ""]
+
+    def test_validation_files_are_the_held_out_tests(self):
+        dataset = self._dataset()
+        assert dataset.validation_files() == {}
+        held = dataset.with_validation_set(["http://x/T2"])
+        assert held.validation_files() == {"http://x/F2": "2" * 64}
+        assert held.used_files() == {"http://x/F1": "1" * 64}
 
     def test_parse_csv_takes_the_bytes(self):
         parsed = CalibrationExperimentLoader._parse_csv(b"a, b\r\n1.5,2\r\n3,nan\r\n")

@@ -58,7 +58,12 @@ Writes:
   ``dyn:hasHyperparameterConfig`` / ``dyn:hasMeasurementCriterion``
   / ``dyn:hasMetric`` / ``dyn:hasOperator`` / ``dyn:hasThreshold`` /
   ``dyn:hasSpecimenBatchFilter`` / ``dyn:hasExcludedTest`` (the two
-  dataset-selection filters on the CalibrationConfig BNode).
+  dataset-selection filters on the CalibrationConfig BNode) /
+  ``dyn:hasValidationSet`` (the tests held out of training).
+- ``dyn:ValidationSet`` / ``prov:hadMember`` — the named
+  ``<run>_ValidationSet`` node and its tests.
+- ``dyn:hasScoredFile`` — the set -> each file its card was scored on,
+  with its checksum then (:meth:`_write_scored_files`).
 - ``dyn:hasJCYieldStrength`` / ``dyn:hasHardeningConstant`` /
   ``dyn:hasJCHardeningExponent`` / ``dyn:hasStrainRateCoefficient``
   / ``dyn:hasThermalSofteningCoefficient`` (the 5 JC parameter
@@ -94,7 +99,8 @@ Writes:
   (:meth:`CalibrationTTLWriter._write_applicability_condition`, via
   :mod:`rdf_core`).
 - ``dqv:hasQualityMeasurement`` / ``dqv:isMeasurementOf`` /
-  ``dqv:value``.
+  ``dqv:value``, and ``dqv:computedOn`` the run's ``dyn:ValidationSet``
+  on a validation measurement.
 - ``gui:hasVisualizationType``.
 - ``dyn:hasCreatedBy`` / ``dyn:hasCreatedDate`` / ``dyn:hasAppVersion``
   / ``dyn:hasModifiedBy`` / ``dyn:hasModifiedDate`` on the activity and
@@ -166,11 +172,16 @@ from dynamat.gui.parsers.rdf_core import (
 )
 from dynamat.models.constitutive import JOHNSON_COOK, ConstitutiveModel
 from dynamat.ontology.card_digest import stamp_card_digest
-from dynamat.ontology.payload_checksum import write_derivation, write_used_values
+from dynamat.ontology.payload_checksum import (
+    write_derivation, write_scored_files, write_used_values,
+)
 from dynamat.ontology.run_inputs import write_run_inputs
 from dynamat.ontology.provenance import add_code_stamps, running_code
 from dynamat.ontology.query.binding_helpers import bind_literal, bind_uri, finalize
 from dynamat.ontology.value_roles import DETERMINED, SPECIFIED
+
+from .quality_metrics import validation_measurements
+from .run_names import validation_set_uri
 
 if TYPE_CHECKING:
     from dynamat.models.calibration.pinn.core.config import TrainingConfig
@@ -477,6 +488,7 @@ class CalibrationTTLWriter:
         cfg = data.get("config", {})
         if cfg:
             self._write_calibration_config(g, activity_uri, cfg)
+        self._write_scored_files(g, activity_uri, data.get("validation_files"))
 
         # HyperparameterConfig BNode (full training reproducibility).
         # Dispatch by ``data["method"]`` so PINN runs serialise a
@@ -530,6 +542,10 @@ class CalibrationTTLWriter:
             - ``applicability`` : list[dict] — bounds QV with
               ``{quantity_kind, lower, upper, unit}``.
             - ``dqv_metrics`` : list[dict] — ``{metric_uri, value}``.
+            - ``validation_summary`` : dict, optional — the assessor's
+              summary of the run's validation tests; its fit-quality
+              values are stated ``dqv:computedOn`` the run's
+              ``dyn:ValidationSet`` (:meth:`_write_validation_measurements`).
             - ``surface_profile_uri`` : str, optional — prefixed URI of
               the ``dyn:SurfacePhysicalityProfile`` individual whose
               thresholds produced the surface-gate measurements;
@@ -614,9 +630,10 @@ class CalibrationTTLWriter:
         for cond in data.get("applicability", []):
             self._write_applicability_condition(g, card_uri, cond)
 
-        # DQV quality measurements
+        # DQV quality measurements, then the same over the validation set
         for m in data.get("dqv_metrics", []):
             self._write_dqv_measurement(g, card_uri, m)
+        self._write_validation_measurements(g, card_uri, data)
 
         # The Surface Physicality profile whose thresholds produced the
         # dyn:SurfaceGateMetric verdict above.  A gate value of 1.0 is
@@ -798,6 +815,19 @@ class CalibrationTTLWriter:
         )
         graph.add((card_uri, self._ns.DYN.hasReferenceStrainRate, bnode))
 
+    def _write_scored_files(
+        self, graph: Graph, activity_uri: URIRef, scored_files: Mapping[str, str] | None,
+    ) -> None:
+        """Link the files the card was scored on from the run's validation set (H34).
+
+        *scored_files* maps each validation test's processed-file node to
+        its checksum as read (``CalibrationDataset.validation_files``).
+        Nothing is written when the config wrote no validation set.
+        """
+        set_uri = URIRef(validation_set_uri(str(activity_uri)))
+        if scored_files and (set_uri, RDF.type, self._ns.DYN.ValidationSet) in graph:
+            write_scored_files(graph, set_uri, scored_files)
+
     def _write_calibration_config(
         self,
         graph: Graph,
@@ -807,8 +837,8 @@ class CalibrationTTLWriter:
         """Attach a :class:`dyn:CalibrationConfig` BNode to the activity.
 
         Emits the quality measurement / assessment criteria sub-dicts,
-        the specimen-batch filter and the manual test-exclusion list
-        (each when present), plus the per-property triples for any keys
+        the specimen-batch filter, the manual test-exclusion list and the
+        validation set (each when present), plus the per-property triples for any keys
         in ``cfg`` that match a full ``dyn:`` URI in
         :attr:`_CFG_PROPERTY_TYPES`.
         Form-data values keyed by full URI flow through the typed
@@ -854,6 +884,19 @@ class CalibrationTTLWriter:
         # the gates alone would re-admit every one of these.
         for test_uri in cfg.get("excluded_test_uris") or ():
             graph.add((config_bnode, DYN.hasExcludedTest, self._uri(test_uri)))
+
+        # Validation set: [test_uri, ...].  Gate-passing tests held out of
+        # training to score the card on.  A named node of this file,
+        # <run>_ValidationSet, so the card's measurements on it can name
+        # it (dqv:computedOn).  Absent = none held out.
+        held_out = cfg.get("validation_test_uris") or ()
+        if held_out:
+            set_uri = URIRef(validation_set_uri(str(activity_uri)))
+            graph.add((config_bnode, DYN.hasValidationSet, set_uri))
+            graph.add((set_uri, RDF.type, OWL.NamedIndividual))
+            graph.add((set_uri, RDF.type, DYN.ValidationSet))
+            for test_uri in held_out:
+                graph.add((set_uri, self._ns.PROV.hadMember, self._uri(test_uri)))
 
         # Per-property typed literals from the form-data dict.  The
         # dict is keyed by full URI; only entries listed in
@@ -1164,13 +1207,43 @@ class CalibrationTTLWriter:
         card_uri: URIRef,
         m: dict[str, str | float],
     ) -> None:
-        """Write a single DQV ``hasQualityMeasurement`` BNode."""
+        """Write a single DQV ``hasQualityMeasurement`` BNode.
+
+        A validation measurement (``computed_on`` set, see
+        :func:`~.quality_metrics.validation_measurements`) also names the
+        tests it was computed on, as ``dqv:computedOn``.
+        """
         DQV = self._ns.DQV
         meas_bnode = BNode()
         graph.add((card_uri, DQV.hasQualityMeasurement, meas_bnode))
         graph.add((meas_bnode, DQV.isMeasurementOf, self._uri(m["metric_uri"])))
         graph.add((meas_bnode, DQV.value,
                    Literal(float(m["value"]), datatype=XSD.double)))
+        if m.get("computed_on"):
+            graph.add((meas_bnode, DQV.computedOn, self._uri(m["computed_on"])))
+
+    def _write_validation_measurements(
+        self,
+        graph: Graph,
+        card_uri: URIRef,
+        data: Mapping[str, Any],
+    ) -> None:
+        """Write the card's fit-quality values over its run's validation set.
+
+        ``data["validation_summary"]`` is the assessor's summary of the
+        tests the run held out; each value is ``dqv:computedOn`` the set
+        the run's activity names: :func:`~.run_names.validation_set_uri`
+        of ``data["activity_uri"]``, the node
+        :meth:`_write_calibration_config` writes.  Nothing when the run
+        held nothing out or the card names no activity.
+        """
+        activity = data.get("activity_uri")
+        if not activity:
+            return
+        for m in validation_measurements(
+            data.get("validation_summary"), validation_set_uri(str(activity)),
+        ):
+            self._write_dqv_measurement(graph, card_uri, m)
 
     #: File-extension → ``dyn:hasFileFormat`` literal mapping.  The
     #: ``dyn:AnalysisFileShape`` requires exactly one ``xsd:string``

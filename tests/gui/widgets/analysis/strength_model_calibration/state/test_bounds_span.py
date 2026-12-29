@@ -100,6 +100,15 @@ class TestTestSelection:
         for name in BS._FIELDS:
             assert getattr(target, name) == getattr(source, name)
 
+    def test_held_out_tests_are_left_out_of_the_derivation(self):
+        """A card fitted to them would carry them into training (H34)."""
+        source = self._state()
+        source.validation_test_uris = [f"{_DYN}T9", f"{_DYN}T1"]
+        target = BoundsState()
+        BS.TestSelection.of(source).apply_to(target)
+        assert target.excluded_test_uris == [f"{_DYN}T1", f"{_DYN}T9"]
+        assert source.excluded_test_uris == [f"{_DYN}T1"]
+
     def test_the_two_wizards_do_not_share_it(self):
         source = self._state()
         target = BoundsState()

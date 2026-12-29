@@ -4,7 +4,7 @@ Single-function driver that assembles the calibration artefact trio and delegate
 
 ## Role in the Platform
 
-`models.calibration.fit.io.writer.write_outputs` is the package's only output-facing function.  Given the three result dataclasses (`FitResult`, `UncertaintyResult`, `DiagnosticsResult`) plus the source `CalibrationDataset`, it builds the activity / card / JSON input dicts in the shape `calibration.io`'s writers expect and invokes them in sequence.
+`models.calibration.fit.io.writer.write_outputs` is the package's only output-facing function.  Given the three result dataclasses (`FitResult`, `UncertaintyResult`, `DiagnosticsResult`) plus the source `CalibrationDataset`, it builds the activity / card / JSON input dicts in the shape `calibration.io`'s writers expect and invokes them in sequence.  A dataset with validation tests: the activity's config names them (`_config_with_validation_set`, the dataset winning over the caller's `config`) and the card states `DiagnosticsResult.validation_summary` over that set (H34).
 
 Three files land in `output_dir/`:
 

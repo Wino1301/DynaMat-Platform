@@ -87,6 +87,12 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+#: The validation set's pair of the two assessment CSVs (H34): its tests'
+#: rows and their aggregate, beside ``per_test_metrics.csv`` /
+#: ``material_summary.csv`` of the training tests.
+_VALIDATION_PER_TEST_CSV = "validation_per_test_metrics.csv"
+_VALIDATION_SUMMARY_CSV = "validation_summary.csv"
+
 
 def _scatter(values: np.ndarray, mask: np.ndarray, n: int) -> np.ndarray:
     """Place windowed ``values`` back into a full-length NaN array.
@@ -198,6 +204,11 @@ class AssessmentResult(TypedDict):
     per_test: list[TestMetrics]
     summary: dict[str, float | int | None]
     per_test_arrays: dict[str, PerTestArrays]
+    # The dataset's validation tests (H34), scored like ``per_test``;
+    # empty / ``None`` when the dataset holds none out.
+    validation_per_test: list[TestMetrics]
+    validation_summary: dict[str, float | int | None] | None
+    validation_per_test_arrays: dict[str, PerTestArrays]
 
 
 class ModelAssessor:
@@ -335,7 +346,10 @@ class ModelAssessor:
         Iterates every test in the dataset, computes fit-quality + JC
         adequacy metrics, optionally writes per-test residual CSVs
         (gated by :attr:`write_residuals`), then aggregates median ±
-        IQR across tests and writes the two summary CSVs.
+        IQR across tests and writes the two summary CSVs.  The
+        dataset's validation tests (``validation_tests``, held out of
+        training) are scored the same way and aggregated apart, into
+        ``validation_per_test_metrics.csv`` / ``validation_summary.csv``.
 
         The per-test array bundles are always collected on the
         returned :class:`AssessmentResult` so downstream consumers can
@@ -365,101 +379,18 @@ class ModelAssessor:
         self.network.eval()
         self.parameter_layer.eval()
 
-        per_test = []
+        per_test: list[TestMetrics] = []
         per_test_arrays: dict[str, PerTestArrays] = {}
         for test in self.dataset.tests:
-            sigma_obs = test.stress  # numpy, MPa
-
-            # Assessment window -> w_point > 0 -> all points.  The rule
-            # lives on TestData so the writers that report a per-test
-            # strain rate reduce over exactly this window too.
-            mask = test.assessment_mask
-
-            # Evaluate on the window ONLY.  Outside it the models are not
-            # merely unsupervised, they are undefined: an SHPB trace ends
-            # with the strain rate decayed to zero at constant strain, and
-            # ``_normalize_inputs`` clamps that to 1 /s — several axis
-            # widths below the network's rate box, where the f_rate branch
-            # runs off its [0, 1] axis and folds.  See the class Notes.
-            eps = torch.tensor(
-                test.strain[mask], dtype=torch.float32, device=self.device,
-            )
-            edot = torch.tensor(
-                test.strain_rate[mask], dtype=torch.float32, device=self.device,
-            )
-            Ts = torch.tensor(
-                test.T_star[mask], dtype=torch.float32, device=self.device,
-            )
-
-            nn_pred = self.network(eps, edot, Ts).cpu().numpy()
-            jc_pred = self.parameter_layer(eps, edot, Ts).cpu().numpy()
-
-            # Elastic cap via the shared helper (single source of
-            # truth for the σ = min(E·ε, σ_model) rule across the PINN).
-            nn_pred = elastic_cap_array(nn_pred, test.strain[mask], self.E_mpa)
-            jc_pred = elastic_cap_array(jc_pred, test.strain[mask], self.E_mpa)
-
-            # Full-length views for the array bundle / CSV, NaN where the
-            # models have nothing to say.
-            n_pts = len(sigma_obs)
-            sigma_nn = _scatter(nn_pred, mask, n_pts)
-            sigma_model = _scatter(jc_pred, mask, n_pts)
-
-            obs = sigma_obs[mask]
-
-            # --- Fit quality ---
-            rmse_val = _rmse(nn_pred, obs)
-            nrmse_val = _nrmse(nn_pred, obs)
-            ccc = concordance_correlation(nn_pred, obs)
-            bias = mean_bias(nn_pred, obs)
-            max_err = max_abs_error(nn_pred, obs)
-
-            # Residual autocorrelation (data)
-            e = nn_pred - obs
-            rho_e = autocorrelation_lag1(e)
-
-            # --- JC adequacy ---
-            r = nn_pred - jc_pred  # adequacy residual
-            rmse_r = float(np.sqrt(np.mean(r ** 2)))
-            adequacy_ratio = rmse_r / rmse_val if rmse_val > 0 else 0.0
-            rho_r = autocorrelation_lag1(r)
-
-            metrics = {
-                "test_id": test.test_id,
-                "specimen_id": test.specimen_id,
-                "n_points": int(np.sum(mask)),
-                "strain_rate_mean": float(np.mean(np.abs(test.strain_rate[mask]))),
-                "RMSE": rmse_val,
-                "NRMSE": nrmse_val,
-                "CCC": ccc,
-                "mean_bias": bias,
-                "max_abs_error": max_err,
-                "rho_e": rho_e,
-                "RMSE_r": rmse_r,
-                "adequacy_ratio": adequacy_ratio,
-                "rho_r": rho_r,
-            }
+            metrics, per_test_arrays[test.test_id] = self._assess_test(test)
             per_test.append(metrics)
-
-            # In-memory array bundle — always built so the wizard's
-            # Residual Overlay page can render without disk I/O.  Same
-            # 10-column contract as :attr:`RESIDUAL_COLS`; the CSV
-            # writer just dumps these arrays row-wise when enabled.
-            per_test_arrays[test.test_id] = {
-                "time": np.asarray(test.time),
-                "strain": np.asarray(test.strain),
-                "strain_rate": np.asarray(test.strain_rate),
-                "T_star": np.asarray(test.T_star),
-                "sigma_obs": np.asarray(sigma_obs),
-                "sigma_nn": np.asarray(sigma_nn),
-                "sigma_model": np.asarray(sigma_model),
-                "residual_data": np.asarray(sigma_nn) - np.asarray(sigma_obs),
-                "residual_adequacy": np.asarray(sigma_nn) - np.asarray(sigma_model),
-                "in_window": mask.astype(int),
-            }
-
-            if self.write_residuals:
-                self._write_residual_csv(test, sigma_nn, sigma_model, mask)
+        # The held-out tests, scored the same way and kept apart: they are
+        # the card's validation set (dqv:computedOn), not its fit.
+        validation_per_test: list[TestMetrics] = []
+        validation_arrays: dict[str, PerTestArrays] = {}
+        for test in getattr(self.dataset, "validation_tests", None) or ():
+            metrics, validation_arrays[test.test_id] = self._assess_test(test)
+            validation_per_test.append(metrics)
 
         # Aggregate: median ± IQR
         summary = self._aggregate(per_test)
@@ -511,9 +442,16 @@ class ModelAssessor:
             summary["surface_profile"] = profile.name
             summary["surface_profile_version"] = profile.version
 
+        validation_summary = (
+            self._aggregate(validation_per_test) if validation_per_test else None
+        )
+
         # Write outputs
         self._write_per_test_csv(per_test)
         self._write_summary_csv(summary)
+        if validation_summary is not None:
+            self._write_per_test_csv(validation_per_test, _VALIDATION_PER_TEST_CSV)
+            self._write_summary_csv(validation_summary, _VALIDATION_SUMMARY_CSV)
 
         logger.info(
             "Assessed %d tests → %s/{per_test_metrics,material_summary}.csv%s",
@@ -525,7 +463,110 @@ class ModelAssessor:
             "per_test": per_test,
             "summary": summary,
             "per_test_arrays": per_test_arrays,
+            "validation_per_test": validation_per_test,
+            "validation_summary": validation_summary,
+            "validation_per_test_arrays": validation_arrays,
         }
+
+    def _assess_test(self, test) -> tuple[TestMetrics, "PerTestArrays"]:
+        """Score the model on one test: its metrics row and its array bundle.
+
+        The same for a training test and a held-out (validation) one, so
+        the two sets of metrics compare like for like.  Writes the
+        test's residual CSV when :attr:`write_residuals` is set.
+        """
+        sigma_obs = test.stress  # numpy, MPa
+
+        # Assessment window -> w_point > 0 -> all points.  The rule
+        # lives on TestData so the writers that report a per-test
+        # strain rate reduce over exactly this window too.
+        mask = test.assessment_mask
+
+        # Evaluate on the window ONLY.  Outside it the models are not
+        # merely unsupervised, they are undefined: an SHPB trace ends
+        # with the strain rate decayed to zero at constant strain, and
+        # ``_normalize_inputs`` clamps that to 1 /s — several axis
+        # widths below the network's rate box, where the f_rate branch
+        # runs off its [0, 1] axis and folds.  See the class Notes.
+        eps = torch.tensor(
+            test.strain[mask], dtype=torch.float32, device=self.device,
+        )
+        edot = torch.tensor(
+            test.strain_rate[mask], dtype=torch.float32, device=self.device,
+        )
+        Ts = torch.tensor(
+            test.T_star[mask], dtype=torch.float32, device=self.device,
+        )
+
+        nn_pred = self.network(eps, edot, Ts).cpu().numpy()
+        jc_pred = self.parameter_layer(eps, edot, Ts).cpu().numpy()
+
+        # Elastic cap via the shared helper (single source of
+        # truth for the σ = min(E·ε, σ_model) rule across the PINN).
+        nn_pred = elastic_cap_array(nn_pred, test.strain[mask], self.E_mpa)
+        jc_pred = elastic_cap_array(jc_pred, test.strain[mask], self.E_mpa)
+
+        # Full-length views for the array bundle / CSV, NaN where the
+        # models have nothing to say.
+        n_pts = len(sigma_obs)
+        sigma_nn = _scatter(nn_pred, mask, n_pts)
+        sigma_model = _scatter(jc_pred, mask, n_pts)
+
+        obs = sigma_obs[mask]
+
+        # --- Fit quality ---
+        rmse_val = _rmse(nn_pred, obs)
+        nrmse_val = _nrmse(nn_pred, obs)
+        ccc = concordance_correlation(nn_pred, obs)
+        bias = mean_bias(nn_pred, obs)
+        max_err = max_abs_error(nn_pred, obs)
+
+        # Residual autocorrelation (data)
+        e = nn_pred - obs
+        rho_e = autocorrelation_lag1(e)
+
+        # --- JC adequacy ---
+        r = nn_pred - jc_pred  # adequacy residual
+        rmse_r = float(np.sqrt(np.mean(r ** 2)))
+        adequacy_ratio = rmse_r / rmse_val if rmse_val > 0 else 0.0
+        rho_r = autocorrelation_lag1(r)
+
+        metrics = {
+            "test_id": test.test_id,
+            "specimen_id": test.specimen_id,
+            "n_points": int(np.sum(mask)),
+            "strain_rate_mean": float(np.mean(np.abs(test.strain_rate[mask]))),
+            "RMSE": rmse_val,
+            "NRMSE": nrmse_val,
+            "CCC": ccc,
+            "mean_bias": bias,
+            "max_abs_error": max_err,
+            "rho_e": rho_e,
+            "RMSE_r": rmse_r,
+            "adequacy_ratio": adequacy_ratio,
+            "rho_r": rho_r,
+        }
+
+        # In-memory array bundle — always built so the wizard's
+        # Residual Overlay page can render without disk I/O.  Same
+        # 10-column contract as :attr:`RESIDUAL_COLS`; the CSV
+        # writer just dumps these arrays row-wise when enabled.
+        arrays: PerTestArrays = {
+            "time": np.asarray(test.time),
+            "strain": np.asarray(test.strain),
+            "strain_rate": np.asarray(test.strain_rate),
+            "T_star": np.asarray(test.T_star),
+            "sigma_obs": np.asarray(sigma_obs),
+            "sigma_nn": np.asarray(sigma_nn),
+            "sigma_model": np.asarray(sigma_model),
+            "residual_data": np.asarray(sigma_nn) - np.asarray(sigma_obs),
+            "residual_adequacy": np.asarray(sigma_nn) - np.asarray(sigma_model),
+            "in_window": mask.astype(int),
+        }
+
+        if self.write_residuals:
+            self._write_residual_csv(test, sigma_nn, sigma_model, mask)
+        return metrics, arrays
 
     # ------------------------------------------------------------------
     # Aggregation
@@ -564,9 +605,11 @@ class ModelAssessor:
     # CSV writers
     # ------------------------------------------------------------------
 
-    def _write_per_test_csv(self, per_test: list[dict]) -> None:
-        """Write ``per_test_metrics.csv`` (one row per test)."""
-        path = self.assessment_dir / "per_test_metrics.csv"
+    def _write_per_test_csv(
+        self, per_test: list[dict], name: str = "per_test_metrics.csv",
+    ) -> None:
+        """Write ``per_test_metrics.csv`` (one row per test), or *name*."""
+        path = self.assessment_dir / name
         if not per_test:
             return
         with open(path, "w", newline="") as f:
@@ -574,9 +617,11 @@ class ModelAssessor:
             writer.writeheader()
             writer.writerows(per_test)
 
-    def _write_summary_csv(self, summary: dict) -> None:
-        """Write ``material_summary.csv`` (single aggregate row)."""
-        path = self.assessment_dir / "material_summary.csv"
+    def _write_summary_csv(
+        self, summary: dict, name: str = "material_summary.csv",
+    ) -> None:
+        """Write ``material_summary.csv`` (single aggregate row), or *name*."""
+        path = self.assessment_dir / name
         with open(path, "w", newline="") as f:
             writer = csv.DictWriter(f, fieldnames=summary.keys())
             writer.writeheader()

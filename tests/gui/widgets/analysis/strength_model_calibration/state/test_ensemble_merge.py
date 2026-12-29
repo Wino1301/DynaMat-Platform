@@ -80,8 +80,9 @@ def _check(patched_reader, identities, **kw):
     return EM.check_mergeable([i.run_dir for i in identities], **kw)
 
 
-def _trio(**per_run):
-    """Three conforming members with distinct seeds."""
+def _trio(per_run=None):
+    """Three conforming members with distinct seeds; *per_run* maps 1-3 to overrides."""
+    per_run = per_run or {}
     return [
         _identity(f"JCPINN_SS316_00{i}", seed=i, **per_run.get(i, {}))
         for i in (1, 2, 3)
@@ -257,6 +258,40 @@ class TestComparabilityBlockers:
                    for w in verdict.warnings)
 
 
+class TestValidationSets:
+    """Members may hold out different tests; the ensemble keeps the shared ones (H34)."""
+
+    def test_different_sets_merge_without_an_override(self, patched_reader):
+        runs = _trio({1: {"validation_test_uris": ("dyn:T4", "dyn:T5")},
+                        2: {"validation_test_uris": ("dyn:T4",)},
+                        3: {"validation_test_uris": ("dyn:T6", "dyn:T4")}})
+        verdict = _check(patched_reader, runs)
+        assert verdict.ok
+        note = next(w for w in verdict.warnings if "hold out different tests" in w)
+        assert "1 test(s) every member held out: T4." in note
+
+    def test_no_shared_test_means_no_validation_set(self, patched_reader):
+        runs = _trio({1: {"validation_test_uris": ("dyn:T4",)},
+                        2: {"validation_test_uris": ("dyn:T5",)}})
+        verdict = _check(patched_reader, runs)
+        assert verdict.ok
+        assert any("it has no validation set" in w for w in verdict.warnings)
+
+    def test_one_set_shared_by_all_is_silent(self, patched_reader):
+        runs = _trio({i: {"validation_test_uris": ("dyn:T4",)} for i in (1, 2, 3)})
+        verdict = _check(patched_reader, runs)
+        assert not any("hold out different tests" in w for w in verdict.warnings)
+
+    @pytest.mark.parametrize("sets, shared", [
+        ((("a", "b"), ("b", "a"), ("b",)), ["b"]),
+        ((("a",), (), ("a",)), []),  # a member that held none out trained on a
+        ((), []),
+    ])
+    def test_shared_tests(self, sets, shared):
+        idents = [SimpleNamespace(validation_test_uris=s) for s in sets]
+        assert EM._shared_validation_tests(idents) == shared
+
+
 class TestSurfaceGateScreening:
     """The seed-screening contract: degenerates blocked, unknowns warned.
 
@@ -410,7 +445,9 @@ class TestMergedSelection:
             calibration_config_form_data={"dyn:hasStressDropFraction": 0.9},
             quality_measurement_criteria={"dyn:CCCMetric": (">=", 0.9)},
             batch_uris=["dyn:BATCH_A"], excluded_test_uris=["dyn:T3"],
+            validation_test_uris=["dyn:T4", "dyn:T5"],
         )
+        member.dataset = _Dataset()
         seeds = [SimpleNamespace(seed=i, label=f"s{i}", snapshot_stage="final") for i in range(3)]
         monkeypatch.setattr(CalibrationState, "from_run_folder", lambda *_a: member)
         monkeypatch.setattr(L, "_ctx_from_dataset", lambda _dataset: None)
@@ -434,6 +471,7 @@ class TestMergedSelection:
                     [i.run_dir for i in runs], ontology_manager=None, allow_mismatch=True,
                     created_by="dyn:User_A", destination=tmp_path / "ensemble",
                 )
+            seen["member"] = member
             return seen
 
         return merge
@@ -466,12 +504,45 @@ class TestMergedSelection:
                 for i, (card, digest) in enumerate(recorded, 1)]
         assert merge(runs)["bounds_digests"] == {f"dyn:{c}": d for c, d in digests.items()}
 
-    def test_gates_batches_and_exclusions_reach_the_writer(self, merge):
-        assert merge(_trio())["calibration_config"] == {
+    def test_gates_batches_exclusions_and_validation_set_reach_the_writer(self, merge):
+        held = {i: {"validation_test_uris": ("dyn:T4", "dyn:T5")} for i in (1, 2, 3)}
+        seen = merge(_trio(held))
+        assert seen["calibration_config"] == {
             "dyn:hasStressDropFraction": 0.9,
             "quality_measurement_criteria": {"dyn:CCCMetric": (">=", 0.9)},
             "batch_uris": ["dyn:BATCH_A"], "excluded_test_uris": ["dyn:T3"],
+            "validation_test_uris": ["dyn:T4", "dyn:T5"],
         }
+        assert seen["member"].dataset.steps == []  # the member's dataset, unchanged
+
+    def test_the_validation_set_narrows_to_the_shared_tests(self, merge):
+        # The first member held out T4 and T5; another member trained on T5.
+        seen = merge(_trio({1: {"validation_test_uris": ("dyn:T4", "dyn:T5")},
+                              2: {"validation_test_uris": ("dyn:T4",)},
+                              3: {"validation_test_uris": ("dyn:T4", "dyn:T6")}}))
+        assert seen["calibration_config"]["validation_test_uris"] == ["dyn:T4"]
+        # The dataset the runner records follows: T5 is back in training.
+        assert seen["member"].dataset.steps == [
+            ("as_loaded",), ("with_exclusions", ["dyn:T3"]),
+            ("with_validation_set", ["dyn:T4"]),
+        ]
+
+
+class _Dataset:
+    """Records the selection steps a merge applies to the member's dataset."""
+
+    def __init__(self, steps=None):
+        self.steps = steps if steps is not None else []
+
+    @property
+    def as_loaded(self):
+        return _Dataset(self.steps + [("as_loaded",)])
+
+    def with_exclusions(self, uris):
+        return _Dataset(self.steps + [("with_exclusions", list(uris or ()))])
+
+    def with_validation_set(self, uris):
+        return _Dataset(self.steps + [("with_validation_set", list(uris or ()))])
 
 
 class TestRequestedStage:

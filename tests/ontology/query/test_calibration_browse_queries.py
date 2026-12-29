@@ -205,6 +205,16 @@ class TestReadDQVMetrics:
         })
         assert _read_dqv_metrics(g, card) == {"CCC": 0.9}
 
+    def test_validation_values_are_skipped(self):
+        """They share the fit's metric names; the columns are the fit's (H34)."""
+        g, card = _card_with_metrics({"RMSEMetric": 40.3})
+        meas = BNode()
+        g.add((card, DQV.hasQualityMeasurement, meas))
+        g.add((meas, DQV.isMeasurementOf, DYN.RMSEMetric))
+        g.add((meas, DQV.value, Literal(99.0)))
+        g.add((meas, DQV.computedOn, DYN["Run_ValidationSet"]))
+        assert _read_dqv_metrics(g, card) == {"RMSE": 40.3}
+
     def test_card_without_dqv_block_returns_empty(self):
         g, card = _card_with(["hasJCYieldStrength"])
         assert _read_dqv_metrics(g, card) == {}

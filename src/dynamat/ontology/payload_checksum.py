@@ -43,6 +43,9 @@ Ontology Terms
 - ``prov:wasDerivedFrom`` / ``prov:qualifiedDerivation`` /
   ``prov:Derivation`` -- card -> the card it was derived from, with that
   card's checksum then
+- ``dyn:hasScoredFile`` -- a calibration's ``dyn:ValidationSet`` -> a node
+  naming a file its card was scored on (``prov:entity``) and its checksum
+  then; the usage's shape, off the activity
 
 Related Modules
 ---------------
@@ -80,6 +83,7 @@ Public API
 - :func:`write_used_files` / :func:`write_used_values` / :func:`read_used_inputs`
   / :func:`read_used_files` / :func:`read_used_values`
 - :func:`write_derivation` / :func:`read_derivations`
+- :func:`write_scored_files` / :func:`read_scored_files`
 - :class:`RunInputCheck` / :func:`compare_run_inputs`
 - :func:`shorten_names`
 """
@@ -472,6 +476,52 @@ def read_used_values(graph: Graph, activity: URIRef) -> dict[str, str]:
         written before card checksums were recorded.
     """
     return read_used_inputs(graph, activity, VALUE_DIGEST)
+
+
+def write_scored_files(
+    graph: Graph, validation_set: URIRef, scored_files: Mapping[str, str],
+) -> None:
+    """
+    Record the files a calibration's card was scored on, each with its checksum then.
+
+    The validation set's own record of what its tests' scores were
+    computed from: the shape of a usage (:func:`write_used_files`), on
+    the set rather than the activity, so the run's inputs stay its
+    training files.
+
+    Parameters
+    ----------
+    graph : rdflib.Graph
+        The activity's graph; mutated.
+    validation_set : URIRef
+        The run's ``dyn:ValidationSet`` node.
+    scored_files : mapping of str to str
+        File node URI -> digest of the bytes that were scored.
+    """
+    for file_uri, digest in scored_files.items():
+        node = BNode()
+        graph.add((validation_set, DYN.hasScoredFile, node))
+        graph.add((node, PROV.entity, URIRef(file_uri)))
+        write_checksum(graph, node, digest, FILE_DIGEST)
+
+
+def read_scored_files(graph: Graph, validation_set: URIRef) -> dict[str, str]:
+    """
+    Return the files a validation set was scored on, as :func:`write_scored_files` took them.
+
+    Returns
+    -------
+    dict of str to str
+        File node URI -> its checksum as scored; empty for a set saved
+        without them.
+    """
+    scored: dict[str, str] = {}
+    for node in graph.objects(validation_set, DYN.hasScoredFile):
+        entity = graph.value(node, PROV.entity)
+        for digest in read_checksums(graph, node, FILE_DIGEST):
+            if entity is not None:
+                scored[str(entity)] = digest
+    return scored
 
 
 def write_derivation(graph: Graph, card: URIRef, source: str, digest: str | None) -> None:

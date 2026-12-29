@@ -321,6 +321,30 @@ class TestDerivation:
         assert list(graph.objects(CARD, PROV.qualifiedDerivation)) == []
 
 
+class TestScoredFiles:
+    """The files a validation set was scored on, kept off the activity (H34)."""
+
+    SET = DYN.JCPINN_SS316_029_ValidationSet
+    FILE = DYN.DYNML_SS316_0039_SHPBTest_processed_csv_d9d1efa8
+
+    def test_round_trip(self):
+        graph = Graph()
+        PC.write_scored_files(graph, self.SET, {str(self.FILE): "d" * 64})
+        again = Graph().parse(data=graph.serialize(format="turtle"), format="turtle")
+        assert PC.read_scored_files(again, self.SET) == {str(self.FILE): "d" * 64}
+        node, = again.objects(self.SET, DYN.hasScoredFile)
+        assert again.value(node, DYN.hasChecksumAlgorithm) == PC.FILE_DIGEST
+
+    def test_not_a_run_input(self):
+        graph = Graph()
+        PC.write_scored_files(graph, self.SET, {str(self.FILE): "d" * 64})
+        assert not list(graph.triples((None, PROV.used, None)))
+        assert not list(graph.triples((None, PROV.qualifiedUsage, None)))
+
+    def test_a_set_saved_without_them(self):
+        assert PC.read_scored_files(Graph(), self.SET) == {}
+
+
 class TestGate:
     """``dyn:ChecksumShape``, ``dyn:UsageShape`` and ``dyn:DerivationShape``, through the save gate."""
 

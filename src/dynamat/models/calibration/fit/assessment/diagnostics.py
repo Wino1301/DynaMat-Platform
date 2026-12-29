@@ -76,7 +76,7 @@ Public API
 
 import csv
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -89,14 +89,7 @@ from dynamat.models.constitutive import (
 )
 
 from ...io.quality_metrics import quality_measurements
-from ...io._metrics import (
-    autocorrelation_lag1,
-    concordance_correlation,
-    max_abs_error,
-    mean_bias,
-    nrmse,
-    rmse,
-)
+from ...io._metrics import fit_quality_row, fit_quality_summary
 
 if TYPE_CHECKING:
     from dynamat.ontology.query.calibration_experiment_loader import (
@@ -168,12 +161,21 @@ class DiagnosticsResult:
         contributes (e.g. empty dataset).
     dqv_metrics : list[dict[str, str | float]]
         Subset of ``summary`` re-shaped for the writer:
-        ``[{"metric_uri": "dyn:RMSEMetric", "value": ...}, ...]``.
+        ``[{"metric_uri": "dyn:RMSEMetric", "value": ...}, ...]``.  The
+        fit metrics only: the validation scores need the run's
+        validation-set URI, which the card writer adds.
+    validation_per_test : list[dict]
+        The dataset's validation tests (held out of training), scored
+        like ``per_test``; empty when none is held out.
+    validation_summary : dict or None
+        Their aggregate, as ``summary``; ``None`` when none is held out.
     """
 
     per_test: list[dict]
     summary: dict
     dqv_metrics: list[dict]
+    validation_per_test: list[dict] = field(default_factory=list)
+    validation_summary: dict | None = None
 
 
 def assess_fit(
@@ -225,40 +227,36 @@ def assess_fit(
     theta = _theta_for(params, model)
     ctx = context_from_dataset(dataset)
 
-    per_test: list[dict] = []
-    for test in dataset.tests:
-        sigma_model = model.stress_np(
-            theta, test.strain, test.strain_rate, test.T_star, ctx
-        )
-
-        # Science window -> w_point > 0 -> all points, via the shared
-        # TestData rule.  This block previously said "science window"
-        # but applied ``w_point > 0``, the *fitting* window, so FIT
-        # metrics were reduced over a window ~25% wider than the one
-        # ModelAssessor uses for PINN runs -- the two methods' RMSE /
-        # CCC / bias were not comparable.
-        mask = test.assessment_mask
-
-        obs = test.stress[mask]
-        pred = sigma_model[mask]
-
-        e = pred - obs
-        per_test.append({
-            "test_id": test.test_id,
-            "specimen_id": test.specimen_id,
-            "n_points": int(np.sum(mask)),
-            "strain_rate_mean": float(np.mean(np.abs(test.strain_rate[mask]))),
-            "RMSE": rmse(pred, obs),
-            "NRMSE": nrmse(pred, obs),
-            "CCC": concordance_correlation(pred, obs),
-            "mean_bias": mean_bias(pred, obs),
-            "max_abs_error": max_abs_error(pred, obs),
-            "rho_e": autocorrelation_lag1(e),
-        })
-
-    summary = _aggregate(per_test)
+    per_test = [_score_test(test, model, theta, ctx) for test in dataset.tests]
+    # The held-out tests, scored the same way and kept apart (H34).
+    validation_per_test = [
+        _score_test(test, model, theta, ctx)
+        for test in getattr(dataset, "validation_tests", None) or ()
+    ]
+    summary = fit_quality_summary(per_test)
     dqv = quality_measurements(summary)
-    return DiagnosticsResult(per_test=per_test, summary=summary, dqv_metrics=dqv)
+    return DiagnosticsResult(
+        per_test=per_test, summary=summary, dqv_metrics=dqv,
+        validation_per_test=validation_per_test,
+        validation_summary=(
+            fit_quality_summary(validation_per_test) if validation_per_test else None
+        ),
+    )
+
+
+def _score_test(test, model: ConstitutiveModel, theta, ctx) -> dict:
+    """One test's row: its identifiers and the six fit-quality metrics.
+
+    The same for a training test and a held-out one, so the fit and the
+    validation metrics compare like for like.  Reduced over the test's
+    assessment window (see :func:`~...io._metrics.fit_quality_row`), the
+    one ModelAssessor uses for PINN runs.  Before 2026-08 this applied
+    ``w_point > 0``, the *fitting* window, ~25% wider, and the two
+    methods' RMSE / CCC / bias did not compare.
+    """
+    return fit_quality_row(
+        test, model.stress_np(theta, test.strain, test.strain_rate, test.T_star, ctx),
+    )
 
 
 def write_assessment_csvs(
@@ -317,11 +315,23 @@ def write_assessment_csvs(
         writer.writeheader()
         writer.writerow(result.summary)
 
-    # Per-test residual CSVs
+    # The validation set's pair, named as the PINN assessor names it
+    if result.validation_summary is not None:
+        with open(assessment_dir / "validation_per_test_metrics.csv", "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=result.validation_per_test[0].keys())
+            writer.writeheader()
+            writer.writerows(result.validation_per_test)
+        with open(assessment_dir / "validation_summary.csv", "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=result.validation_summary.keys())
+            writer.writeheader()
+            writer.writerow(result.validation_summary)
+
+    # Per-test residual CSVs, the validation tests' too (as ModelAssessor)
     model = _resolve_model(dataset, model)
     theta = _theta_for(params, model)
     ctx = context_from_dataset(dataset)
-    for test in dataset.tests:
+    tests = [*dataset.tests, *(getattr(dataset, "validation_tests", None) or ())]
+    for test in tests:
         sigma_model = model.stress_np(
             theta, test.strain, test.strain_rate, test.T_star, ctx
         )
@@ -346,26 +356,5 @@ def write_assessment_csvs(
 
     logger.info(
         "Wrote assessment CSVs to %s (per-test: %d rows, residual CSVs: %d)",
-        assessment_dir, len(result.per_test), len(dataset.tests),
+        assessment_dir, len(result.per_test), len(tests),
     )
-
-
-# ------------------------------------------------------------------
-# Helpers
-# ------------------------------------------------------------------
-
-def _aggregate(per_test: list[dict]) -> dict:
-    """Median ± IQR aggregation across tests."""
-    numeric_keys = ("RMSE", "NRMSE", "CCC", "mean_bias", "max_abs_error", "rho_e")
-    summary: dict = {}
-    for key in numeric_keys:
-        values = [m[key] for m in per_test if m[key] is not None]
-        if values:
-            arr = np.array(values)
-            summary[f"{key}_median"] = float(np.median(arr))
-            summary[f"{key}_iqr"] = float(np.percentile(arr, 75) - np.percentile(arr, 25))
-        else:
-            summary[f"{key}_median"] = None
-            summary[f"{key}_iqr"] = None
-    summary["n_tests"] = len(per_test)
-    return summary

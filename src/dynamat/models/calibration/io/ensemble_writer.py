@@ -224,6 +224,7 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         cfg = data.get("config", {})
         if cfg:
             self._write_calibration_config(g, activity_uri, cfg)
+        self._write_scored_files(g, activity_uri, data.get("validation_files"))
 
         # HyperparameterConfig BNode — required by
         # JCCalibrationActivityShape (minCount 1).  Ensemble runs share
@@ -287,6 +288,9 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
               rate (/s); emitted as ``dyn:hasReferenceStrainRate``.
             - ``ensemble_iqr`` : ``dict[str, float]`` — across-seed IQR.
             - ``dqv_metrics`` : list[dict] — 3 ensemble DQV metrics.
+            - ``validation_summary`` : dict, optional — the consensus
+              vector's scores on the run's validation set, stated
+              ``dqv:computedOn`` it (parent helper).
             - ``identifiability_flag_m`` : str.
             - ``applicability`` : list[dict].
             - ``parent_card_uri`` : str (optional) — populated for
@@ -390,9 +394,11 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         for cond in data.get("applicability", []):
             self._write_applicability_condition(g, card_uri, cond)
 
-        # DQV quality measurements (3 ensemble metrics; parent helper)
+        # DQV quality measurements (3 ensemble metrics; parent helper),
+        # then the consensus scores over the validation set
         for m in data.get("dqv_metrics", []):
             self._write_dqv_measurement(g, card_uri, m)
+        self._write_validation_measurements(g, card_uri, data)
 
         # Identifiability flag.  Guarded on the value, not on key presence:
         # when no seed in the aggregated set carried an "m" verdict,
