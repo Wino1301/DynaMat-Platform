@@ -62,6 +62,8 @@ Writes:
   ``dyn:hasValidationSet`` (the tests held out of training).
 - ``dyn:ValidationSet`` / ``prov:hadMember`` — the named
   ``<run>_ValidationSet`` node and its tests.
+- ``dyn:hasScoredFile`` — the set -> each file its card was scored on,
+  with its checksum then (:meth:`_write_scored_files`).
 - ``dyn:hasJCYieldStrength`` / ``dyn:hasHardeningConstant`` /
   ``dyn:hasJCHardeningExponent`` / ``dyn:hasStrainRateCoefficient``
   / ``dyn:hasThermalSofteningCoefficient`` (the 5 JC parameter
@@ -170,7 +172,9 @@ from dynamat.gui.parsers.rdf_core import (
 )
 from dynamat.models.constitutive import JOHNSON_COOK, ConstitutiveModel
 from dynamat.ontology.card_digest import stamp_card_digest
-from dynamat.ontology.payload_checksum import write_derivation, write_used_values
+from dynamat.ontology.payload_checksum import (
+    write_derivation, write_scored_files, write_used_values,
+)
 from dynamat.ontology.run_inputs import write_run_inputs
 from dynamat.ontology.provenance import add_code_stamps, running_code
 from dynamat.ontology.query.binding_helpers import bind_literal, bind_uri, finalize
@@ -484,6 +488,7 @@ class CalibrationTTLWriter:
         cfg = data.get("config", {})
         if cfg:
             self._write_calibration_config(g, activity_uri, cfg)
+        self._write_scored_files(g, activity_uri, data.get("validation_files"))
 
         # HyperparameterConfig BNode (full training reproducibility).
         # Dispatch by ``data["method"]`` so PINN runs serialise a
@@ -809,6 +814,19 @@ class CalibrationTTLWriter:
             role=SPECIFIED,
         )
         graph.add((card_uri, self._ns.DYN.hasReferenceStrainRate, bnode))
+
+    def _write_scored_files(
+        self, graph: Graph, activity_uri: URIRef, scored_files: Mapping[str, str] | None,
+    ) -> None:
+        """Link the files the card was scored on from the run's validation set (H34).
+
+        *scored_files* maps each validation test's processed-file node to
+        its checksum as read (``CalibrationDataset.validation_files``).
+        Nothing is written when the config wrote no validation set.
+        """
+        set_uri = URIRef(validation_set_uri(str(activity_uri)))
+        if scored_files and (set_uri, RDF.type, self._ns.DYN.ValidationSet) in graph:
+            write_scored_files(graph, set_uri, scored_files)
 
     def _write_calibration_config(
         self,

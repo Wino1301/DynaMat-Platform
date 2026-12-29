@@ -104,3 +104,29 @@ class TestSeedPayloads:
         assert [c["property"] for c in seen["card"]["applicability"]] == [
             "dyn:hasApplicableStrainRange", "dyn:hasApplicableStrainRateRange",
             "dyn:hasApplicableTstarRange"]
+
+
+class TestConsensusAssessmentCsv:
+    """The consensus vector's per-test fit: training tests and validation set apart (H34)."""
+
+    @staticmethod
+    def _write(tmp_path, consensus):
+        EnsembleRunner._write_consensus_assessment_csv(
+            SimpleNamespace(consensus_assessment=consensus), tmp_path,
+        )
+        return sorted(p.name for p in tmp_path.iterdir())
+
+    def test_both_files(self, tmp_path):
+        names = self._write(tmp_path, {
+            "per_test": [{"test_id": "T1", "RMSE": 10.0}],
+            "validation_per_test": [{"test_id": "V1", "RMSE": 30.0}],
+        })
+        assert names == [R._CONSENSUS_CSV, R._CONSENSUS_VALIDATION_CSV]
+        assert "V1" in (tmp_path / R._CONSENSUS_VALIDATION_CSV).read_text()
+        assert "V1" not in (tmp_path / R._CONSENSUS_CSV).read_text()
+
+    def test_no_validation_set_no_file(self, tmp_path):
+        assert self._write(tmp_path, {"per_test": [{"test_id": "T1"}]}) == [R._CONSENSUS_CSV]
+
+    def test_no_consensus_no_files(self, tmp_path):
+        assert self._write(tmp_path, None) == []

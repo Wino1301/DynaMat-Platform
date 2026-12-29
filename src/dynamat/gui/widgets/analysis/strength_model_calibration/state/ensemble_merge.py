@@ -75,6 +75,11 @@ checks in two:
   warnings, which are recorded on the returned verdict so the caller
   can surface them.  A member with *no* gate record (exported before
   the gate landed) warns without blocking.
+- **Validation set** — members may hold out different tests (one
+  leave-bucket-out run per rate bucket): not a mismatch.  The ensemble
+  is validated on the tests *every* member held out; a test one member
+  trained on returns to the ensemble's training tests, and a note says
+  how far the set narrowed (:func:`_shared_validation_tests`, H34).
 
 Ontology Terms
 --------------
@@ -110,6 +115,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Sequence
 
+from dynamat.ontology.core.namespace_manager import NamespaceManager
 from dynamat.ontology.payload_checksum import without_version
 
 if TYPE_CHECKING:
@@ -174,6 +180,17 @@ def _distinct(identities: Sequence, attr: str) -> list:
         if value not in seen:
             seen.append(value)
     return seen
+
+
+def _shared_validation_tests(identities: Sequence) -> list[str]:
+    """The tests every member held out of training, sorted.
+
+    A member that held none out trained on every test, so it empties the
+    list.  The ensemble's validation set: a test some member trained on
+    does not validate the ensemble.
+    """
+    held_out = [set(ident.validation_test_uris) for ident in identities]
+    return sorted(set.intersection(*held_out)) if held_out else []
 
 
 def _bounds_digests(identities: Sequence) -> dict[str, str]:
@@ -338,12 +355,22 @@ def check_mergeable(
 
     selections = _distinct(identities, "batch_uris")
     exclusions = _distinct(identities, "excluded_test_uris")
-    held_out = _distinct(identities, "validation_test_uris")
-    if len(selections) > 1 or len(exclusions) > 1 or len(held_out) > 1:
+    if len(selections) > 1 or len(exclusions) > 1:
         comparability.append(
-            "Mixed dataset selections (specimen batches, excluded or "
-            "held-out tests). Members were not trained against the same "
-            "data, or not scored on the same validation set."
+            "Mixed dataset selections (specimen batches or excluded "
+            "tests). Members were not trained against the same data."
+        )
+
+    # Different validation sets are expected (leave-bucket-out members);
+    # the ensemble keeps the tests all of them held out.
+    if len({frozenset(i.validation_test_uris) for i in identities}) > 1:
+        shared = _shared_validation_tests(identities)
+        warnings.append(
+            f"Members hold out different tests. The ensemble is validated "
+            f"on the {len(shared)} test(s) every member held out"
+            + (f": {', '.join(NamespaceManager.extract_local_name(u) for u in shared)}." if shared else
+               "; it has no validation set.")
+            + " A test some member trained on counts as an ensemble training test."
         )
 
     if len(_distinct(identities, "qm_criteria")) > 1:
@@ -494,6 +521,19 @@ def merge_runs_into_ensemble(
     dataset = base_state.dataset
     model = getattr(dataset, "model", None)
     ctx = _ctx_from_dataset(dataset)
+
+    # The ensemble's validation set is the tests every member held out
+    # (H34); the first member's own set may be wider.  The dataset is
+    # what the writer records, so it is narrowed with the state.
+    shared = _shared_validation_tests(verdict.identities)
+    if set(shared) != set(base_state.validation_test_uris or ()):
+        base_state.validation_test_uris = shared or None
+        dataset = (
+            dataset.as_loaded
+            .with_exclusions(base_state.excluded_test_uris)
+            .with_validation_set(shared)
+        )
+        base_state.dataset = dataset
 
     seed_results = _reconstruct_seed_results(
         member_dirs, base_state.training_config, base_state.method_uri,

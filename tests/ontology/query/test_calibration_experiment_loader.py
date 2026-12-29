@@ -1211,6 +1211,13 @@ class TestInputFiles:
         assert [row["file_checksum"] for row in kept.manifest_records()] == ["", "2" * 64]
         assert [row["analysis_uri"] for row in kept.manifest_records()] == ["", ""]
 
+    def test_validation_files_are_the_held_out_tests(self):
+        dataset = self._dataset()
+        assert dataset.validation_files() == {}
+        held = dataset.with_validation_set(["http://x/T2"])
+        assert held.validation_files() == {"http://x/F2": "2" * 64}
+        assert held.used_files() == {"http://x/F1": "1" * 64}
+
     def test_parse_csv_takes_the_bytes(self):
         parsed = CalibrationExperimentLoader._parse_csv(b"a, b\r\n1.5,2\r\n3,nan\r\n")
         assert list(parsed) == ["a", "b"]

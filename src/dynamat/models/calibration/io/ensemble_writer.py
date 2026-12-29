@@ -224,6 +224,7 @@ class EnsembleTTLWriter(CalibrationTTLWriter):
         cfg = data.get("config", {})
         if cfg:
             self._write_calibration_config(g, activity_uri, cfg)
+        self._write_scored_files(g, activity_uri, data.get("validation_files"))
 
         # HyperparameterConfig BNode — required by
         # JCCalibrationActivityShape (minCount 1).  Ensemble runs share

@@ -326,6 +326,10 @@ class TestValidationSet:
     def _write(tmp_path, ontology_manager, config=None):
         dataset = _make_dataset(n_tests=3)
         dataset.validation_tests = [dataset.tests.pop()]
+        # Full URIs, as CalibrationDataset.validation_files gives them.
+        dataset.validation_files = lambda: {
+            "https://dynamat.utep.edu/ontology#T3_processed_csv_33333333": "3" * 64,
+        }
         diagnostics = _make_diagnostics_result()
         diagnostics.validation_summary = {"RMSE_median": 7.5, "CCC_median": 0.9, "n_tests": 1}
         result = write_outputs(
@@ -344,6 +348,16 @@ class TestValidationSet:
         held = DYN["JCFit_A356_ValidationSet"]
         assert (held, RDF.type, DYN.ValidationSet) in g
         assert list(g.objects(held, PROV)) == [DYN["T3"]]
+
+    def test_the_set_names_the_file_it_was_scored_on(self, tmp_path, ontology_manager):
+        from dynamat.ontology.payload_checksum import read_scored_files
+        g, DYN = self._write(tmp_path, ontology_manager)
+        assert read_scored_files(g, DYN["JCFit_A356_ValidationSet"]) == {
+            str(DYN["T3_processed_csv_33333333"]): "3" * 64,
+        }
+        # Not one of the run's inputs.
+        used = {str(o) for o in g.objects(None, URIRef("http://www.w3.org/ns/prov#used"))}
+        assert str(DYN["T3_processed_csv_33333333"]) not in used
 
     def test_the_dataset_wins_over_the_callers_config(self, tmp_path, ontology_manager):
         g, DYN = self._write(

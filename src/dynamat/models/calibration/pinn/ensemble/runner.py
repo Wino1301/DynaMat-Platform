@@ -48,6 +48,8 @@ Ensemble-level outputs after all seeds complete:
 - ``ensemble_summary/adequacy_concordance.csv``
 - ``ensemble_summary/consensus_assessment.csv`` (per-test fit of the
   exact consensus vector — constitutive model vs data, no NN)
+- ``ensemble_summary/consensus_validation_assessment.csv`` (the same
+  over the validation set's tests; only when the dataset held any out)
 - ``calibration_activity.ttl`` (ensemble activity, root)
 - ``parameter_card.ttl`` (ensemble parameter card, root — symmetric
   with the single-seed layout so the same loader path
@@ -189,6 +191,11 @@ _EXPORT_SNAPSHOT_URI = "https://dynamat.utep.edu/ontology#hasExportSnapshot"
 # at.  Peer of ``_EXPORT_SNAPSHOT_URI``; the single-seed Export page
 # pins the same predicate from its OOD control.
 _SURFACE_TSTAR_REF_URI = "https://dynamat.utep.edu/ontology#hasSurfaceTstarRef"
+
+# The consensus vector's per-test fit under ensemble_summary/: the
+# training tests', and the validation set's (H34).
+_CONSENSUS_CSV = "consensus_assessment.csv"
+_CONSENSUS_VALIDATION_CSV = "consensus_validation_assessment.csv"
 
 # Ensemble-level DQV metric URIs — the three dqv:Metric individuals
 # declared in `jc_calibration_individuals.ttl` and emitted on the
@@ -962,6 +969,7 @@ class EnsembleRunner:
             "material_uri": self.dataset.material_uri,
             "test_uris": [t.test_uri for t in self.dataset.tests],
             "used_files": self.dataset.used_files() if hasattr(self.dataset, "used_files") else {},
+            "validation_files": self.dataset.validation_files() if hasattr(self.dataset, "validation_files") else {},
             "analyses": self.dataset.used_analyses() if hasattr(self.dataset, "used_analyses") else {},
             "card_uri": f"dyn:{card_id}",
             "bounds_uri": self._dataset_bounds_uri(),
@@ -1279,17 +1287,20 @@ class EnsembleRunner:
         mirrors the SimplifiedFit ``per_test_metrics.csv`` — both
         describe a parameter vector, not an NN surface.  Skipped when
         the result carries no consensus assessment (old runs loaded
-        from disk).
+        from disk).  The validation set's rows go to
+        ``consensus_validation_assessment.csv`` (H34).
         """
-        per_test = (result.consensus_assessment or {}).get("per_test") or []
-        if not per_test:
-            return
-        path = summary_dir / "consensus_assessment.csv"
-        fieldnames = list(per_test[0].keys())
-        with open(path, "w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=fieldnames)
-            writer.writeheader()
-            writer.writerows(per_test)
+        consensus = result.consensus_assessment or {}
+        for rows_key, name in (
+            ("per_test", _CONSENSUS_CSV), ("validation_per_test", _CONSENSUS_VALIDATION_CSV),
+        ):
+            rows = consensus.get(rows_key) or []
+            if not rows:
+                continue
+            with open(summary_dir / name, "w", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+                writer.writeheader()
+                writer.writerows(rows)
 
     def _ensemble_surface_files(self, activity_id: str) -> list[dict[str, str]]:
         """AnalysisFile entries for ``surfaces/``, when the folder exists.
@@ -1334,6 +1345,7 @@ class EnsembleRunner:
             "material_uri": self.dataset.material_uri,
             "test_uris": [t.test_uri for t in self.dataset.tests],
             "used_files": self.dataset.used_files() if hasattr(self.dataset, "used_files") else {},
+            "validation_files": self.dataset.validation_files() if hasattr(self.dataset, "validation_files") else {},
             "analyses": self.dataset.used_analyses() if hasattr(self.dataset, "used_analyses") else {},
             # The *effective* stage — what every seed actually served
             # when they agree, the requested one when they don't.  See
@@ -1358,8 +1370,13 @@ class EnsembleRunner:
             ] + ([
                 {"uri": f"{result.activity_id}_consensus_assess",
                  "label": "Consensus assessment CSV",
-                 "path": "ensemble_summary/consensus_assessment.csv"},
+                 "path": f"ensemble_summary/{_CONSENSUS_CSV}"},
             ] if (result.consensus_assessment or {}).get("per_test") else [])
+            + ([
+                {"uri": f"{result.activity_id}_consensus_validation_assess",
+                 "label": "Consensus validation assessment CSV",
+                 "path": f"ensemble_summary/{_CONSENSUS_VALIDATION_CSV}"},
+            ] if (result.consensus_assessment or {}).get("validation_per_test") else [])
             + self._ensemble_surface_files(result.activity_id),
             "timestamp": timestamp,
         }

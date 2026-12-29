@@ -689,6 +689,14 @@ class CalibrationDataset:
         """
         return {t.file_uri: t.file_checksum for t in self.tests if t.file_checksum}
 
+    def validation_files(self) -> Dict[str, str]:
+        """Map the processed CSV of each validation-set test to its checksum as read.
+
+        What a run records of the files its card was scored on
+        (``dyn:hasScoredFile``); empty with no validation set.
+        """
+        return {t.file_uri: t.file_checksum for t in self.validation_tests if t.file_checksum}
+
     def used_analyses(self) -> Dict[str, str]:
         """Map each included test to the analysis that made the file it was read from.
 
