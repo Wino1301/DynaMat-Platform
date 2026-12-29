@@ -16,8 +16,11 @@ Validates that:
 - Empty-mask fallback: if every w_point is zero, the function falls
   back to the full array so the metric computation still runs (no
   empty-array NaNs).
-- ``_aggregate`` produces ``{metric}_median`` + ``{metric}_iqr``
-  scalars across tests.
+- The shared ``fit_quality_summary`` produces ``{metric}_median`` +
+  ``{metric}_iqr`` scalars across tests.
+- The dataset's validation tests are scored like the training tests
+  and kept apart (``validation_per_test`` / ``validation_summary``,
+  ``validation_*.csv``), never in the fit's summary or DQV list.
 - The fit's ``dqv_metrics`` are the shared table's
   (:func:`~dynamat.models.calibration.io.quality_metrics.quality_measurements`),
   and every metric the fit aggregates has a row in it.
@@ -48,10 +51,10 @@ import pytest
 
 from dynamat.models.calibration.fit.assessment.diagnostics import (
     DiagnosticsResult,
-    _aggregate,
     assess_fit,
     write_assessment_csvs,
 )
+from dynamat.models.calibration.io._metrics import fit_quality_summary
 from dynamat.models.calibration.fit.core.jc_model import jc_stress
 from dynamat.models.calibration.io.quality_metrics import (
     QUALITY_METRICS,
@@ -223,13 +226,13 @@ class TestScienceWindowMask:
 
 
 # ============================================================================
-# _aggregate
+# fit_quality_summary (shared with the PINN consensus)
 # ============================================================================
 
 class TestAggregate:
 
     def test_empty_per_test_returns_none_for_each_metric(self):
-        summary = _aggregate([])
+        summary = fit_quality_summary([])
         for key in ("RMSE", "NRMSE", "CCC", "mean_bias", "max_abs_error", "rho_e"):
             assert summary[f"{key}_median"] is None
             assert summary[f"{key}_iqr"] is None
@@ -244,7 +247,7 @@ class TestAggregate:
             {"RMSE": 3.0, "NRMSE": 0.3, "CCC": 0.90, "mean_bias": 0.2,
              "max_abs_error": 3.0, "rho_e": 0.2},
         ]
-        summary = _aggregate(per_test)
+        summary = fit_quality_summary(per_test)
         assert summary["RMSE_median"] == pytest.approx(2.0, rel=1e-9)
         assert summary["NRMSE_median"] == pytest.approx(0.2, rel=1e-9)
         # IQR = p75 - p25 = 2.5 - 1.5 = 1.0 for RMSE.
@@ -261,7 +264,7 @@ class TestDqvMetrics:
     def test_every_aggregated_metric_is_written(self):
         # A metric the fit aggregates but the table lacks would never
         # reach the card.
-        summary = _aggregate([{
+        summary = fit_quality_summary([{
             "RMSE": 1.0, "NRMSE": 0.1, "CCC": 0.9, "mean_bias": 0.0,
             "max_abs_error": 2.0, "rho_e": 0.3,
         }])
@@ -278,6 +281,52 @@ class TestDqvMetrics:
 # ============================================================================
 # write_assessment_csvs
 # ============================================================================
+
+class TestValidationSet:
+    """Held-out tests are scored apart from the fit (H34)."""
+
+    @staticmethod
+    def _dataset():
+        ds = _make_dataset([_make_perfect_test("T1"), _make_perfect_test("T2")])
+        held = _make_perfect_test("V1")
+        held.stress = held.stress + 10.0  # a constant miss
+        ds.validation_tests = [held]
+        return ds
+
+    def test_validation_tests_are_scored_apart(self):
+        r = assess_fit(_THETA, self._dataset())
+        assert [row["test_id"] for row in r.per_test] == ["T1", "T2"]
+        assert [row["test_id"] for row in r.validation_per_test] == ["V1"]
+        assert r.validation_summary["n_tests"] == 1
+        assert r.validation_summary["mean_bias_median"] == pytest.approx(-10.0)
+
+    def test_the_fit_summary_does_not_see_them(self):
+        r = assess_fit(_THETA, self._dataset())
+        assert r.summary["n_tests"] == 2
+        assert r.summary["RMSE_median"] == pytest.approx(0.0, abs=1e-6)
+        assert r.dqv_metrics == quality_measurements(r.summary)
+
+    def test_no_validation_set_gives_none(self):
+        r = assess_fit(_THETA, _make_dataset([_make_perfect_test("T1")]))
+        assert r.validation_per_test == []
+        assert r.validation_summary is None
+
+    def test_their_csvs_are_written_beside_the_fits(self, tmp_path):
+        ds = self._dataset()
+        r = assess_fit(_THETA, ds)
+        write_assessment_csvs(r, _THETA, ds, tmp_path)
+        out = tmp_path / "assessment"
+        rows = list(csv.DictReader((out / "validation_per_test_metrics.csv").open()))
+        assert [row["test_id"] for row in rows] == ["V1"]
+        assert len(list(csv.DictReader((out / "validation_summary.csv").open()))) == 1
+        assert len(list(csv.DictReader((out / "per_test_metrics.csv").open()))) == 2
+        assert (out / "residuals" / "V1_residual.csv").exists()
+
+    def test_no_validation_csvs_without_a_set(self, tmp_path):
+        ds = _make_dataset([_make_perfect_test("T1")])
+        write_assessment_csvs(assess_fit(_THETA, ds), _THETA, ds, tmp_path)
+        assert not (tmp_path / "assessment" / "validation_summary.csv").exists()
+
 
 class TestWriteAssessmentCsvs:
 

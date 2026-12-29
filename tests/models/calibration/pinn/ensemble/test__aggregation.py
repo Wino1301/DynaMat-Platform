@@ -421,3 +421,28 @@ class TestAssessConsensus:
         assert len(by_uri) == 6
         for key, uri in QUALITY_METRICS[:6]:
             assert by_uri[uri] == result["summary"][key]
+
+    def test_validation_tests_are_scored_apart(self):
+        """The held-out tests get their own rows and summary (H34)."""
+        from dynamat.models.calibration.pinn.ensemble._aggregation import (
+            assess_consensus,
+        )
+        dataset = _FakeDataset(self.PARAMS)
+        held = _FakeTest(self.PARAMS)
+        held.test_id = "V1"
+        held.stress = held.stress + 10.0
+        dataset.validation_tests = [held]
+        result = assess_consensus(self.PARAMS, dataset)
+        assert [row["test_id"] for row in result["per_test"]] == ["T1"]
+        assert result["summary"]["RMSE_median"] == pytest.approx(0.0, abs=1e-9)
+        assert [row["test_id"] for row in result["validation_per_test"]] == ["V1"]
+        assert result["validation_summary"]["mean_bias_median"] == pytest.approx(-10.0)
+        assert len(result["dqv_metrics"]) == 6
+
+    def test_no_validation_set_gives_none(self):
+        from dynamat.models.calibration.pinn.ensemble._aggregation import (
+            assess_consensus,
+        )
+        result = assess_consensus(self.PARAMS, _FakeDataset(self.PARAMS))
+        assert result["validation_per_test"] == []
+        assert result["validation_summary"] is None

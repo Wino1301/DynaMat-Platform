@@ -998,6 +998,8 @@ class EnsembleRunner:
             # (minCount 1 on dqv:hasQualityMeasurement), through the
             # table every card writer shares.
             "dqv_metrics": quality_measurements(assessment.get("summary") or {}),
+            # The same over the held-out tests, dqv:computedOn the set
+            "validation_summary": assessment.get("validation_summary"),
             "identifiability_flags": uncertainty.get("identifiability_flags", {}),
             "identifiability_flag_m": uncertainty.get("identifiability_flag_m", "unknown"),
         }
@@ -1399,6 +1401,10 @@ class EnsembleRunner:
                 {"metric_uri": uri, "value": getattr(result, field)}
                 for field, uri in ENSEMBLE_DQV_METRIC_URIS.items()
             ] + list(consensus_dqv),
+            # The consensus vector over the held-out tests, dqv:computedOn the set
+            "validation_summary": (result.consensus_assessment or {}).get(
+                "validation_summary",
+            ),
             "identifiability_flags": result.consensus_flags,
             "identifiability_flag_m": result.consensus_flag_m,
             "applicability": applicability_conditions(self.dataset),
@@ -1572,6 +1578,12 @@ class EnsembleRunner:
         cfg = dict(self.calibration_config)
         cfg[_EXPORT_SNAPSHOT_URI] = stage
         cfg[_SURFACE_TSTAR_REF_URI] = self._surface_tstar_ref()
+        # The validation set is the one the dataset held out and the
+        # assessors scored, so the cards' dqv:computedOn names a set the
+        # activity writes, whatever the caller's dict says.
+        held_out = [t.test_uri for t in getattr(self.dataset, "validation_tests", None) or ()]
+        if held_out:
+            cfg["validation_test_uris"] = held_out
         return cfg
 
     # ------------------------------------------------------------------

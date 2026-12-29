@@ -197,7 +197,7 @@ def write_outputs(
         "card_uri": f"dyn:{card_id}",
         "bounds_uri": dataset.jc_bounds.source_uri or "",
         "bounds_digests": dataset.jc_bounds.used(),
-        "config": config or {},
+        "config": _config_with_validation_set(config, dataset),
         "analysis_files": _build_analysis_files(activity_id, output_dir),
         "timestamp": timestamp,
     }
@@ -238,6 +238,8 @@ def write_outputs(
         "edot_ref": getattr(dataset, "edot_ref", 1.0),
         "applicability": applicability_conditions(dataset),
         "dqv_metrics": diagnostics_result.dqv_metrics,
+        # The same over the held-out tests, dqv:computedOn the run's set
+        "validation_summary": diagnostics_result.validation_summary,
         # Per-parameter flags (dyn:hasIdentifiabilityFlag on each
         # parameter's QV BNode) — the model-agnostic carrier, and the
         # ONLY one for Zerilli-Armstrong, whose card does not get the
@@ -409,6 +411,22 @@ def _build_ensemble_block(ensemble_result: Any) -> dict[str, Any]:
             "member_costs": ms.member_costs,
         })
     return block
+
+def _config_with_validation_set(
+    config: dict[str, Any] | None, dataset: "CalibrationDataset",
+) -> dict[str, Any]:
+    """The activity's config, naming the tests the dataset held out.
+
+    The validation set is the one the dataset held out and
+    :func:`assess_fit` scored, so the card's ``dqv:computedOn`` names a
+    set the activity writes, whatever the caller's dict says.
+    """
+    cfg = dict(config or {})
+    held_out = [t.test_uri for t in getattr(dataset, "validation_tests", None) or ()]
+    if held_out:
+        cfg["validation_test_uris"] = held_out
+    return cfg
+
 
 def _build_analysis_files(activity_id: str, output_dir: Path) -> list[dict[str, str]]:
     """Build the three :class:`dyn:AnalysisFile` reference dicts.

@@ -447,3 +447,44 @@ class TestSurfaceGateProfile:
         ).assess()["summary"]
         assert "surface_profile" not in summary
         assert "surface_profile_version" not in summary
+
+
+class TestValidationSet:
+    """Held-out tests are scored like the training tests and kept apart (H34)."""
+
+    @staticmethod
+    def _assess(tmp_path, validation):
+        dataset = _dataset(_make_test("T1"))
+        dataset.validation_tests = validation
+        return ModelAssessor(
+            _RecordingModel(), _RecordingModel(offset=25.0), dataset, tmp_path, "cpu",
+        ).assess()
+
+    def test_validation_rows_and_summary(self, tmp_path):
+        result = self._assess(tmp_path, [_make_test("V1"), _make_test("V2")])
+        assert [row["test_id"] for row in result["per_test"]] == ["T1"]
+        assert [row["test_id"] for row in result["validation_per_test"]] == ["V1", "V2"]
+        assert result["validation_summary"]["n_tests"] == 2
+        assert set(result["validation_per_test_arrays"]) == {"V1", "V2"}
+        assert result["summary"]["n_tests"] == 1
+
+    def test_scored_the_same_way(self, tmp_path):
+        """A held-out copy of the training test scores what the training test scores."""
+        result = self._assess(tmp_path, [_make_test("V1")])
+        train, held = result["per_test"][0], result["validation_per_test"][0]
+        assert {k: v for k, v in held.items() if k not in ("test_id", "specimen_id")} == {
+            k: v for k, v in train.items() if k not in ("test_id", "specimen_id")
+        }
+
+    def test_their_csvs_sit_beside_the_fits(self, tmp_path):
+        self._assess(tmp_path, [_make_test("V1")])
+        out = tmp_path / "assessment"
+        assert (out / "validation_per_test_metrics.csv").exists()
+        assert (out / "validation_summary.csv").exists()
+        assert (out / "per_test_metrics.csv").exists()
+
+    def test_none_held_out(self, tmp_path):
+        result = self._assess(tmp_path, [])
+        assert result["validation_per_test"] == []
+        assert result["validation_summary"] is None
+        assert not (tmp_path / "assessment" / "validation_summary.csv").exists()

@@ -487,69 +487,44 @@ def assess_consensus(
     Returns
     -------
     dict[str, Any]
-        ``{"per_test": [...], "summary": {...}, "dqv_metrics": [...]}``
+        ``{"per_test": [...], "summary": {...}, "dqv_metrics": [...],
+        "validation_per_test": [...], "validation_summary": {...} | None}``
         — per-test rows with the six fit-quality metrics, their
         median/IQR aggregate, and their DQV re-shape
-        (:func:`~dynamat.models.calibration.io.quality_metrics.quality_measurements`).
+        (:func:`~dynamat.models.calibration.io.quality_metrics.quality_measurements`);
+        then the dataset's validation tests, scored the same way and
+        kept apart (``None`` summary when none is held out).  The DQV
+        list is the fit's only: the card writer states the validation
+        scores, on the run's validation set.
     """
     from dynamat.models.constitutive import JOHNSON_COOK, context_from_dataset
 
     from ...io.quality_metrics import quality_measurements
-    from ...io._metrics import (
-        autocorrelation_lag1,
-        concordance_correlation,
-        max_abs_error,
-        mean_bias,
-        nrmse,
-        rmse,
-    )
+    from ...io._metrics import fit_quality_row, fit_quality_summary
 
     model = model or getattr(dataset, "model", None) or JOHNSON_COOK
     if ctx is None:
         ctx = context_from_dataset(dataset)
 
-    per_test: list[dict[str, Any]] = []
-    for test in dataset.tests:
-        sigma_model = model.stress_np(
-            params, test.strain, test.strain_rate, test.T_star, ctx,
-        )
-        mask = test.assessment_mask
-        obs = test.stress[mask]
-        pred = sigma_model[mask]
-        e = pred - obs
-        per_test.append({
-            "test_id": test.test_id,
-            "specimen_id": test.specimen_id,
-            "n_points": int(np.sum(mask)),
-            "strain_rate_mean": float(np.mean(np.abs(test.strain_rate[mask]))),
-            "RMSE": rmse(pred, obs),
-            "NRMSE": nrmse(pred, obs),
-            "CCC": concordance_correlation(pred, obs),
-            "mean_bias": mean_bias(pred, obs),
-            "max_abs_error": max_abs_error(pred, obs),
-            "rho_e": autocorrelation_lag1(e),
-        })
+    def score(tests) -> list[dict[str, Any]]:
+        return [
+            fit_quality_row(test, model.stress_np(
+                params, test.strain, test.strain_rate, test.T_star, ctx,
+            ))
+            for test in tests
+        ]
 
-    numeric_keys = (
-        "RMSE", "NRMSE", "CCC", "mean_bias", "max_abs_error", "rho_e",
-    )
-    summary: dict[str, Any] = {"n_tests": len(per_test)}
-    for key in numeric_keys:
-        values = np.array([t[key] for t in per_test], dtype=float)
-        if values.size:
-            summary[f"{key}_median"] = float(np.median(values))
-            summary[f"{key}_iqr"] = float(
-                np.percentile(values, 75) - np.percentile(values, 25)
-            )
-        else:
-            summary[f"{key}_median"] = None
-            summary[f"{key}_iqr"] = None
-
-    dqv_metrics = quality_measurements(summary)
+    per_test = score(dataset.tests)
+    summary = fit_quality_summary(per_test)
+    validation_per_test = score(getattr(dataset, "validation_tests", None) or ())
     return {
         "per_test": per_test,
         "summary": summary,
-        "dqv_metrics": dqv_metrics,
+        "dqv_metrics": quality_measurements(summary),
+        "validation_per_test": validation_per_test,
+        "validation_summary": (
+            fit_quality_summary(validation_per_test) if validation_per_test else None
+        ),
     }
 
 

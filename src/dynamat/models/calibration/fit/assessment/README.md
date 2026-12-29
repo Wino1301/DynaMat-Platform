@@ -32,7 +32,7 @@ CSV outputs from `write_assessment_csvs` land as `dyn:AnalysisFile` references v
 |---|---|---|
 | `UncertaintyResult` | dataclass | `standard_errors` / `covariance_matrix` / `correlation_matrix` / `residual_variance` / `identifiability_flag_m` |
 | `compute_uncertainty(fit_result)` | function | Jacobian-based covariance estimate |
-| `DiagnosticsResult` | dataclass | `per_test` rows / `summary` aggregate / `dqv_metrics` list |
+| `DiagnosticsResult` | dataclass | `per_test` rows / `summary` aggregate / `dqv_metrics` list / `validation_per_test` + `validation_summary` (the held-out tests; empty / `None` when none) |
 | `assess_fit(params, dataset)` | function | Pure-compute per-test fit-quality assessment |
 | `write_assessment_csvs(result, params, dataset, output_dir)` | function | Emit per-test + summary + per-test residual CSVs |
 
@@ -74,6 +74,7 @@ write_assessment_csvs(diag, fit_result.params, dataset, output_dir="./output")
 - **Compute / IO split (Tier-C C, closed 2026-05-13).**  `assess_fit` is pure (returns a result with no side effects); `write_assessment_csvs` is the explicit IO entry.  Previously `assess_fit` had an `output_dir` kwarg that mixed return-value semantics with file emission.
 - **Identifiability thresholds match the PINN.**  The flag is `"unidentifiable"` when `max |R_mi|` ≥ 0.95 across the other four parameters; `"poorly_identified"` when `SE(m) / |m|` > 0.5; otherwise `"identified"`.  Same thresholds as `calibration.pinn.assessment.uncertainty.HessianUncertainty` so the cross-method comparison agrees on what counts as a problem.
 - **Pseudo-inverse fallback.**  When `JᵀJ` is rank-deficient (typically a parameter sitting at a bound after the fit), `compute_uncertainty` logs a warning and falls back to `np.linalg.pinv`.  Treat the warning as a calibration smell — the SE estimate is still produced but its statistical meaning is degraded.
+- **The validation set is scored apart (H34, 2026-12-28).**  `assess_fit` scores the dataset's `validation_tests` (held out of training by `CalibrationDataset.with_validation_set`) exactly as the training tests, into `validation_per_test` / `validation_summary`; `write_assessment_csvs` writes them to `validation_per_test_metrics.csv` / `validation_summary.csv` and their residual CSVs beside the others.  They never reach `summary` or `dqv_metrics`: the card writer states them `dqv:computedOn` the run's set.  The row and the aggregate are `calibration.io._metrics.fit_quality_row` / `fit_quality_summary`, shared with the PINN consensus (until 2026-12-28 each kept a copy).
 - **DQV metric URIs come from the shared table.**  `dqv_metrics` is `calibration.io.quality_measurements(summary)`: the six fit metrics are the first six rows of `calibration.io.quality_metrics.QUALITY_METRICS`, which every card writer and the run-folder loader read.  A seventh metric is a row there plus a `dqv:Metric` individual in the ontology.  Until 2026-12-22 the fit kept its own copy of the six rows (`_DQV_METRIC_MAP`).
 - **Empty-dataset safety.**  Both `assess_fit` and `compute_uncertainty` handle small / degenerate datasets without raising — the metric primitives return safe scalars (`0.0` / `1.0`) for the degenerate cases (see `calibration.io._metrics`), and the aggregator returns `None` for empty per-test lists.
 

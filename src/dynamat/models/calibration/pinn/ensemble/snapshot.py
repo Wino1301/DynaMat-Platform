@@ -837,6 +837,7 @@ def rewrite_seed_cards(
                     "edot_ref": dataset.edot_ref,
                     "applicability": applicability,
                     "dqv_metrics": quality_measurements(summary),
+                    "validation_summary": assessment.get("validation_summary"),
                     "identifiability_flags":
                         uncertainty.get("identifiability_flags", {}),
                     "identifiability_flag_m":
