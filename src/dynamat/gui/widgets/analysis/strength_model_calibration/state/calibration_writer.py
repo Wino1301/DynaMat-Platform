@@ -1762,6 +1762,7 @@ def _build_optimizer_block(
         "lr_final": getattr(cfg, "lr_final", None),
         "constitutive_optimizer": getattr(cfg, "constitutive_optimizer", None),
         "constitutive_lr": getattr(cfg, "constitutive_lr", None),
+        "off_trajectory_form": getattr(cfg, "off_trajectory_form", None),
         "ensemble_enabled": state.ensemble_enabled,
         "ensemble_size": state.ensemble_size if state.ensemble_enabled else None,
     }

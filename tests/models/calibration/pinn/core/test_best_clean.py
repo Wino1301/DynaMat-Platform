@@ -175,6 +175,21 @@ class TestProbeMesh:
         assert edot.max() == pytest.approx(hi, rel=1e-5)
         assert edot.min() > 50.0 * 5
 
+    def test_mesh_follows_the_runs_rules(self, tmp_path):
+        """The probe reads its rules from the config the run records."""
+        trainer = _make_trainer(
+            tmp_path, clean_probe_strains=3, clean_probe_rates=4,
+            clean_probe_strain_floor=0.05, clean_spread_strain=0.2,
+        )
+        assert trainer._probe_eps.shape == (12,)
+        strains = np.unique(trainer._probe_eps.cpu().numpy())
+        assert len(strains) == 3
+        assert strains.min() == pytest.approx(0.05)
+        assert len(np.unique(trainer._probe_edot.cpu().numpy())) == 4
+        row = trainer._probe_spread_row
+        assert abs(strains[row] - 0.2) == pytest.approx(
+            np.min(np.abs(strains - 0.2)))
+
     def test_spread_row_is_nearest_reference_strain(self, tmp_path):
         trainer = _make_trainer(tmp_path)
         strains = np.unique(trainer._probe_eps.cpu().numpy())
@@ -196,6 +211,12 @@ class TestProbeClean:
         # trivial solution must NOT count as clean.
         trainer = _make_trainer(tmp_path)
         trainer.network = _StubNetwork(rate_slope=0.0)
+        assert trainer._probe_clean() is False
+
+    def test_spread_floor_is_the_runs_own(self, tmp_path):
+        # ~9% spread: clean against the 2% default, not against 50%.
+        trainer = _make_trainer(tmp_path, clean_min_spread=0.5)
+        trainer.network = _StubNetwork(rate_slope=0.05)
         assert trainer._probe_clean() is False
 
     def test_inverted_surface_fails(self, tmp_path):

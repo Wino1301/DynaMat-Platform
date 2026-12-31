@@ -17,10 +17,10 @@
 # DynaMat Platform - JC Calibration Individual Instances
 # For ontology/class_individuals/jc_calibration_individuals.ttl
 #
-# 50 individuals:
+# 55 individuals:
 #   - 2 CalibrationMethod individuals (PINN, SimplifiedFit)
 #   - 5 DQV Dimensions (quality assessment categories)
-#   - 31 DQV Metrics (28 single-run + 3 ensemble)
+#   - 36 DQV Metrics (33 single-run + 3 ensemble)
 #   - 4 SurfacePhysicalityProfiles (JC 2026-08-14, 2026-11-06 and 2026-11-12 superseded, 2026-11-25; the ZA profile lives in
 #     za_calibration_individuals.ttl)
 #   - 7 SeriesType individuals (PINN output series)
@@ -156,11 +156,13 @@ dyn:AdequacyConcordanceMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     dqv:inDimension dyn:EnsembleRobustnessDimension .
 
 #################################################################
-#    DQV Metrics — Surface Physicality (16)
+#    DQV Metrics — Surface Physicality (24)
 #
 #    Computed by evaluate_surface_gate on the run's export-snapshot
 #    checkpoint over the full battery grid (assessment.run_battery),
-#    not the trainer's 48-pt clean probe.  Boolean verdicts are
+#    not the trainer's 48-pt clean probe.  The exception is
+#    dyn:SurfacePhase1ThermalRatioMetric, which ModelAssessor reads on
+#    the run's phase1_end checkpoint.  Boolean verdicts are
 #    encoded 1.0 / 0.0 — the DQV read pipeline is float-typed.
 #################################################################
 
@@ -259,6 +261,33 @@ dyn:SurfaceForwardBiasMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     dqv:inDimension dyn:SurfacePhysicalityDimension ;
     qudt:hasQuantityKind qkdv:Stress ;
     qudt:unit unit:MegaPA .
+
+dyn:SurfaceSolverRMSEMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Forward Solver RMSE"@en ;
+    rdfs:comment "Median over tests of the forward solver's RMSE against the test: each test re-solved from rest at T_room at its own mean in-window rate (the Forward Predictions page's per-test rate), with the solver's own adiabatic heating and elastic cap, and compared on its in-window points on the gate mesh's strain span (from max(window start, 0.02)).  Unlike the assessment RMSE, which evaluates the network on the measured trajectory with the measured T*, this is what the forward problem delivers.  Report-only.  Added 2026-12-14 from the operator's reading of the Al7075-T6 scaling-form pilot (Arm 2, runs 291-310): the solver should predict each rate's curve, and at the higher rates it falls short.  Arm 2 reads 15.2-19.0 MPa."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension ;
+    qudt:hasQuantityKind qkdv:Stress ;
+    qudt:unit unit:MegaPA .
+
+dyn:SurfaceSolverFastRMSERatioMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Forward Solver Fast-Test RMSE Ratio"@en ;
+    rdfs:comment "Median forward-solver RMSE (dyn:SurfaceSolverRMSEMetric's per-test RMSE) of the tests at or above the 75th percentile of mean rate, over that of the rest.  Above 1 when the solver predicts the fast tests worse.  Report-only.  Added 2026-12-14.  The fast quartile on Al7075-T6 starts at 1647 /s; c5, Arm 1 and Arm 2 all read 1.0-1.9 (medians 1.51, 1.54, 1.58), so on those campaigns it describes the data and the model form more than the run."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
+
+dyn:SurfaceSolverEarlyRateTrendMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Forward Solver Early Rate Trend"@en ;
+    rdfs:comment "How much further the forward solver falls below the data at the fastest test than at the slowest, early in strain, as a fraction of the median observed stress.  Per test, the mean of sigma_solver - sigma_obs over its points in the first third of the gate mesh's strain span (ε 0.020-0.116 on Al7075-T6); then the least-squares slope of that on ln(rate) times the tests' ln-rate span.  Negative when the solver falls short at high rate.  Report-only.  Added 2026-12-14.  Arm 2 reads -0.040 to -0.086 (-27 to -58 MPa); across c5, Arm 1 and Arm 2 it correlates 0.99 with the head's C, because the collapsed network's rate response is the head's.  Read it with dyn:SurfaceSolverLateRateTrendMetric: a run that closes the early gap by raising C overshoots late."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
+
+dyn:SurfaceSolverLateRateTrendMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Forward Solver Late Rate Trend"@en ;
+    rdfs:comment "As dyn:SurfaceSolverEarlyRateTrendMetric, over the remaining two-thirds of the gate mesh's strain span; tests with no point there are left out of the fit.  Positive when the solver overshoots at high rate.  Report-only.  Added 2026-12-14.  Arm 2 reads -0.008 to +0.037.  Early and late together show the separable rate term's limit: the data's rate sensitivity is larger early in strain than late, and one C cannot carry both."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
+
+dyn:SurfacePhase1ThermalRatioMetric rdf:type owl:NamedIndividual, dqv:Metric ;
+    rdfs:label "Phase-1 Temperature-Branch Ratio"@en ;
+    rdfs:comment "The temperature branch f_T at the top of the network's T* box over f_T at its bottom, read on the run's phase1_end checkpoint, i.e. after the data-only Phase 1 and before any physics term is active.  Thermal softening reads below 1 (Johnson-Cook with m = 1 over T* 0-0.15: 0.85).  The adiabatic T* of an SHPB test rises with its strain, so on the data alone the network can put hardening into f_T instead of f_eps, and every Al7075-T6 run leaves Phase 1 above 1.  Above the run's dyn:hasPhase1ThermalRatioLimit (3.0) the run is flagged.  The trainer logs a warning; a seed campaign with dyn:hasStopAtPhase1Swap set stops the member there and never exports it (with dyn:hasDiscardFailingMembers from 2026-12-15 to 2026-12-17), and otherwise the member trains on and this value records the warning.  Report-only: the verdict never depends on it.  Added 2026-12-15 from the Al7075-T6 campaign 5 (250 runs) and Arm 3 (runs 311-360).  Above 3, 83 runs: 79 failed the gate on delta dominance or the f_T ratio, the other 4 failed it on other criteria, and no passer read above 2.69 (passers 1.6-2.7, broken median 77 on Arm 3).  Phase 1 is identical across off-trajectory forms for a given seed.  The limit was set on adiabatic-estimate T*; re-check it on data whose temperature is measured or varied independently of strain."@en ;
+    dqv:inDimension dyn:SurfacePhysicalityDimension .
 
 dyn:SurfaceGateMetric rdf:type owl:NamedIndividual, dqv:Metric ;
     rdfs:label "Surface Gate"@en ;
@@ -517,6 +546,23 @@ dyn:Optimizer_Adam rdf:type owl:NamedIndividual, dyn:Optimizer ;
     rdfs:label "Adam"@en ;
     rdfs:comment "Adaptive moment estimation.  Use only when investigating constitutive optimizer behaviour; production runs should stay on SGD per the calibration audit notes."@en ;
     dyn:hasTorchName "adam" .
+
+#################################################################
+#    OffTrajectoryPhysicsForm Individuals (2) — off-trajectory loss form
+#################################################################
+#
+# dyn:hasTorchName is the TrainingConfig.off_trajectory_form string the
+# trainer dispatches on (training.py, the off-trajectory block).
+
+dyn:OffTrajectoryForm_Value rdf:type owl:NamedIndividual, dyn:OffTrajectoryPhysicsForm ;
+    rdfs:label "Model Shape Matching"@en ;
+    rdfs:comment "The network's stress must equal the constitutive model's at every off-trajectory point.  The default, and the only form before 2026-12-10."@en ;
+    dyn:hasTorchName "value" .
+
+dyn:OffTrajectoryForm_Scaling rdf:type owl:NamedIndividual, dyn:OffTrajectoryPhysicsForm ;
+    rdfs:label "Model Rate Matching (w Temperature Scaling)"@en ;
+    rdfs:comment "Off-trajectory points come in pairs at one strain; the network's log-stress difference across each pair must equal the model's.  The model sets how stress scales with strain rate and temperature, the data set its level and strain shape.  A pair whose strain lies outside the data's strain range is anchored at that range's nearest edge, so the model's strain shape continues the network's curve."@en ;
+    dyn:hasTorchName "scaling" .
 
 #################################################################
 #    OptimizerMethod Individuals (2) — SimplifiedFit scipy methods

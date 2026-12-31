@@ -101,7 +101,16 @@ computed at assessment time on the checkpoint being exported:
 - **coupling swing** (report-only) — the δ table's worst ``max - min``
   across rates, where run 013's inversions hid.  Magnitude only; the
   gates above judge δ's *role*, *shape* and *ordering*, and the two
-  attribution criteria judge what is left for the backbone.
+  attribution criteria judge what is left for the backbone;
+- **the forward solver tracks the rate** (report-only, the four
+  ``solver_*`` values) — each test re-solved from rest at its own
+  mean rate, as the Forward Predictions page solves it, and compared
+  against the test: the median RMSE, the fastest quartile's RMSE over
+  the rest's, and the rate trend of the signed miss in an early and a
+  late strain band.  Added 2026-12-14 from the operator's reading of
+  the Al7075-T6 scaling-form pilot, where the solver falls short at
+  the higher rates.  Not gated until a pilot shows what separates the
+  runs: on every arm so far the early trend reads the head's C.
 
 The boolean conjunction of the gated criteria is ``gate_passed`` —
 the ensemble-merge acceptance flag: a member failing it is a failed
@@ -126,7 +135,7 @@ latch runs uncapped.
 
 Ontology Terms
 --------------
-The result maps onto the nineteen ``dqv:Metric`` individuals of
+The result maps onto the twenty-three ``dqv:Metric`` individuals of
 ``dyn:SurfacePhysicalityDimension`` (``jc_calibration_individuals.ttl``):
 
 - ``dyn:SurfaceRateInversionMetric`` — ``rate_inversions``
@@ -147,6 +156,10 @@ The result maps onto the nineteen ``dqv:Metric`` individuals of
 - ``dyn:SurfaceBackboneStrainShareMetric`` — ``backbone_strain_share``
 - ``dyn:SurfaceForwardBiasShareMetric`` — ``forward_bias_share``
 - ``dyn:SurfaceForwardBiasMetric`` — ``forward_bias_mpa``
+- ``dyn:SurfaceSolverRMSEMetric`` — ``solver_rmse_mpa``
+- ``dyn:SurfaceSolverFastRMSERatioMetric`` — ``solver_fast_rmse_ratio``
+- ``dyn:SurfaceSolverEarlyRateTrendMetric`` — ``solver_early_rate_trend``
+- ``dyn:SurfaceSolverLateRateTrendMetric`` — ``solver_late_rate_trend``
 - ``dyn:SurfaceGateMetric`` — ``gate_passed``
 
 The URI mapping itself is owned by
@@ -409,6 +422,50 @@ _FORWARD_BIAS_FRAC = 0.10
 #: at most 0.185 on the good fits, 0.96-1.00 on 84 of the 102 runs it
 #: fails.
 _FORWARD_BIAS_SHARE_MAX = 0.5
+
+#: Report-only forward-solver diagnostics (``solver_*``), added
+#: 2026-12-14.  Not gated, so ``gate_passed`` and the profile versions
+#: do not move.
+#:
+#: The operator's reading of the Al7075-T6 scaling-form pilot (Arm 2,
+#: runs 291-310): on the Forward Predictions page the solver should
+#: predict each strain rate's curve, and at the higher rates it falls
+#: short.  No gated criterion runs the solver.  ``forward_bias_share``
+#: reads the head on the *measured* trajectory, with each test's
+#: measured T*, and only fails a run off by 10% of stress in most
+#: tests, so a shortfall confined to the fastest tests passes it.
+#:
+#: These integrate the network from rest at each test's own mean rate,
+#: with the solver's own adiabatic heating, as the Forward Predictions
+#: page does, and compare against the test.  On Arm 2 the fastest
+#: quartile's RMSE is 1.03-1.92x the rest's (median 1.58); c5 and Arm 1
+#: read the same (medians 1.51 and 1.54).  Early in strain the solver falls short with rate:
+#: -4.0% to -8.6% of median stress across the campaign's rate span.
+#: Later it overshoots: -0.8% to +3.7%.  A whole-test average cancels
+#: the two, which is why the comparison is banded.  On every arm the
+#: early trend reads the head's C almost exactly (correlation 0.99
+#: over 60 runs; the late one 0.87).  A threshold on it would mostly
+#: be a floor on C, which then overshoots late.  They are recorded so
+#: the next pilot can be judged on them before any is gated.
+#:
+#: Share of the gate's strain span, from its floor, read as the EARLY
+#: band; the rest is the late band.  A share, not a fixed strain, so it
+#: transfers between materials.  On Al7075-T6 it is ε 0.020-0.116.
+_SOLVER_EARLY_BAND_FRAC = 1.0 / 3.0
+
+#: Rate quantile at and above which a test counts as fast for the
+#: solver's fast-test RMSE ratio.  On Al7075-T6 the top quartile
+#: starts at 1647 /s.
+_SOLVER_FAST_QUANTILE = 0.75
+
+#: Dense-output samples per test in the solver comparison.  Every rate
+#: is integrated as one fused system, so the whole comparison costs
+#: about one rate's solve: 0.9 s per Al7075-T6 run on CPU.
+_SOLVER_N_EVAL = 400
+
+#: Each test's solve runs this far past its last compared strain, so
+#: interpolating onto the measured strains never reads off the end.
+_SOLVER_STRAIN_MARGIN = 0.02
 
 #: Floor on the fraction of sigma's rise — across the rate sweep and
 #: along the strain axis — carried by the separable BACKBONE rather
@@ -812,6 +869,10 @@ class SurfaceGateResult(TypedDict):
     backbone_strain_share: float
     forward_bias_share: float
     forward_bias_mpa: float
+    solver_rmse_mpa: float
+    solver_fast_rmse_ratio: float
+    solver_early_rate_trend: float
+    solver_late_rate_trend: float
     gate_passed: float
 
 
@@ -1237,6 +1298,164 @@ def _forward_bias(
     return share, float(np.median(offsets_arr))
 
 
+#: Dataset attributes the forward solver's material model needs (see
+#: :func:`~dynamat.models.calibration.pinn.forward.checkpoint.material_from_dataset`).
+_SOLVER_MATERIAL_ATTRS = ("density", "specific_heat", "melting_point", "T_room")
+
+
+def _rate_trend(log_rate: np.ndarray, bias: np.ndarray) -> float:
+    """Least-squares change in ``bias`` across the span of ``log_rate``.
+
+    The slope of ``bias`` on ``ln(rate)`` times the ln-rate span of the
+    tests it is fitted on: how much further below (negative) or above
+    the data the solver sits at the fastest test than at the slowest,
+    read off the line through all of them.  NaN entries are skipped.
+    NaN when fewer than two distinct rates remain.
+    """
+    ok = np.isfinite(bias)
+    x, y = log_rate[ok], bias[ok]
+    if x.size < 2:
+        return float("nan")
+    span = float(np.ptp(x))
+    if span <= 0.0:
+        return float("nan")
+    dx = x - x.mean()
+    return float(np.dot(dx, y - y.mean()) / np.dot(dx, dx) * span)
+
+
+def _solver_rate_fidelity(
+    network,
+    dataset: "CalibrationDataset",
+    tests,
+    strain_floor: float,
+    strain_ceiling: float,
+    device: str,
+) -> tuple[float, float, float, float]:
+    """How the forward solver's curves miss the data, by rate.
+
+    Report-only (see :data:`_SOLVER_EARLY_BAND_FRAC` for the why).  Each
+    test is solved at its own mean rate over its loading window (the
+    Forward Predictions page's per-test rate), from rest at ``T_room``,
+    with the solver's own adiabatic heating and elastic cap.  The
+    solution is interpolated onto the test's in-window strains at or
+    above ``strain_floor`` and compared against the measured stress.
+    Solving at each test's rate rather than reading the page's 500 /s
+    lattice keeps a lattice interpolation error out of the reading.
+
+    Parameters
+    ----------
+    network : SeparableNetwork
+        The surface being certified.
+    dataset : CalibrationDataset
+        Supplies the thermal properties (:data:`_SOLVER_MATERIAL_ATTRS`).
+    tests : list
+        Windowed tests carrying ``stress``.
+    strain_floor, strain_ceiling : float
+        The gate mesh's strain span; the early band is its first
+        :data:`_SOLVER_EARLY_BAND_FRAC`.
+    device : str
+        Torch device the network lives on.
+
+    Returns
+    -------
+    tuple[float, float, float, float]
+        ``(rmse_mpa, fast_rmse_ratio, early_trend, late_trend)``:
+
+        - ``rmse_mpa``: median over tests of the per-test RMSE.
+        - ``fast_rmse_ratio``: median RMSE of the tests at or above the
+          :data:`_SOLVER_FAST_QUANTILE` rate quantile over that of the
+          rest.  Above 1 when the fast tests are predicted worse.
+        - ``early_trend`` / ``late_trend``: per test, the mean signed
+          miss ``sigma_solver - sigma_obs`` in the band, over the median
+          observed stress; then its fitted change across the tests'
+          rate span (:func:`_rate_trend`).  Negative when the solver
+          falls further short the faster the test.  Tests with no point
+          in a band are left out of that band's fit.
+
+        All four are NaN when the dataset carries no thermal properties
+        (test stubs), fewer than two tests have points on the span, or
+        the solve fails.  A failed solve is logged, never raised: a
+        report-only reading must not cost the run its gate verdict.
+    """
+    nan = (float("nan"),) * 4
+    if any(getattr(dataset, attr, None) is None for attr in _SOLVER_MATERIAL_ATTRS):
+        return nan
+
+    rates, strains, observed = [], [], []
+    for test in tests:
+        window = np.asarray(test.w_point) > 0
+        strain = np.asarray(test.strain, dtype=np.float64)
+        mask = window & (strain >= strain_floor)
+        if not mask.any():
+            continue
+        rate = float(np.mean(np.abs(np.asarray(test.strain_rate, dtype=np.float64)[window])))
+        if not (np.isfinite(rate) and rate > 0.0):
+            continue
+        rates.append(rate)
+        strains.append(strain[mask])
+        observed.append(np.asarray(test.stress, dtype=np.float64)[mask])
+    if len(rates) < 2:
+        return nan
+
+    try:
+        from ..forward.checkpoint import material_from_dataset
+        from ..forward.solver import constitutive_predict_multi
+
+        predictions = constitutive_predict_multi(
+            network=network,
+            strain_rate_profiles=rates,
+            material=material_from_dataset(dataset),
+            t_spans=[
+                (0.0, float(eps.max()) * (1.0 + _SOLVER_STRAIN_MARGIN) / rate)
+                for eps, rate in zip(strains, rates)
+            ],
+            T0=float(dataset.T_room),
+            n_eval=_SOLVER_N_EVAL,
+            device=device,
+        )
+    except Exception:  # noqa: BLE001 — report-only; see Returns
+        logger.warning(
+            "Forward solve for the solver_* gate diagnostics failed; "
+            "reported as NaN.", exc_info=True,
+        )
+        return nan
+    if len(predictions) != len(rates):
+        return nan
+
+    sigma_median = float(np.median(np.concatenate(observed)))
+    if not sigma_median > 0.0:
+        return nan
+    split = strain_floor + _SOLVER_EARLY_BAND_FRAC * (strain_ceiling - strain_floor)
+    rmse, early, late = [], [], []
+    for pred, eps, obs in zip(predictions, strains, observed):
+        miss = np.interp(
+            eps,
+            np.asarray(pred.strain, dtype=np.float64),
+            np.asarray(pred.stress, dtype=np.float64),
+        ) - obs
+        rmse.append(float(np.sqrt(np.mean(miss ** 2))))
+        in_early = eps <= split
+        early.append(float(miss[in_early].mean()) / sigma_median
+                     if in_early.any() else float("nan"))
+        late.append(float(miss[~in_early].mean()) / sigma_median
+                    if (~in_early).any() else float("nan"))
+
+    rate_arr, rmse_arr = np.asarray(rates), np.asarray(rmse)
+    fast = rate_arr >= np.quantile(rate_arr, _SOLVER_FAST_QUANTILE)
+    ratio = float("nan")
+    if fast.any() and (~fast).any():
+        rest = float(np.median(rmse_arr[~fast]))
+        if rest > 0.0:
+            ratio = float(np.median(rmse_arr[fast])) / rest
+    log_rate = np.log(rate_arr)
+    return (
+        float(np.median(rmse_arr)),
+        ratio,
+        _rate_trend(log_rate, np.asarray(early)),
+        _rate_trend(log_rate, np.asarray(late)),
+    )
+
+
 def evaluate_surface_gate(
     network: "SeparableNetwork",
     dataset: "CalibrationDataset",
@@ -1402,6 +1621,11 @@ def evaluate_surface_gate(
             parameter_layer, windowed, float(strains[0]), dev,
         )
         forward_ok = forward_share <= _FORWARD_BIAS_SHARE_MAX
+    # Report-only: never enters ``passed`` below.
+    solver_rmse, solver_ratio, solver_early, solver_late = _solver_rate_fidelity(
+        network, dataset, windowed, float(strains[0]), float(strains[-1]),
+        device,
+    )
 
     # Rate monotonicity: count, or depth against median stress when the
     # profile says so.  ZA accepts shallow inversions the count cannot
@@ -1453,5 +1677,9 @@ def evaluate_surface_gate(
         "backbone_strain_share": float(strain_share),
         "forward_bias_share": float(forward_share),
         "forward_bias_mpa": float(forward_mpa),
+        "solver_rmse_mpa": float(solver_rmse),
+        "solver_fast_rmse_ratio": float(solver_ratio),
+        "solver_early_rate_trend": float(solver_early),
+        "solver_late_rate_trend": float(solver_late),
         "gate_passed": 1.0 if passed else 0.0,
     }

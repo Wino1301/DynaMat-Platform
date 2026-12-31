@@ -333,6 +333,7 @@ class CampaignWorker(QThread):
             CampaignExportBlocked,
             build_report_row,
             export_campaign_member,
+            phase1_note,
         )
         from .training_worker import run_single_calibration
 
@@ -383,6 +384,15 @@ class CampaignWorker(QThread):
                         on_csv_path=lambda p: setattr(
                             self, "active_csv_path", p,
                         ),
+                        # "Stop at Phase-1 Swap": a member the Phase-1
+                        # check flags stops there and is never exported.
+                        # Off, it trains on and carries a warning.  Its
+                        # own switch, not Discard's: the limit is only
+                        # confirmed on Al7075-T6, and a new material
+                        # with Discard on must not lose every member.
+                        abort_on_phase1_swap=bool(
+                            self._state.stop_at_phase1_swap
+                        ),
                     )
                 except Exception as exc:
                     logger.exception("Campaign member seed=%d failed.", seed)
@@ -400,7 +410,27 @@ class CampaignWorker(QThread):
                     self.member_finished.emit(row)
                     break
 
+                if result.get("phase1_aborted"):
+                    ratio = result.get("phase1_thermal_ratio")
+                    row = build_report_row(
+                        seed, None, "phase1_discarded",
+                        summary={"surface_phase1_thermal_ratio": ratio},
+                        detail=phase1_note(
+                            ratio, stopped=True,
+                            limit=member_cfg.phase1_thermal_ratio_limit,
+                        ),
+                    )
+                    report.append(row)
+                    self.member_finished.emit(row)
+                    continue
+
                 summary = (result.get("assessment") or {}).get("summary") or {}
+                # Report-only warning for a member that trained on past a
+                # Phase-1 flag (stop off); empty when nothing to say.
+                warning = phase1_note(
+                    summary.get("surface_phase1_thermal_ratio"),
+                    limit=member_cfg.phase1_thermal_ratio_limit,
+                )
                 member_state = self._member_state(member_cfg, result)
                 try:
                     destination = export_campaign_member(
@@ -421,7 +451,7 @@ class CampaignWorker(QThread):
                         seed, None,
                         "gate_discarded" if discarded else "export_blocked",
                         summary=summary,
-                        detail="; ".join(exc.reasons),
+                        detail="; ".join(filter(None, [*exc.reasons, warning])),
                     )
                 except Exception as exc:
                     logger.exception(
@@ -429,12 +459,13 @@ class CampaignWorker(QThread):
                     )
                     row = build_report_row(
                         seed, None, "export_blocked", summary=summary,
-                        detail=f"{exc}",
+                        detail="; ".join(filter(None, [f"{exc}", warning])),
                     )
                 else:
                     row = build_report_row(
                         seed, Path(destination).name, "exported",
-                        summary=summary, detail=unkept_note(Path(destination)),
+                        summary=summary,
+                        detail="; ".join(filter(None, [warning, unkept_note(Path(destination))])),
                     )
                     last_result = result
                     last_destination = Path(destination)

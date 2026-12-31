@@ -300,6 +300,7 @@ def run_single_calibration(
     device: str,
     stop_event: threading.Event,
     on_csv_path: Callable[[Path], None] | None = None,
+    abort_on_phase1_swap: bool = False,
 ) -> dict[str, Any]:
     """One full single-seed pipeline: train, assess, quantify, surface.
 
@@ -325,13 +326,21 @@ def run_single_calibration(
     on_csv_path : callable or None
         Called once with the live ``epoch_metrics.csv`` path as soon
         as the trainer's logger exists — the GUI's progress poll hook.
+    abort_on_phase1_swap : bool, default False
+        Forwarded to :class:`PINNTrainer`: stop at the end of Phase 1
+        when the temperature-branch ratio is above
+        ``config.phase1_thermal_ratio_limit``.  A seed campaign passes
+        its "Stop at Phase-1 Swap" flag.  Such a run returns with
+        ``phase1_aborted=True`` and no assessment.
 
     Returns
     -------
     dict
         ``{"training_result", "assessment", "uncertainty",
         "output_dir", "derived_stage", "stopped_early"}`` — the
-        result contract every wizard consumer folds from.
+        result contract every wizard consumer folds from — plus
+        ``phase1_aborted`` (bool) and ``phase1_thermal_ratio`` (float,
+        NaN when unread).
     """
     # The PINN package's lazy facade re-exports every symbol below; importing
     # through it keeps consumer paths short + lets the package author
@@ -350,6 +359,7 @@ def run_single_calibration(
     trainer = PINNTrainer(
         dataset, training_config, output_dir, device,
         stop_event=stop_event, model=dataset.model,
+        abort_on_phase1_swap=abort_on_phase1_swap,
     )
     if on_csv_path is not None:
         on_csv_path(trainer.logger.logs_dir / "epoch_metrics.csv")
@@ -357,6 +367,16 @@ def run_single_calibration(
     training_result = trainer.train()
     logger.info("run_single: train %.1fs", time.perf_counter() - _t0)
 
+    # getattr: a result restored or stubbed without the Phase-1 fields
+    # reads as "not checked", never as flagged.
+    phase1 = {
+        "phase1_aborted": bool(
+            getattr(training_result, "phase1_aborted", False)
+        ),
+        "phase1_thermal_ratio": float(
+            getattr(training_result, "phase1_thermal_ratio", float("nan"))
+        ),
+    }
     if stop_event.is_set():
         return {
             "training_result": training_result,
@@ -364,6 +384,19 @@ def run_single_calibration(
             "uncertainty": None,
             "output_dir": output_dir,
             "stopped_early": True,
+            **phase1,
+        }
+    # Stopped by the Phase-1 check: nothing past epoch phase1_epochs
+    # exists, so there is nothing to assess.  Not a user stop: the
+    # campaign continues with its next seed.
+    if phase1["phase1_aborted"]:
+        return {
+            "training_result": training_result,
+            "assessment": None,
+            "uncertainty": None,
+            "output_dir": output_dir,
+            "stopped_early": False,
+            **phase1,
         }
 
     # Assessment — dataset.elastic_modulus is already in MPa.  The
@@ -438,6 +471,7 @@ def run_single_calibration(
         "output_dir": output_dir,
         "derived_stage": derived_stage,
         "stopped_early": False,
+        **phase1,
     }
 
 

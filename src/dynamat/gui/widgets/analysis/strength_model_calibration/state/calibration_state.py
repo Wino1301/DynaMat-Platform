@@ -167,6 +167,12 @@ class CalibrationState:
         Default False keeps every member's checkpoints, which is what
         makes a later threshold change re-evaluable against the
         failures.
+    stop_at_phase1_swap : bool
+        Page 3's "Stop at Phase-1 Swap" toggle
+        (``dyn:hasStopAtPhase1Swap``).  When True a member whose
+        temperature branch is above the Phase-1 limit stops at the end
+        of Phase 1 and is never exported.  Separate from the discard so
+        it is ticked only where the limit is confirmed (Al7075-T6).
     pinn_form_data : dict or None
         ``dyn:PINNHyperparameterConfig`` form body (33 keys + seed).
     simplified_form_data : dict or None
@@ -225,6 +231,7 @@ class CalibrationState:
     ensemble_enabled: bool = False
     ensemble_size: int = 5
     discard_failing_members: bool = False
+    stop_at_phase1_swap: bool = False
     pinn_form_data: dict[str, Any] | None = None
     simplified_form_data: dict[str, Any] | None = None
 

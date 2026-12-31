@@ -86,11 +86,13 @@ def stubs(monkeypatch, tmp_path):
     """
     rec = SimpleNamespace(configs=[], exports=[], dirs=[], fail_train=set(),
                           block_export=set(), discard_seeds=set(),
-                          discard_flags=[], stop_on=None, swept=0)
+                          discard_flags=[], stop_on=None, swept=0,
+                          abort_flags=[], phase1_ratio={})
 
     def _run_single(dataset, cfg, output_dir, device, stop_event,
-                    on_csv_path=None):
+                    on_csv_path=None, abort_on_phase1_swap=False):
         rec.configs.append(cfg)
+        rec.abort_flags.append(abort_on_phase1_swap)
         rec.dirs.append(Path(output_dir))
         # A real run leaves artefacts behind; an empty directory would
         # let a broken rmtree pass unnoticed.
@@ -99,7 +101,19 @@ def stubs(monkeypatch, tmp_path):
             on_csv_path(Path(output_dir) / "logs" / "epoch_metrics.csv")
         if cfg.seed in rec.fail_train:
             raise RuntimeError(f"diverged at seed {cfg.seed}")
-        return _result(Path(output_dir), stopped=cfg.seed == rec.stop_on)
+        out = _result(Path(output_dir), stopped=cfg.seed == rec.stop_on)
+        ratio = rec.phase1_ratio.get(cfg.seed)
+        if ratio is not None:
+            # Mirrors run_single_calibration: an armed, flagged member
+            # comes back unassessed; otherwise the ratio is on the summary.
+            out["phase1_thermal_ratio"] = ratio
+            if abort_on_phase1_swap and ratio > 3.0:
+                out.update(phase1_aborted=True, assessment=None,
+                           uncertainty=None)
+            else:
+                out["assessment"]["summary"][
+                    "surface_phase1_thermal_ratio"] = ratio
+        return out
 
     def _export(member_state, om, created_by=None,
                 discard_failing_gate=False):
@@ -269,6 +283,79 @@ class TestDiscardFailingMembers:
         assert row["run_name"] is None
         assert row["surface_gate_passed"] == 1.0  # from the stub summary
         assert "surface gate" in row["detail"]
+
+
+class TestPhase1Check:
+    """Page 3's "Stop at Phase-1 Swap" toggle, at the end of Phase 1."""
+
+    def test_abort_is_armed_by_the_stop_flag(self, worker, state, stubs):
+        state.stop_at_phase1_swap = True
+        worker._run_campaign()
+        assert stubs.abort_flags == [True, True, True]
+
+    def test_discard_alone_does_not_arm_it(self, worker, state, stubs):
+        """A new material with the discard on must not lose every member."""
+        state.discard_failing_members = True
+        worker._run_campaign()
+        assert stubs.abort_flags == [False, False, False]
+
+    def test_abort_is_off_by_default(self, worker, stubs):
+        worker._run_campaign()
+        assert stubs.abort_flags == [False, False, False]
+
+    def test_stopped_member_is_discarded_and_the_campaign_goes_on(
+        self, worker, state, stubs,
+    ):
+        state.stop_at_phase1_swap = True
+        stubs.phase1_ratio = {43: 77.2}
+        payload = worker._run_campaign()
+        statuses = {r["seed"]: r["status"] for r in payload["report"]}
+        assert statuses == {
+            42: "exported", 43: "phase1_discarded", 44: "exported",
+        }
+        # Never offered for export, so it claims no slot.
+        assert [seed for seed, _ in stubs.exports] == [42, 44]
+        row = [r for r in payload["report"] if r["seed"] == 43][0]
+        assert row["run_name"] is None
+        assert row["surface_phase1_thermal_ratio"] == 77.2
+        assert "77.2x" in row["detail"]
+        assert "stopped" in row["detail"]
+
+    def test_unarmed_member_exports_with_the_warning_on_its_row(
+        self, worker, stubs,
+    ):
+        stubs.phase1_ratio = {43: 77.2, 44: 1.7}
+        payload = worker._run_campaign()
+        rows = {r["seed"]: r for r in payload["report"]}
+        assert [r["status"] for r in rows.values()] == ["exported"] * 3
+        assert rows[43]["surface_phase1_thermal_ratio"] == 77.2
+        assert "Stop at Phase-1 Swap is off" in rows[43]["detail"]
+        # Below the limit: the value is reported, with no warning.
+        assert rows[44]["surface_phase1_thermal_ratio"] == 1.7
+        assert rows[44]["detail"] == ""
+
+    def test_warning_rides_along_a_gate_discard(self, worker, state, stubs):
+        """An armed member below the limit can still fail the gate."""
+        state.discard_failing_members = True
+        state.stop_at_phase1_swap = True
+        stubs.phase1_ratio = {43: 2.0}
+        stubs.discard_seeds = {43}
+        payload = worker._run_campaign()
+        row = [r for r in payload["report"] if r["seed"] == 43][0]
+        assert row["status"] == "gate_discarded"
+        assert row["detail"].startswith("surface gate:")
+        assert "Phase-1" not in row["detail"]
+
+    def test_note_quotes_the_members_limit(self, worker, state, stubs):
+        """The report judges a member by the limit its config records."""
+        state.training_config = TrainingConfig(
+            seed=42, root_seed=42, phase1_thermal_ratio_limit=100.0,
+        )
+        stubs.phase1_ratio = {43: 77.2}
+        payload = worker._run_campaign()
+        row = [r for r in payload["report"] if r["seed"] == 43][0]
+        assert row["surface_phase1_thermal_ratio"] == 77.2
+        assert row["detail"] == ""
 
 
 class TestStop:

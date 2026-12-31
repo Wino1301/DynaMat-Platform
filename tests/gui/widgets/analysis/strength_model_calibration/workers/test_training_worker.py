@@ -83,8 +83,9 @@ class _StubTrainer:
     from_checkpoint_calls: list = []
 
     def __init__(self, dataset, config, output_dir, device, stop_event=None,
-                 model=None):
+                 model=None, abort_on_phase1_swap=False):
         self.dataset = dataset
+        self.abort_on_phase1_swap = abort_on_phase1_swap
         self.cfg = config
         self.config = config
         self.output_dir = output_dir

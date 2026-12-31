@@ -281,6 +281,37 @@ class TestReadEnsembleShapeFromForm:
         page._read_ensemble_shape_from_form()
         assert fresh_state.ensemble_size == 2
 
+    def test_stop_flag_read_from_the_form(self, page, fresh_state):
+        self._page(page, fresh_state, {
+            "hasEnsembleEnabled": True, "hasStopAtPhase1Swap": "true",
+        })
+        page._read_ensemble_shape_from_form()
+        assert fresh_state.stop_at_phase1_swap is True
+
+    def test_stop_flag_is_off_in_single_seed_mode(self, page, fresh_state):
+        self._page(page, fresh_state, {
+            "hasEnsembleEnabled": False, "hasStopAtPhase1Swap": True,
+        })
+        page._read_ensemble_shape_from_form()
+        assert fresh_state.stop_at_phase1_swap is False
+
+    def test_discard_does_not_switch_the_stop_on(self, page, fresh_state):
+        self._page(page, fresh_state, {
+            "hasEnsembleEnabled": True, "hasDiscardFailingMembers": True,
+        })
+        page._read_ensemble_shape_from_form()
+        assert fresh_state.discard_failing_members is True
+        assert fresh_state.stop_at_phase1_swap is False
+
+    def test_stop_flag_reaches_the_training_config(self, page, fresh_state):
+        _seed_method_combo(page, METHOD_PINN)
+        fresh_state.pinn_form_data = {}
+        fresh_state.stop_at_phase1_swap = True
+        cfg = page._build_pinn_training_config()
+        assert cfg.stop_at_phase1_swap is True
+        # The selection rules are not on the form: the defaults train.
+        assert cfg.phase1_thermal_ratio_limit == 3.0
+
 
 # ============================================================================
 # _save_active_form
@@ -1349,6 +1380,7 @@ class TestReadFormDropsRuleHiddenFields:
 
     _SIZE = f"{DYN_NS}hasEnsembleMemberCount"
     _DISCARD = f"{DYN_NS}hasDiscardFailingMembers"
+    _STOP = f"{DYN_NS}hasStopAtPhase1Swap"
     _ENABLED = f"{DYN_NS}hasEnsembleEnabled"
     _SEED = f"{DYN_NS}hasRootSeed"
 
@@ -1368,6 +1400,17 @@ class TestReadFormDropsRuleHiddenFields:
         data = TrainingConfigPage._read_form(builder, form)
         assert data[self._SEED] == 11
         assert self._SIZE not in data and self._DISCARD not in data
+        assert self._STOP not in data
+
+    @pytest.mark.parametrize("prop", [
+        "hasPhase1ThermalRatioLimit", "hasCleanProbeStrainCount",
+        "hasCleanProbeRateCount", "hasCleanProbeStrainFloor",
+        "hasCleanMonotoneTolerance", "hasCleanMinimumRateSpread",
+        "hasCleanSpreadStrain",
+    ])
+    def test_recorded_selection_rules_never_render(self, pinn_form, prop):
+        _builder, form = pinn_form
+        assert f"{DYN_NS}{prop}" not in form.form_fields
 
     def test_campaign_read_keeps_them(self, pinn_form):
         builder, form = pinn_form
@@ -1566,3 +1609,25 @@ class TestBoundsCardPrompt:
     def test_cancel_neither_trains_nor_derives(self, prompt):
         assert prompt.click("Cancel") is False
         prompt.main_window.open_bounds_derivation.assert_not_called()
+
+
+class TestCampaignRowText:
+    """The per-member log block's headline for each campaign status."""
+
+    def test_phase1_discard_has_its_own_headline(self):
+        text = TrainingConfigPage._campaign_row_text({
+            "seed": 43, "status": "phase1_discarded",
+            "detail": "Phase-1 check: temperature branch rose 77.2x",
+        })
+        assert "DISCARDED AT PHASE 1 — seed 43" in text
+        assert "FAILED" not in text
+        assert "77.2x" in text
+
+    def test_exported_member_shows_its_phase1_warning(self):
+        text = TrainingConfigPage._campaign_row_text({
+            "seed": 44, "status": "exported", "run_name": "JCPINN_X_001",
+            "surface_gate_passed": 0.0,
+            "detail": "Phase-1 check: ...; trained on (Discard Gate Failures is off)",
+        })
+        assert "SUCCESS — seed 44 exported as JCPINN_X_001" in text
+        assert "trained on" in text

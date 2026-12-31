@@ -56,6 +56,10 @@ dyn:Optimizer rdf:type owl:Class ;
     rdfs:label "Optimizer"@en ;
     rdfs:comment "Gradient-based optimizer choice.  Individuals: dyn:Optimizer_SGD / Optimizer_Adam.  Used today for the constitutive parameter layer; the NN side is hardcoded to Adam in the trainer."@en .
 
+dyn:OffTrajectoryPhysicsForm rdf:type owl:Class ;
+    rdfs:label "Off-Trajectory Physics Form"@en ;
+    rdfs:comment "What the PINN's off-trajectory loss asks of the network.  Individuals: dyn:OffTrajectoryForm_Value (match the constitutive model's stress) / OffTrajectoryForm_Scaling (match how the model's stress scales with strain rate and temperature, leaving the stress level to the data)."@en .
+
 dyn:EnsembleMode rdf:type owl:Class ;
     rdfs:label "Ensemble Mode"@en ;
     rdfs:comment "Uncertainty-estimation mode for the SimplifiedFit calibration method.  Individuals: dyn:EnsembleMode_None / EnsembleMode_Bootstrap / EnsembleMode_Multistart.  Each carries the backend token as its dyn:hasTorchName literal, mirroring the dyn:OptimizerMethod / dyn:ActivationFunction pattern."@en .
@@ -204,7 +208,78 @@ dyn:hasDiscardFailingMembers rdf:type owl:DatatypeProperty, owl:FunctionalProper
     gui:hasGroupOrder 2 ;
     gui:hasDisplayOrder 3 ;
     gui:hasDefaultValue "false"^^xsd:boolean ;
-    rdfs:comment "Refuse to export a campaign member whose Surface Physicality gate failed, instead of exporting it with the failure recorded on its card.  Off (default) is the diagnostic setting: every member lands in its own single_seed/ slot and dyn:SurfaceGateMetric tells passers from degenerates, which is what lets a later threshold change be re-evaluated against the checkpoints of runs that failed under the old rules.  On is the yield setting: at a ~10% pass rate a 100-seed campaign otherwise writes 90 folders the operator must delete by hand.  Either way the member's seed and every gate criterion are recorded on the campaign report, so a discarded member is still visible as a finding — only its artefacts are dropped.  Turn it on once the thresholds are trusted; leave it off for the first campaign after any change to them.  Added 2026-08-11."@en .
+    rdfs:comment "Refuse to export a campaign member whose Surface Physicality gate failed, instead of exporting it with the failure recorded on its card.  Off (default) is the diagnostic setting: every member lands in its own single_seed/ slot and dyn:SurfaceGateMetric tells passers from degenerates, which is what lets a later threshold change be re-evaluated against the checkpoints of runs that failed under the old rules.  On is the yield setting: at a ~10% pass rate a 100-seed campaign otherwise writes 90 folders the operator must delete by hand.  Either way the member's seed and every gate criterion are recorded on the campaign report, so a discarded member is still visible as a finding — only its artefacts are dropped.  Turn it on once the thresholds are trusted; leave it off for the first campaign after any change to them.  Added 2026-08-11.  From 2026-12-15 to 2026-12-17 it also stopped members at the end of Phase 1; that is now dyn:hasStopAtPhase1Swap, a separate switch, so this one acts only on the end-of-run gate, which needs no prior work on a new material."@en .
+
+dyn:hasStopAtPhase1Swap rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:boolean ;
+    gui:hasFieldName "stop_at_phase1_swap" ;
+    rdfs:label "Stop at Phase-1 Swap"@en ;
+    gui:hasDisplayName "Stop at Phase-1 Swap" ;
+    gui:hasFormGroup "Seed Campaign" ;
+    gui:hasGroupOrder 2 ;
+    gui:hasDisplayOrder 4 ;
+    gui:hasDefaultValue "false"^^xsd:boolean ;
+    rdfs:comment "Stop a campaign member at the end of Phase 1 when its temperature branch rose more than dyn:hasPhase1ThermalRatioLimit over the T* box there (dyn:SurfacePhase1ThermalRatioMetric): the network ended the data-only phase with f_T carrying the hardening.  The member is never exported; the campaign report lists it with status phase1_discarded and its ratio, and its remaining epochs are saved.  Off (default), the member trains on, the trainer logs a warning, and the ratio is recorded on its card and on the campaign report.  Tick it only for a material where the limit is confirmed.  On Al7075-T6 no value-form run above 3 passed the gate (campaign 5), and 1 of 43 flagged scaling-form runs did (Arms 2-3, Campaign A).  On SS316 the 24 JC seeds of the August runs read 3.4-11.6 under the 2026-12 box, yet 53 of the 54 August JC and ZA runs with off-trajectory physics passed (gate profile 2026-08-14).  Separate from dyn:hasDiscardFailingMembers since 2026-12-17, so a new material with the discard on does not lose every member.  Absent reads as false."@en .
+
+#################################################################
+#    PINNHyperparameterConfig — Checkpoint-selection rules (recorded, not on the form)
+#################################################################
+#
+# The values the trainer judged this run by, written so a later change
+# to a default leaves older records saying what they used.  No
+# gui:hasFormGroup, so the form builder never renders them and every new
+# run records the TrainingConfig defaults; the writer and the run-folder
+# loader pick them up through gui:hasFieldName like any other field.
+
+dyn:hasPhase1ThermalRatioLimit rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    gui:hasFieldName "phase1_thermal_ratio_limit" ;
+    rdfs:label "Phase-1 Thermal Ratio Limit"@en ;
+    rdfs:comment "The temperature-branch ratio (dyn:SurfacePhase1ThermalRatioMetric) above which the end-of-Phase-1 check flagged this run: a warning in the log, and a stop when the campaign had dyn:hasStopAtPhase1Swap.  Absent means the run was not checked, which is every run recorded before 2026-12-17 (the check existed from 2026-12-15 at 3.0 but was not recorded).  Set to 3.0 on Al7075-T6 from campaign 5 and Arm 3; the operator keeps one limit for every material rather than calibrating one per material."@en .
+
+dyn:hasCleanProbeStrainCount rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:integer ;
+    gui:hasFieldName "clean_probe_strains" ;
+    rdfs:label "Clean Probe Strain Count"@en ;
+    rdfs:comment "Strain levels of the phase-3 clean-surface probe that selects the best_clean checkpoint, linspaced from dyn:hasCleanProbeStrainFloor to the windowed maximum strain.  With dyn:hasCleanProbeRateCount it sets the probe mesh (6 x 8 = 48 points).  Unchanged since the latch landed on 2026-08-04, so a run recorded without it used this default."@en .
+
+dyn:hasCleanProbeRateCount rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:integer ;
+    gui:hasFieldName "clean_probe_rates" ;
+    rdfs:label "Clean Probe Rate Count"@en ;
+    rdfs:comment "Strain rates of the best_clean probe, geomspaced over the run's trained rate box.  At least 2: the probe compares adjacent rates."@en .
+
+dyn:hasCleanProbeStrainFloor rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    gui:hasFieldName "clean_probe_strain_floor" ;
+    rdfs:label "Clean Probe Strain Floor"@en ;
+    rdfs:comment "Lowest strain of the best_clean probe (dimensionless).  The elastic toe below it is covered by the export-side elastic cap, so the latch does not require monotonicity there.  The Surface Physicality gate starts its strain mesh at the same 0.02 (a shared default, versioned with dyn:usedSurfaceProfile on the gate's side)."@en .
+
+dyn:hasCleanMonotoneTolerance rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    gui:hasFieldName "clean_mono_tol_mpa" ;
+    rdfs:label "Clean Probe Monotone Tolerance (MPa)"@en ;
+    rdfs:comment "Stress drop in MPa across adjacent probe rates that the best_clean probe treats as numerical noise rather than a rate inversion.  Same magnitude as the assessment battery's monotone tolerance."@en .
+
+dyn:hasCleanMinimumRateSpread rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    gui:hasFieldName "clean_min_spread" ;
+    rdfs:label "Clean Probe Minimum Rate Spread"@en ;
+    rdfs:comment "Minimum relative rate spread sigma(rate_hi)/sigma(rate_lo) - 1 at dyn:hasCleanSpreadStrain for a phase-3 snapshot to count as clean.  Rejects the rate-flat surface, which is trivially monotone (SS316 runs 025/035).  The gate's spread criterion reads the same 0.02 default."@en .
+
+dyn:hasCleanSpreadStrain rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range xsd:double ;
+    gui:hasFieldName "clean_spread_strain" ;
+    rdfs:label "Clean Probe Spread Strain"@en ;
+    rdfs:comment "Strain (dimensionless) at which the best_clean probe reads the rate spread: the nearest probe strain to this value."@en .
 
 #################################################################
 #    PINNHyperparameterConfig — Curriculum (groupOrder 3)
@@ -413,6 +488,18 @@ dyn:hasLambdaPhysicsOff rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDefaultValue 0.1 ;
     rdfs:comment "Weight for off-trajectory NN-to-constitutive-model regularization. Ramps linearly with the on-trajectory physics and direct-loss weights during Phase 2, held at full weight in Phase 3. Regularizes the NN toward the constitutive model's smooth form in (ε, ε̇, T*) regions unreached by real test trajectories."@en .
 
+dyn:hasOffTrajectoryPhysicsForm rdf:type owl:ObjectProperty, owl:FunctionalProperty ;
+    rdfs:domain dyn:PINNHyperparameterConfig ;
+    rdfs:range dyn:OffTrajectoryPhysicsForm ;
+    gui:hasFieldName "off_trajectory_form" ;
+    rdfs:label "Off-Trajectory Physics Form"@en ;
+    gui:hasDisplayName "Off-Trajectory Physics Form" ;
+    gui:hasFormGroup "LossWeights" ;
+    gui:hasGroupOrder 6 ;
+    gui:hasDisplayOrder 5 ;
+    gui:hasDefaultValue "dyn:OffTrajectoryForm_Value" ;
+    rdfs:comment "What the off-trajectory loss asks of the network.  Model Shape Matching (default, every run before 2026-12-10): the network's stress must equal the constitutive model's at each off-trajectory point.  Model Rate Matching (w Temperature Scaling): the points come in pairs at one strain and the network must scale between them as the model does, so the model sets the rate and temperature response while the data set the stress level and the strain shape; beyond the data's strain range the model's strain shape continues the network's curve from the edge.  Lambda Physics (off-trajectory) weights either form."@en .
+
 dyn:hasLambdaBound rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     rdfs:domain dyn:PINNHyperparameterConfig ;
     rdfs:range xsd:double ;
@@ -421,7 +508,7 @@ dyn:hasLambdaBound rdf:type owl:DatatypeProperty, owl:FunctionalProperty ;
     gui:hasDisplayName "Lambda Bound Penalty" ;
     gui:hasFormGroup "LossWeights" ;
     gui:hasGroupOrder 6 ;
-    gui:hasDisplayOrder 5 ;
+    gui:hasDisplayOrder 6 ;
     gui:hasDefaultValue 1.0 ;
     rdfs:comment "Weight for soft-wall penalty on the constitutive params near sigmoid bounds (Phase 2+)."@en .
 

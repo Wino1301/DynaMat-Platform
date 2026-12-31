@@ -14,7 +14,10 @@ Curriculum phases (controlled by lambda schedules in
 - **Phase 1** ``[0, phase1_epochs)`` — data-only warm-up; only
   ``L_data`` is active.  Network learns to fit observed stress; JC
   parameters drift only via the bound penalty (which itself is
-  inactive in Phase 1).
+  inactive in Phase 1).  At its end the trainer reads the temperature
+  branch's ratio over the T* box (``_check_phase1_swap``).  Above
+  ``cfg.phase1_thermal_ratio_limit`` it logs a warning, and it stops
+  when built with ``abort_on_phase1_swap``.
 - **Phase 2** ``[phase2_start, phase3_start)`` — physics ramp.
   ``L_phys``, ``L_jc_direct``, ``L_phys_off`` ramp linearly from 0
   to their full ``cfg`` values.  ``L_bound`` becomes active at
@@ -105,11 +108,21 @@ from dynamat.models.constitutive import (
     ConstitutiveModel,
     context_from_dataset,
 )
-from .config import TrainingConfig
+from .config import (  # noqa: F401 — the _CLEAN_* names are re-exported
+    PHASE1_THERMAL_RATIO_LIMIT,
+    TrainingConfig,
+    _CLEAN_MIN_SPREAD,
+    _CLEAN_MONO_TOL_MPA,
+    _CLEAN_PROBE_RATES,
+    _CLEAN_PROBE_STRAIN_FLOOR,
+    _CLEAN_PROBE_STRAINS,
+    _CLEAN_SPREAD_STRAIN,
+)
 from .network import SeparableNetwork
 from .parameter_layer import ParameterLayer
 from .losses import (
     build_window_weights, compute_data_loss, compute_physics_loss,
+    compute_scaling_loss,
     compute_model_direct_loss, compute_bound_penalty,
 )
 from .ema_normalizer import EMANormalizer
@@ -132,36 +145,10 @@ _OFF_RATE_NUMERICAL_FLOOR = 1e-3
 # ~4.5x (ratio = (1 - f)/f * (1 - lf)/lf at f = 0.4).
 _MIN_LATER_WINDOW_FRAC = 0.25
 
-# Clean-surface probe geometry: strain levels x geomspaced rates the
-# phase-3 monotonicity probe evaluates (48 points, one no_grad forward
-# per probe — negligible against an epoch's batched pass).
-_CLEAN_PROBE_STRAINS = 6
-_CLEAN_PROBE_RATES = 8
-
-# Probe strains start here rather than at the window's min_strain: the
-# elastic toe below ~0.02 is covered by the export-side elastic cap, so
-# requiring monotonicity there would gate the latch on a region the
-# deliverable never reads raw.  0.02 keeps most of the corrupted
-# low-strain band in scope (run 051 showed cleanliness there is
-# reachable).
-_CLEAN_PROBE_STRAIN_FLOOR = 0.02
-
-# Stress decrease (MPa) across adjacent probe rates below which the drop
-# is numerical noise, not an inversion — same magnitude as the
-# assessment battery's monotone tolerance (run_battery._MONOTONE_TOL_MPA).
-_CLEAN_MONO_TOL_MPA = 1e-3
-
-# Minimum relative rate spread sigma(rate_hi)/sigma(rate_lo) - 1 at the
-# reference strain for a snapshot to count as clean.  Rejects rate-flat
-# degenerate surfaces (runs 025/035), which are trivially monotone: SS316
-# data shows 5-10% over the tested decade, so 2% separates "weak but
-# real" from "dead rate response".
-_CLEAN_MIN_SPREAD = 0.02
-
-# Strain at which the spread floor is read — the campaign's canonical
-# probe strain (mid-window, clear of both the corrupted toe and the
-# high-strain rollover).
-_CLEAN_SPREAD_STRAIN = 0.10
+# The checkpoint-selection rules (the ``best_clean`` probe and the
+# Phase-1 limit) live in ``config`` as the defaults of the TrainingConfig
+# fields the trainer reads; their names are re-exported from the import
+# above for the surface gate and older callers.
 
 
 def _sustained_rate_box(
@@ -293,6 +280,15 @@ class TrainingResult:
         probe passed (rate-monotone + non-degenerate spread); drives the
         ``best_clean`` checkpoint.  ``inf`` when no phase-3 snapshot
         ever probed clean — the checkpoint is then absent.
+    phase1_thermal_ratio : float
+        :meth:`SeparableNetwork.temperature_branch_ratio` at the end of
+        Phase 1.  NaN when the run never reached that epoch (a warm
+        start past it, an earlier stop) or the ratio was undefined.
+    phase1_aborted : bool
+        The run stopped at the end of Phase 1 because the ratio was
+        above ``cfg.phase1_thermal_ratio_limit`` and the trainer was
+        built with ``abort_on_phase1_swap=True``.  Nothing was trained
+        past that epoch.
     """
 
     network: SeparableNetwork
@@ -306,6 +302,8 @@ class TrainingResult:
     best_phys_loss: float
     output_dir: Path
     best_clean_loss: float = float("inf")
+    phase1_thermal_ratio: float = float("nan")
+    phase1_aborted: bool = False
 
 
 class PINNTrainer:
@@ -351,6 +349,15 @@ class PINNTrainer:
         material's crystal structure) for the ZA branches — the layer then
         reconstructs absolute temperature from ``dataset.T_room`` /
         ``dataset.melting_point`` via the built ``ModelContext``.
+    abort_on_phase1_swap : bool, default False
+        At the end of Phase 1 the trainer reads
+        :meth:`SeparableNetwork.temperature_branch_ratio`.  Above
+        ``config.phase1_thermal_ratio_limit`` it always logs a warning;
+        with this set it also stops there and reports
+        ``phase1_aborted``.  A seed campaign sets it from "Stop at
+        Phase-1 Swap" (``config.stop_at_phase1_swap``), which saves the
+        epochs of a member that would fail the gate.  An undefined (NaN)
+        ratio, or a config with no limit, never aborts.
 
     Attributes
     ----------
@@ -409,6 +416,7 @@ class PINNTrainer:
         stop_event: threading.Event | None = None,
         init_params: dict[str, float] | None = None,
         model: ConstitutiveModel = JOHNSON_COOK,
+        abort_on_phase1_swap: bool = False,
     ) -> None:
         if init_params is not None and config.random_constitutive_init:
             raise ValueError(
@@ -423,6 +431,8 @@ class PINNTrainer:
         self.device = torch.device(device)
         self.seed = seed if seed is not None else config.seed
         self.stop_event = stop_event
+        self.abort_on_phase1_swap = bool(abort_on_phase1_swap)
+        self._phase1_thermal_ratio = float("nan")
 
         # Set seeds
         torch.manual_seed(self.seed)
@@ -617,6 +627,7 @@ class PINNTrainer:
         """
         converged = False
         convergence_epoch = None
+        phase1_aborted = False
 
         # If a warm-started trainer has nothing to do (max_epochs already
         # reached), surface the previous-final epoch so the result
@@ -691,7 +702,13 @@ class PINNTrainer:
             # --- Off-trajectory NN→JC regularization (Phase 2 ramp onward) ---
             # Grads flow to NN only (JC detached) — NN learns to match JC
             # where data doesn't constrain it, improving surface predictions.
+            # The "value" form matches the model's stress; the "scaling"
+            # form matches how it scales across paired points and leaves
+            # the stress level to the data.  Either way RMSE_PHYS_OFF logs
+            # the NN-to-model stress gap in MPa, so campaigns stay
+            # comparable across forms.
             L_phys_off = torch.tensor(0.0, device=self.device)
+            off_gap_sq = None
             if lambdas["phys_off"] > 0:
                 sigma_nn_off = self.network(
                     self._off_eps, self._off_edot, self._off_Tstar,
@@ -699,7 +716,13 @@ class PINNTrainer:
                 sigma_model_off = self.parameter_layer(
                     self._off_eps, self._off_edot, self._off_Tstar,
                 )
-                L_phys_off = compute_physics_loss(sigma_nn_off, sigma_model_off.detach())
+                if self.cfg.off_trajectory_form == "scaling":
+                    L_phys_off = compute_scaling_loss(sigma_nn_off, sigma_model_off.detach())
+                    off_gap_sq = torch.mean(
+                        (sigma_nn_off.detach() - sigma_model_off.detach()) ** 2
+                    )
+                else:
+                    L_phys_off = compute_physics_loss(sigma_nn_off, sigma_model_off.detach())
 
             # --- Soft-wall bound penalty (Phase 2+) ---
             L_bound = torch.tensor(0.0, device=self.device)
@@ -799,7 +822,9 @@ class PINNTrainer:
                 rmse_nn = math.sqrt(max(dl, 0.0))
                 rmse_phys = math.sqrt(max(pl, 0.0))
                 rmse_jc = math.sqrt(max(L_jc_direct.item(), 0.0))
-                rmse_phys_off = math.sqrt(max(L_phys_off.item(), 0.0))
+                rmse_phys_off = math.sqrt(max(
+                    (L_phys_off if off_gap_sq is None else off_gap_sq).item(), 0.0,
+                ))
 
                 metrics = {
                     "epoch": epoch,
@@ -890,6 +915,9 @@ class PINNTrainer:
             # Checkpoints at phase boundaries
             if epoch == self.cfg.phase1_epochs:
                 self._save_checkpoint("phase1_end", epoch)
+                if self._check_phase1_swap(epoch):
+                    phase1_aborted = True
+                    break
             if epoch == (self.cfg.phase2_start + self.cfg.phase3_start) // 2:
                 self._save_checkpoint("phase2_mid", epoch)
             if epoch == self.cfg.phase3_start:
@@ -969,6 +997,8 @@ class PINNTrainer:
             best_phys_loss=self._best_phys_loss,
             output_dir=self.output_dir,
             best_clean_loss=self._best_clean_loss,
+            phase1_thermal_ratio=self._phase1_thermal_ratio,
+            phase1_aborted=phase1_aborted,
         )
 
     # ------------------------------------------------------------------
@@ -1087,6 +1117,12 @@ class PINNTrainer:
         eps_box, rate_box, tstar_box = self._input_box()
         self._off_eps_range = eps_box
         self._off_Tstar_range = tstar_box
+        # The data's own strain range (pooled in-window strains), before
+        # an Input Domain override widens the box.  The scaling form
+        # pairs an off-trajectory strain outside it with its nearest edge.
+        eps_data = np.concatenate(
+            [t.strain[t.w_point > 0] for t in self.dataset.tests])
+        self._data_eps_range = (float(eps_data.min()), float(eps_data.max()))
         self._off_log_edot_range = (
             float(np.log(rate_box[0])),
             float(np.log(rate_box[1])),
@@ -1238,6 +1274,9 @@ class PINNTrainer:
 
         Uses the bounding box stored during prepare() — uniform in ε and T*,
         log-uniform in ε̇. Tensors are assigned to self._off_eps/edot/Tstar.
+        Under ``off_trajectory_form == "scaling"`` the points come in
+        pairs instead (:meth:`_draw_scaling_pairs`); the ``"value"`` draw
+        is unchanged, so its runs reproduce draw for draw.
 
         Args:
             log: If True, emit an INFO log line (used at init only).
@@ -1247,9 +1286,13 @@ class PINNTrainer:
         log_lo, log_hi = self._off_log_edot_range
         T_lo, T_hi = self._off_Tstar_range
 
-        eps_off = np.random.uniform(eps_lo, eps_hi, n_off)
-        edot_off = np.exp(np.random.uniform(log_lo, log_hi, n_off))
-        Ts_off = np.random.uniform(T_lo, T_hi, n_off)
+        n_edge = 0
+        if self.cfg.off_trajectory_form == "scaling":
+            eps_off, edot_off, Ts_off, n_edge = self._draw_scaling_pairs(n_off // 2)
+        else:
+            eps_off = np.random.uniform(eps_lo, eps_hi, n_off)
+            edot_off = np.exp(np.random.uniform(log_lo, log_hi, n_off))
+            Ts_off = np.random.uniform(T_lo, T_hi, n_off)
 
         self._off_eps = torch.tensor(eps_off, dtype=torch.float32, device=self.device)
         self._off_edot = torch.tensor(edot_off, dtype=torch.float32, device=self.device)
@@ -1258,12 +1301,57 @@ class PINNTrainer:
         if log:
             interval = self.cfg.off_trajectory_resample_interval
             mode = f"resample every {interval} epochs" if interval > 0 else "fixed"
+            form = self.cfg.off_trajectory_form
+            if form == "scaling":
+                form += (f", {len(eps_off) // 2} pairs, {n_edge} at the data's "
+                         f"strain edge ε∈[{self._data_eps_range[0]:.4f},"
+                         f"{self._data_eps_range[1]:.4f}]")
             logger.info(
-                f"Off-trajectory collocation: {n_off} points, "
+                f"Off-trajectory collocation: {len(eps_off)} points, "
                 f"ε∈[{eps_lo:.4f},{eps_hi:.4f}], "
                 f"ε̇∈[{np.exp(log_lo):.0f},{np.exp(log_hi):.0f}], "
-                f"mode={mode}"
+                f"mode={mode}, form={form}"
             )
+
+    def _draw_scaling_pairs(
+        self, n_pairs: int,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
+        """Paired off-trajectory draws for the scaling form.
+
+        Member ``a`` of each pair is drawn like a value-form point
+        (uniform ε and T*, log-uniform ε̇ in the box).  Member ``b``:
+
+        - **cross pair** — ``a``'s strain, its own rate and T*, so the
+          pair compares how stress scales with rate and temperature;
+        - **edge pair** — when ``a``'s strain lies outside the data's
+          strain range, the nearest edge of that range with ``a``'s rate
+          and T*, so the pair carries the model's strain shape from the
+          edge outward.
+
+        Returns ``(eps, edot, T*, n_edge)``: the arrays hold the ``a``
+        members, then the ``b`` members in the same order (the layout
+        :func:`~.losses.compute_scaling_loss` expects); ``n_edge`` counts
+        edge pairs.
+        """
+        eps_lo, eps_hi = self._off_eps_range
+        log_lo, log_hi = self._off_log_edot_range
+        T_lo, T_hi = self._off_Tstar_range
+        d_lo, d_hi = self._data_eps_range
+
+        eps_a = np.random.uniform(eps_lo, eps_hi, n_pairs)
+        edot_a = np.exp(np.random.uniform(log_lo, log_hi, n_pairs))
+        Ts_a = np.random.uniform(T_lo, T_hi, n_pairs)
+        edot_b = np.exp(np.random.uniform(log_lo, log_hi, n_pairs))
+        Ts_b = np.random.uniform(T_lo, T_hi, n_pairs)
+
+        eps_b = np.clip(eps_a, d_lo, d_hi)
+        edge = eps_b != eps_a
+        edot_b[edge] = edot_a[edge]
+        Ts_b[edge] = Ts_a[edge]
+        return (np.concatenate([eps_a, eps_b]),
+                np.concatenate([edot_a, edot_b]),
+                np.concatenate([Ts_a, Ts_b]),
+                int(edge.sum()))
 
     def _input_box(
         self,
@@ -1376,9 +1464,9 @@ class PINNTrainer:
         """Precompute the (eps, edot, T*) mesh for the clean-surface probe.
 
         Builds three flat float32 tensors of
-        ``_CLEAN_PROBE_STRAINS x _CLEAN_PROBE_RATES`` points spanning the
-        loading-window data envelope: strains linspaced from
-        :data:`_CLEAN_PROBE_STRAIN_FLOOR` to the windowed maximum, rates
+        ``cfg.clean_probe_strains x cfg.clean_probe_rates`` points spanning
+        the loading-window data envelope: strains linspaced from
+        ``cfg.clean_probe_strain_floor`` to the windowed maximum, rates
         geomspaced across the run's rate box (:meth:`_input_box` — the
         sustained-rate floor, not the pooled in-window minimum), and T* read off
         the pooled (strain, T*) trajectory — on this data T* is over 99%
@@ -1401,12 +1489,13 @@ class PINNTrainer:
             return
         ts_all = torch.cat(ts_l)
 
+        cfg = self.cfg
         eps_np = eps_all.cpu().numpy()
         ts_np = ts_all.cpu().numpy()
         order = np.argsort(eps_np)
         strains = np.linspace(
-            max(float(eps_np.min()), _CLEAN_PROBE_STRAIN_FLOOR),
-            float(eps_np.max()), _CLEAN_PROBE_STRAINS,
+            max(float(eps_np.min()), cfg.clean_probe_strain_floor),
+            float(eps_np.max()), cfg.clean_probe_strains,
         )
         tstars = np.interp(strains, eps_np[order], ts_np[order])
         # Rate sweep over the run's own rate box — the span the network's
@@ -1424,18 +1513,72 @@ class PINNTrainer:
         _, (rate_lo, rate_hi), _ = self._input_box()
         rates = np.geomspace(
             max(rate_lo, 1.0), max(rate_hi, rate_lo * (1.0 + 1e-6)),
-            _CLEAN_PROBE_RATES,
+            cfg.clean_probe_rates,
         )
 
         def _t(values):
             return torch.tensor(values, dtype=torch.float32, device=self.device)
 
-        self._probe_eps = _t(strains).repeat_interleave(_CLEAN_PROBE_RATES)
-        self._probe_tstar = _t(tstars).repeat_interleave(_CLEAN_PROBE_RATES)
-        self._probe_edot = _t(rates).repeat(_CLEAN_PROBE_STRAINS)
+        self._probe_eps = _t(strains).repeat_interleave(cfg.clean_probe_rates)
+        self._probe_tstar = _t(tstars).repeat_interleave(cfg.clean_probe_rates)
+        self._probe_edot = _t(rates).repeat(cfg.clean_probe_strains)
         self._probe_spread_row = int(
-            np.argmin(np.abs(strains - _CLEAN_SPREAD_STRAIN))
+            np.argmin(np.abs(strains - cfg.clean_spread_strain))
         )
+
+    def _check_phase1_swap(self, epoch: int) -> bool:
+        """Read the Phase-1 temperature-branch ratio; True means stop here.
+
+        Called once, right after the ``phase1_end`` checkpoint, so the
+        reading describes that checkpoint exactly.  Above
+        ``cfg.phase1_thermal_ratio_limit`` the run is logged as a
+        warning whether or not it stops; with no limit (``None``) the
+        reading is kept and nothing is checked.  The value is kept for
+        :class:`TrainingResult`; the card's copy is re-read from the
+        checkpoint by the assessor, so a re-assessment reproduces it.
+        """
+        try:
+            ratio = self.network.temperature_branch_ratio()
+        except Exception:  # noqa: BLE001 — a diagnostic must not sink training
+            logger.warning(
+                "Phase-1 check at epoch %d: temperature-branch ratio could "
+                "not be read; not checked.", epoch, exc_info=True,
+            )
+            return False
+        self._phase1_thermal_ratio = ratio
+        limit = self.cfg.phase1_thermal_ratio_limit
+        if limit is None:
+            logger.info(
+                "Phase-1 check at epoch %d: temperature-branch ratio %.2f; "
+                "no limit set, not checked.", epoch, ratio,
+            )
+            return False
+        if not math.isfinite(ratio):
+            logger.warning(
+                "Phase-1 check at epoch %d: temperature-branch ratio is "
+                "undefined (f_T not positive at the bottom of the T* box); "
+                "not checked.", epoch,
+            )
+            return False
+        if ratio <= limit:
+            logger.info(
+                "Phase-1 check at epoch %d: temperature-branch ratio %.2f "
+                "(limit %.1f).", epoch, ratio, limit,
+            )
+            return False
+        action = (
+            "stopping here: abort_on_phase1_swap is set"
+            if self.abort_on_phase1_swap
+            else "training continues: abort_on_phase1_swap is off, and "
+                 "the ratio is recorded on the run's card"
+        )
+        logger.warning(
+            "Phase-1 check at epoch %d: temperature-branch ratio %.2f is "
+            "above %.1f.  The temperature branch carries the hardening; "
+            "on Al7075-T6 every such run failed the surface gate.  %s.",
+            epoch, ratio, limit, action[0].upper() + action[1:],
+        )
+        return self.abort_on_phase1_swap
 
     def _probe_clean(self) -> bool:
         """One clean-surface probe: is the NN rate-monotone and non-degenerate?
@@ -1443,9 +1586,9 @@ class PINNTrainer:
         Evaluates the network on the precomputed mesh and requires both
 
         - **monotonicity** — at every probe strain, stress never drops by
-          more than :data:`_CLEAN_MONO_TOL_MPA` across the rate sweep;
+          more than ``cfg.clean_mono_tol_mpa`` across the rate sweep;
         - **a live rate response** — relative spread at the reference
-          strain of at least :data:`_CLEAN_MIN_SPREAD`, so a rate-flat
+          strain of at least ``cfg.clean_min_spread``, so a rate-flat
           degenerate surface (trivially monotone, runs 025/035) never
           latches.
 
@@ -1459,15 +1602,16 @@ class PINNTrainer:
             sigma = self.network(
                 self._probe_eps, self._probe_edot, self._probe_tstar,
             )
-        grid = sigma.view(_CLEAN_PROBE_STRAINS, _CLEAN_PROBE_RATES)
+        cfg = self.cfg
+        grid = sigma.view(cfg.clean_probe_strains, cfg.clean_probe_rates)
         diffs = grid[:, 1:] - grid[:, :-1]
-        if bool((diffs < -_CLEAN_MONO_TOL_MPA).any()):
+        if bool((diffs < -cfg.clean_mono_tol_mpa).any()):
             return False
         row = grid[self._probe_spread_row]
         lo = float(row[0])
         if lo <= 0.0:
             return False
-        return (float(row[-1]) / lo - 1.0) >= _CLEAN_MIN_SPREAD
+        return (float(row[-1]) / lo - 1.0) >= cfg.clean_min_spread
 
     # ------------------------------------------------------------------
     # Checkpoints

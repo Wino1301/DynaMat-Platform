@@ -271,7 +271,7 @@ class TrainingConfigPage(BaseWizardPage):
         )
 
     def _read_ensemble_shape_from_form(self) -> None:
-        """Pull the campaign toggle, size + discard flag into state.
+        """Pull the campaign toggle, size, discard and stop flags into state.
 
         These were hand-built widgets on this page until 2026-08-06.  They
         are now ontology fields (``dyn:hasEnsembleEnabled`` /
@@ -314,14 +314,25 @@ class TrainingConfigPage(BaseWizardPage):
         # the campaign, whereas an unreadable discard flag should fall
         # back to KEEPING artefacts.  Discarding is the irreversible
         # direction, so a blank read must never choose it.
-        raw_discard = form.get(f"{DYN_NS}hasDiscardFailingMembers", None)
-        if raw_discard is None or raw_discard == "":
-            discard = bool(self.state.discard_failing_members)
-        elif isinstance(raw_discard, str):
-            discard = raw_discard.strip().lower() in ("true", "1", "yes")
-        else:
-            discard = bool(raw_discard)
-        self.state.discard_failing_members = enabled and discard
+        self.state.discard_failing_members = enabled and self._read_flag(
+            form, "hasDiscardFailingMembers",
+            self.state.discard_failing_members,
+        )
+        # Same visibility constraint and the same safe direction: a blank
+        # read keeps the last value, never switches the stop on by itself.
+        self.state.stop_at_phase1_swap = enabled and self._read_flag(
+            form, "hasStopAtPhase1Swap", self.state.stop_at_phase1_swap,
+        )
+
+    @staticmethod
+    def _read_flag(form: dict, prop: str, last: bool) -> bool:
+        """Read a campaign checkbox from form data; blank keeps *last*."""
+        raw = form.get(f"{DYN_NS}{prop}", None)
+        if raw is None or raw == "":
+            return bool(last)
+        if isinstance(raw, str):
+            return raw.strip().lower() in ("true", "1", "yes")
+        return bool(raw)
 
     def _save_active_form(self) -> None:
         """Persist the currently-visible form's data to the right state field.
@@ -631,7 +642,9 @@ class TrainingConfigPage(BaseWizardPage):
         A gate DISCARD is its own headline, neither success nor
         failure: the filter the operator asked for did its job, and
         reading it as "FAILED" would make a working campaign look
-        broken for nine rows in ten.
+        broken for nine rows in ten.  A Phase-1 discard is the same
+        filter applied at the end of Phase 1, so it gets its own
+        headline too.
         """
         status = row.get("status")
         gate = row.get("surface_gate_passed")
@@ -649,6 +662,12 @@ class TrainingConfigPage(BaseWizardPage):
             headline = (
                 f"DISCARDED — seed {row.get('seed')} failed the surface "
                 f"gate; artefacts dropped (verdict kept below)"
+            )
+        elif status == "phase1_discarded":
+            headline = (
+                f"DISCARDED AT PHASE 1 — seed {row.get('seed')} was "
+                f"flagged by the Phase-1 check; training stopped, "
+                f"artefacts dropped"
             )
         elif status == "stopped":
             headline = f"STOPPED — seed {row.get('seed')} (user stop)"
@@ -715,6 +734,9 @@ class TrainingConfigPage(BaseWizardPage):
         discarded = sum(
             1 for r in report if r.get("status") == "gate_discarded"
         )
+        phase1 = sum(
+            1 for r in report if r.get("status") == "phase1_discarded"
+        )
         tally = (
             f"Campaign finished: {exported}/{len(report)} exported, "
             f"{passed} passed the surface gate."
@@ -722,6 +744,10 @@ class TrainingConfigPage(BaseWizardPage):
         if discarded:
             tally += (
                 f"  {discarded} gate failure(s) discarded before export."
+            )
+        if phase1:
+            tally += (
+                f"  {phase1} stopped and discarded at the Phase-1 check."
             )
         if payload.get("stopped_early"):
             tally += "  (stopped early — exported members are kept)"
@@ -1084,6 +1110,7 @@ class TrainingConfigPage(BaseWizardPage):
             off_trajectory_resample_interval=_get(
                 "hasOffTrajectoryResampleInterval", 0, int,
             ),
+            off_trajectory_form=_resolve_choice("hasOffTrajectoryPhysicsForm", "value"),
             convergence_check_interval=_get("hasConvergenceCheckInterval", 100, int),
             data_loss_rel_tol=_get("hasDataLossRelTol", 0.01),
             phys_loss_rel_tol=_get("hasPhysicsLossRelTol", 0.01),
@@ -1114,6 +1141,10 @@ class TrainingConfigPage(BaseWizardPage):
                 int(self.state.ensemble_size), _MIN_CAMPAIGN_SIZE,
             ),
             discard_failing_members=bool(self.state.discard_failing_members),
+            stop_at_phase1_swap=bool(self.state.stop_at_phase1_swap),
+            # The checkpoint-selection rules (phase1_thermal_ratio_limit,
+            # clean_*) are not on the form: every new run trains on, and
+            # records, the TrainingConfig defaults.
             log_interval=_get("hasLogInterval", 100, int),
             # 0 is the "follow log_interval" sentinel, which the config
             # expresses as None.  An empty / absent field falls back to the

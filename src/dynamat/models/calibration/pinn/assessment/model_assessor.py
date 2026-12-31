@@ -59,8 +59,10 @@ Public API
 - :class:`ModelAssessor`
 """
 
+import copy
 import csv
 import logging
+import math
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 
@@ -371,7 +373,10 @@ class ModelAssessor:
             :func:`~.surface_gate.evaluate_surface_gate` together with
             the ``surface_profile`` / ``surface_profile_version``
             strings naming the thresholds that judged them (absent
-            keys mean "gate unknown", not "gate failed").
+            keys mean "gate unknown", not "gate failed").  It also
+            carries ``surface_phase1_thermal_ratio`` whenever the run
+            folder holds a readable ``phase1_end`` checkpoint (see
+            :meth:`_phase1_thermal_ratio`).
             ``per_test_arrays`` is keyed by raw
             ``test_id`` and mirrors the residual CSV column layout
             one-for-one — see :class:`PerTestArrays`.
@@ -445,6 +450,15 @@ class ModelAssessor:
         validation_summary = (
             self._aggregate(validation_per_test) if validation_per_test else None
         )
+
+        # Report-only, and not part of the gate: how the run left the
+        # data-only phase.  It is read off the run's own phase1_end
+        # checkpoint, not the deliverable, so it is there whatever stage
+        # the run exports and a re-assessment of an exported folder
+        # reproduces it.
+        phase1_ratio = self._phase1_thermal_ratio()
+        if phase1_ratio is not None:
+            summary["surface_phase1_thermal_ratio"] = phase1_ratio
 
         # Write outputs
         self._write_per_test_csv(per_test)
@@ -567,6 +581,42 @@ class ModelAssessor:
         if self.write_residuals:
             self._write_residual_csv(test, sigma_nn, sigma_model, mask)
         return metrics, arrays
+
+    def _phase1_thermal_ratio(self) -> float | None:
+        """The run's Phase-1 temperature-branch ratio, from its checkpoint.
+
+        Loads ``*checkpoint_phase1_end.pt`` from :attr:`output_dir` into
+        a copy of the assessed network (same run, so same architecture
+        and box) and reads
+        :meth:`~dynamat.models.calibration.pinn.core.network.SeparableNetwork.temperature_branch_ratio`.
+        That is the trainer's reading at the end of Phase 1 (see
+        ``PHASE1_THERMAL_RATIO_LIMIT`` in ``core.training``).
+
+        Returns
+        -------
+        float or None
+            ``None`` when there is no such checkpoint, it cannot be
+            loaded, or the ratio is undefined.  An absent key means
+            "unknown".
+        """
+        paths = sorted(self.output_dir.glob("*checkpoint_phase1_end.pt"))
+        if not paths:
+            return None
+        try:
+            payload = torch.load(
+                paths[0], map_location=self.device, weights_only=False,
+            )
+            network = copy.deepcopy(self.network)
+            network.load_state_dict(payload["network_state"])
+            ratio = float(network.temperature_branch_ratio())
+        except Exception:  # noqa: BLE001 — a diagnostic must never sink
+            # the assessment (surrogate networks, foreign checkpoints).
+            logger.warning(
+                "Phase-1 temperature-branch ratio could not be read from "
+                "%s; omitted.", paths[0].name, exc_info=True,
+            )
+            return None
+        return ratio if math.isfinite(ratio) else None
 
     # ------------------------------------------------------------------
     # Aggregation

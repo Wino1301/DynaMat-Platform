@@ -58,6 +58,7 @@ Public API
 ----------
 - :func:`export_campaign_member`
 - :func:`build_report_row`
+- :func:`phase1_note`
 - :class:`CampaignExportBlocked`
 """
 
@@ -66,6 +67,11 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+# Light: config imports no torch.
+from dynamat.models.calibration.pinn.core.config import (
+    PHASE1_THERMAL_RATIO_LIMIT,
+)
 
 if TYPE_CHECKING:
     from dynamat.ontology import OntologyManager
@@ -96,9 +102,51 @@ _SUMMARY_KEYS: tuple[str, ...] = (
     "surface_backbone_strain_share",
     "surface_forward_bias_share",
     "surface_forward_bias_mpa",
+    "surface_solver_rmse_mpa",
+    "surface_solver_fast_rmse_ratio",
+    "surface_solver_early_rate_trend",
+    "surface_solver_late_rate_trend",
+    "surface_phase1_thermal_ratio",
     "RMSE_median",
     "CCC_median",
 )
+
+
+def phase1_note(
+    ratio: float | None,
+    stopped: bool = False,
+    limit: float | None = PHASE1_THERMAL_RATIO_LIMIT,
+) -> str:
+    """Report-row text for a member the Phase-1 check flagged.
+
+    Parameters
+    ----------
+    ratio : float or None
+        The member's Phase-1 temperature-branch ratio
+        (``surface_phase1_thermal_ratio``); ``None`` / NaN when unread.
+    stopped : bool, default False
+        Whether training stopped at the check ("Stop at Phase-1 Swap"
+        on) rather than continuing past it.
+    limit : float or None, default PHASE1_THERMAL_RATIO_LIMIT
+        The limit the member was checked against — its config's
+        ``phase1_thermal_ratio_limit``.  ``None``: not checked.
+
+    Returns
+    -------
+    str
+        Empty when the ratio is unread, the member was not checked, or
+        the ratio is at or below *limit*; otherwise one sentence giving
+        the reading, the limit and what happened.
+    """
+    if limit is None or not isinstance(ratio, (int, float)) or not ratio > limit:
+        return ""
+    head = (
+        f"Phase-1 check: temperature branch rose {ratio:.1f}x over the "
+        f"T* box (limit {limit:g})"
+    )
+    if stopped:
+        return f"{head}; training stopped at the end of Phase 1"
+    return f"{head}; trained on (Stop at Phase-1 Swap is off)"
 
 
 class CampaignExportBlocked(RuntimeError):
@@ -253,7 +301,9 @@ def build_report_row(
         ``"exported"`` / ``"stopped"`` / ``"train_failed"`` /
         ``"export_blocked"`` / ``"gate_discarded"`` (the member failed
         the surface gate and the campaign was asked to drop such
-        members — a deliberate outcome, not an error).
+        members — a deliberate outcome, not an error) /
+        ``"phase1_discarded"`` (the same request, met earlier: the
+        Phase-1 check flagged the member and training stopped there).
     summary : dict or None
         The member's assessment summary.  The ``surface_`` gate keys
         may be absent ("gate unknown") — quoted as ``None``, never
